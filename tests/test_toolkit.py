@@ -24,7 +24,9 @@ from gxworks2_mcp.devices import (  # noqa: E402
 )
 from gxworks2_mcp.il import ILParseError, parse_il, render_il  # noqa: E402
 from gxworks2_mcp.mcprotocol import (  # noqa: E402
+    MCClient,
     MCConfig,
+    MCProtocolError,
     build_request,
     pack_bits,
     parse_response,
@@ -304,10 +306,142 @@ def test_bit_unpacking_roundtrip():
 
 
 def test_parse_response_rejects_bad_subheader():
-    from gxworks2_mcp.mcprotocol import MCProtocolError
-
     with pytest.raises(MCProtocolError):
         parse_response(bytes.fromhex("12345678"))
+
+
+@pytest.mark.parametrize("declared_length", [0, 2, 4])
+def test_mc_response_length_must_match_complete_frame(declared_length):
+    frame = bytes.fromhex("d00000ffff0300") + declared_length.to_bytes(2, "little") + b"\x00\x00\x10"
+    with pytest.raises(MCProtocolError, match="响应长度"):
+        parse_response(frame)
+
+
+@pytest.mark.parametrize("payload", [b"", b"\x10\x00", b"\x20", b"\x11"])
+def test_mc_bit_read_refuses_missing_or_invalid_values(monkeypatch, payload):
+    client = MCClient()
+    monkeypatch.setattr(client, "request", lambda *_: payload)
+    with pytest.raises(MCProtocolError, match="位响应"):
+        client.read_bits("M0", 1)
+
+
+def test_mc_word_packed_bits_follow_word_addressing(monkeypatch):
+    client = MCClient()
+    payload = bytes.fromhex("01010100")
+
+    def read_words(command, subcommand, address):
+        assert subcommand == 0  # 字单位，而非 iQ-R 的扩展地址子指令。
+        assert address[-2:] == b"\x02\x00"
+        return payload
+
+    monkeypatch.setattr(client, "request", read_words)
+    expected = [int(index in {0, 8, 16}) for index in range(17)]
+    assert client.read_bits("M16", 17, word_packed=True) == expected
+    assert unpack_bits(payload, 17, word_packed=True) == expected
+
+
+def test_mc_dotted_range_reads_bit_from_each_word(monkeypatch):
+    client = MCClient()
+
+    def read_words(command, subcommand, address):
+        assert subcommand == 0 and address[-2:] == b"\x03\x00"
+        return bytes.fromhex("080010008800")
+
+    monkeypatch.setattr(client, "request", read_words)
+    assert client.read_typed("D100.3-D102.3") == [1, 0, 1]
+    with pytest.raises(DeviceError, match="相同的字内位"):
+        client.read_typed("D100.3-D102.4")
+
+
+@pytest.mark.parametrize("method, args", [
+    ("read_typed", ("D16777216",)),
+    ("read_typed", ("D16777215 2",)),
+    ("read_bits", ("M16777215", 2)),
+    ("write_words", ("D16777215", [1, 2])),
+])
+def test_mc_batch_refuses_address_wraparound(monkeypatch, method, args):
+    client = MCClient()
+    monkeypatch.setattr(client, "request", lambda *_: pytest.fail("越界的软元件地址不应发送"))
+    with pytest.raises(MCProtocolError, match="软元件范围"):
+        getattr(client, method)(*args)
+
+
+@pytest.mark.parametrize("method, device, value, reason", [
+    ("write_words", "D0", 65536, "写入值"),
+    ("write_words", "D0", -32769, "写入值"),
+    ("write_bits", "M0", 2, "写入值"),
+    ("write_bits", "M0", True, "写入值"),
+    ("write_bits", "S0", 1, "只读"),
+])
+def test_mc_write_rejects_invalid_values_before_building_a_request(monkeypatch, method, device, value, reason):
+    client = MCClient()
+    monkeypatch.setattr(client, "request", lambda *_: pytest.fail("非法写入不应发送"))
+    with pytest.raises(MCProtocolError, match=reason):
+        getattr(client, method)(device, [value])
+
+
+def test_mc_write_keeps_valid_signed_and_unsigned_word_boundaries(monkeypatch):
+    client = MCClient()
+
+    def ack(_command, _subcommand, data):
+        assert data.endswith(bytes.fromhex("0080ffff0000"))
+        return b""
+
+    monkeypatch.setattr(client, "request", ack)
+    assert client.write_words("D0", [-32768, 65535, 0]) == 3
+
+
+def test_mc_cpu_type_separates_name_and_binary_model_code(monkeypatch):
+    client = MCClient()
+    payload = b"Q02HCPU".ljust(16) + b"\x41\x00"
+    monkeypatch.setattr(client, "request", lambda *_: payload)
+    assert client.cpu_type() == "Q02HCPU"
+    monkeypatch.setattr(client, "request", lambda *_: payload[:16])
+    with pytest.raises(MCProtocolError, match="型号响应长度"):
+        client.cpu_type()
+
+
+@pytest.mark.parametrize("model, raw, state, expected_device", [
+    ("Q03UDVCPU", 0x00, "RUN", "SD203"),
+    ("Q03UDVCPU", 0x42, "STOP", "SD203"),
+    ("L02CPU", 0x23, "PAUSE", "SD203"),
+    ("L26CPU-PBT", 0xF, "UNKNOWN", "SD203"),
+    ("FX3U", 1, "RUN", "M8000"),
+    ("FX3G", 0, "NOT_RUN", "M8000"),
+])
+def test_mc_cpu_state_uses_family_specific_readback(monkeypatch, model, raw, state, expected_device):
+    client = MCClient()
+    calls = []
+
+    def read_device(device, count):
+        calls.append((device, count))
+        return [raw]
+
+    monkeypatch.setattr(client, "cpu_type", lambda: model)
+    monkeypatch.setattr(client, "read_bits", read_device)
+    monkeypatch.setattr(client, "read_words", read_device)
+    result = client.cpu_run_state()
+    assert result == {"cpu_type": model, "device": expected_device, "value": raw, "state": state}
+    assert calls == [(expected_device, 1)]
+
+
+def test_mc_cpu_state_fails_closed_on_unsupported_model(monkeypatch):
+    client = MCClient()
+    monkeypatch.setattr(client, "cpu_type", lambda: "RCPU")
+    monkeypatch.setattr(client, "request", lambda *_: pytest.fail("型号未经核实，不应读状态"))
+    with pytest.raises(MCProtocolError, match="没有已核对"):
+        client.cpu_run_state()
+
+
+def test_mc_run_preserves_existing_device_memory(monkeypatch):
+    client = MCClient()
+
+    def ack(command, subcommand, data):
+        assert data == b"\x01\x00\x00\x00"  # 保留内存，不强制接管。
+        return b""
+
+    monkeypatch.setattr(client, "request", ack)
+    assert client.remote("run")["end_code"] == 0
 
 
 # --- store -----------------------------------------------------------------

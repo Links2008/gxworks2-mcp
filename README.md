@@ -20,7 +20,7 @@
 
 ## 为什么值得用
 
-**v0.1.1：SFC 内部程序读取修复。** 支持本轮补齐的 FX3U 指令与操作数编码，通用读取入口可按步骤展示 SFC 动作和转移条件。未解析引用保留诊断，不作为可运行或可重建保证。[下载版本](https://github.com/Links2008/gxworks2-mcp/releases/tag/v0.1.1) · [更新记录](CHANGELOG.md)。升级后请重新连接客户端的 MCP 服务。
+**v0.1.2 加固真机 PLC 访问。** 远程控制默认关闭，在线访问需要配置设备白名单，写入和远程控制需要操作员逐次签名。升级后请重新连接 MCP 服务。[真机配置](#真机访问和操作员审批) · [更新记录](CHANGELOG.md)
 
 | 亮点 | 能帮工程人员做什么 |
 |---|---|
@@ -181,7 +181,47 @@ gx_handover_verify(path="C:/plc/资料包.zip", name="motor")
 | CSV 与可选 UI 通路 | `gx_program_export_csv`、`gx_program_import_csv`、`gx_import_csv`、`gx_compile_csv`、`gx_verify_import` |
 | 独立 MC 协议通路 | `plc_probe`、`plc_read`、`plc_write`、`plc_remote_control` |
 
-MCP 是 AI 工具协议，MC 是三菱设备通信协议。模拟器工具与实体 PLC 通路分开；MC 写入需显式确认及写入授权，不是自动下载工作流。
+### 真机访问和操作员审批
+
+真机 MC 访问默认关闭。服务管理员可在 MCP 进程的启动环境中设置以下变量，修改后重启服务。
+
+| 变量 | 用途 |
+|---|---|
+| `GXWORKS2_MCP_PLC_ALLOWLIST` | 逗号分隔的 `IPv4:端口[/tcp 或 /udp]`，例如 `192.0.2.10:5556/tcp,192.0.2.11:5000/udp`。省略协议时为 TCP。空值或格式错误会拒绝真机网络访问。 |
+| `GXWORKS2_MCP_PLC_ALLOWED_SIGNERS` | OpenSSH `allowed_signers`（受信签名者）文件的绝对路径。服务启动时加载公钥，文件在运行中变更或被移除时拒绝审批。更新后需重启服务。 |
+| `GXWORKS2_MCP_ENABLE_PLC_REMOTE_CONTROL` | 显式设为 `1` 才允许申请远程启停、暂停或清除锁存。 |
+
+`plc_probe`、`plc_read`、`plc_write`、`plc_remote_control` 都按地址、端口和协议精确匹配白名单。`plc_find_ports` 只探测白名单允许的 TCP 5000、5555、5556。`plc_list_ports` 读取本地串口登记。
+
+审批使用系统 OpenSSH 的 `ssh-keygen -Y`。服务端查找 Windows 系统 OpenSSH 或 `/usr/bin/ssh-keygen`，只读受信公钥。将专用审批私钥保存在操作员控制的设备上，服务配置和受信公钥文件由服务管理员保护。公钥文件每行按下列格式添加一位受信操作员。
+
+```text
+gxworks2-operator namespaces="gxworks2-mcp-plc" ssh-ed25519 <公钥的 Base64 字段>
+```
+
+1. 调用 `plc_write` 或已启用的 `plc_remote_control`，省略签名和审批编号。工具返回 `approval_id`、`approval_request` 和 5 分钟有效期。此时尚未连接 PLC。
+2. 操作员核对 `approval_request` 中的目标及动作。位值只接受整数 0 和 1，字值接受 −32768 到 65535 的整数，审批文本以 0 到 65535 显示实际发送的字值。无效值、字内位地址（例如 `D100.3`）和超出 MC 帧范围的写入会在审批前拒绝。
+3. 操作员可在自己的 PowerShell 终端，从保存的工具响应 `plc-response.json` 提取原样审批文本。
+
+   ```powershell
+   $approval = Get-Content -Raw -LiteralPath .\plc-response.json | ConvertFrom-Json
+   $approval.approval_request
+   ```
+
+   核对并同意后执行签名命令。
+
+   ```powershell
+   $requestPath = Join-Path (Get-Location) 'plc-request.json'
+   [IO.File]::WriteAllText($requestPath, $approval.approval_request, [Text.UTF8Encoding]::new($false))
+   ssh-keygen -Y sign -f 'C:\operator\keys\gxworks2-approval' -n gxworks2-mcp-plc $requestPath
+   Get-Content -Raw -LiteralPath "$requestPath.sig"
+   ```
+
+4. 在原 MCP 会话用相同操作参数提交 `approval_id` 和完整的 `approval_signature`（签名文件文本）。`plc_write` 提交签名时仍需 `confirm=true` 和 `allow_write=true`。服务端核验后在连接前消耗审批。操作变化、审批已使用、过期或服务重启后，需重新申请。
+
+远程 RUN 默认保留软元件数据。`commandAcknowledged` 表示 PLC 已应答，`verified` 提供 CPU 状态回读。`ok: true` 表示回读与请求的 RUN、STOP 或 PAUSE 一致。未知型号、读回失败或清除锁存仅收到应答时，工具会提示状态仍待确认。
+
+每个 MC 请求的发送和完整应答共用一个 `timeout`，连接建立另用同样的时限。超时或帧损坏后关闭连接，请求发出后丢失应答时返回 `outcomeUnknown: true`。`plc_write` 此时返回 `written: null`，表示无法确定实际写入点数。执行重试前先核对真机状态。
 
 ## 验证与开发
 

@@ -28,8 +28,8 @@ Live PLC (MC protocol 3E frame, independent of GX Works2)
   plc_write            WRITE  write bits/words to devices
   plc_remote_control   WRITE  remote RUN / STOP / PAUSE / latch clear
 
-The write tools are the only ones with side effects. plc_write asks 「现在写入吗？」
-and refuses unless the user has agreed and both confirm and allow_write are true.
+真机 MC 连接需在服务端白名单内。plc_write 和 plc_remote_control 必须逐次核验
+操作员签名，且 plc_remote_control 默认关闭。
 gx_paste_ladder refuses unless confirm=true.
 """
 
@@ -44,6 +44,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from pydantic import StrictInt
+
+from . import plc_safety
 from .analysis import AnalysisError, interlock_summary, trace_device, where_used
 from .author import BuildError, compile_rungs
 from .csvio import CSVFormatError, read_program_csv, write_program_csv
@@ -56,11 +59,20 @@ from .gxw import (
     pou_stream,
 )
 from .blocks import ladder_blocks, render_ascii, to_boolean
-from .devices import DeviceError, describe as describe_device, expand_range, parse_range
+from .devices import DeviceError, describe as describe_device, expand_range, parse_device, parse_range
 from .il import ILParseError, Program, instruction_count, parse_il, render_il
-from .mcprotocol import MCClient, MCConfig, MCProtocolError, probe as mc_probe
+from .mcprotocol import (
+    MC_PORT_CANDIDATES,
+    MCClient,
+    MCConfig,
+    MCProtocolError,
+    normalize_timeout,
+    prepare_write,
+    probe as mc_probe,
+    validate_batch,
+)
 from .store import Project, Store, StoreError, device_usage, diff_programs
-from .compat import SDK_GENERATION, create_server, run_server
+from .compat import SDK_GENERATION, McpContext, create_server, run_server, tool_with_context
 from .validate import _cpu_limits, summarize, validate_program
 from .verification import compare_programs
 from .locking import project_lock
@@ -89,9 +101,10 @@ _INSTRUCTIONS = (
     "这些工具只访问已核对版本的FX Simulator2，X/Y按八进制，T为触点、TN为当前值；"
     "只向虚拟X输入写0/1，不允许Y/M/S输出覆写。先确认状态，再批量给输入并读实际输出；"
     "不要用plc_probe/plc_find_ports/plc_write连接GX Simulator2，也不要用离线扫描模型冒充真实仿真。"
-    "plc_find_ports 只登记串口并只读探测 TCP 5000、5555、5556；没有唯一 CPU 型号就不代选端口。"
-    "plc_write 写入前必须把主机、端口、软元件和数值告诉用户，并询问「现在写入吗？」。"
-    "只有用户明确同意后，才可同时传 confirm=true 与 allow_write=true；不得自行确认。"
+    "真机 MC 连接必须匹配服务端白名单；plc_find_ports 仅探测白名单中 TCP 5000、5555、5556 的交集。"
+    "plc_write 和 plc_remote_control 首次调用仅生成待审批请求；请交由操作员核对并签名。"
+    "收到一次性签名后才可在同一 MCP 会话提交同一操作；真机远程控制还须由服务管理员开启。"
+    "远程操作的命令应答与状态回读分开报告；结果未知时先核对现场状态。"
     "FX3U 原生 SFC 使用 gx_sfc_write：一次提交完整 spec，原生编译、检查、保存和读回；"
     "读取已有SFC内部程序优先用gx_sfc_read；gx_gxw_open也按源码格式返回步骤、动作和条件。"
     "topologyVerified=false时保留diagnostics中的多目标或未解析引用，不代表源码为空或可安全重建。"
@@ -1257,6 +1270,18 @@ def _client(host: str, port: int, timeout: float, transport: str) -> MCClient:
     return MCClient(config)
 
 
+def _plc_session(ctx: McpContext | None) -> object | None:
+    if ctx is None:  # 直接 Python 调用使用单独的进程内审批范围。
+        return None
+    try:
+        session = ctx.session
+    except ValueError as exc:
+        raise plc_safety.PlcSafetyError("无法取得当前 MCP 会话，拒绝申请或提交真机审批") from exc
+    if session is None:
+        raise plc_safety.PlcSafetyError("无法取得当前 MCP 会话，拒绝申请或提交真机审批")
+    return session
+
+
 @server.tool()
 def plc_list_ports() -> str:
     """被动枚举本机 COM 口，区分已知蓝牙映射；不打开端口或连接、写入 PLC。
@@ -1275,13 +1300,23 @@ def plc_list_ports() -> str:
 def plc_find_ports(host: str = "127.0.0.1", timeout: float = 1.0) -> str:
     """只读寻找 MC 端口，并附带未打开的串口登记。
 
-    不打开 COM，不写软元件，不远程 RUN/STOP，也不下载。候选只有 TCP 5000、5555、5556。
+    不打开 COM，不写软元件，不远程 RUN/STOP，也不下载。候选为白名单中的 TCP 5000、5555、5556。
     恰好一个候选返回 CPU 型号才给出 selected；没有或多个都不代选。
     5000 不是协议规定的端口。GX Simulator2 不监听这些端口，请改用 gx_simulator_status。
     """
     from .ports import find_ports
     try:
-        return json.dumps(find_ports(host, timeout), ensure_ascii=False)
+        target = plc_safety.plc_host(host)
+        allowed = plc_safety.allowed_endpoints()
+        candidates = tuple(
+            (port, transport, reason)
+            for port, transport, reason in MC_PORT_CANDIDATES
+            if (target, port, transport) in allowed
+        )
+        if not candidates:
+            raise plc_safety.PlcSafetyError("白名单中没有此地址允许探测的 TCP 候选端口")
+        result = find_ports(target, timeout, probe=mc_probe, candidates=candidates)
+        return json.dumps(result, ensure_ascii=False)
     except (OSError, ValueError, TypeError) as exc:
         return json.dumps({"ok": False, "error": str(exc), "writes": 0, "openedSerialPorts": 0},
             ensure_ascii=False)
@@ -1289,9 +1324,15 @@ def plc_find_ports(host: str = "127.0.0.1", timeout: float = 1.0) -> str:
 
 @server.tool()
 def plc_probe(host: str = "127.0.0.1", port: int = 5000, timeout: float = 2.0, transport: str = "tcp") -> str:
-    """Check an MC-protocol endpoint with a CPU-model read. GX Simulator2 uses gx_simulator_status instead."""
+    """只读查询白名单内的 MC 端点的 CPU 型号。GX Simulator2 使用 gx_simulator_status。"""
 
-    return json.dumps(mc_probe(host, port, timeout, transport), ensure_ascii=False, indent=2)  # type: ignore[arg-type]
+    try:
+        host, port, protocol = plc_safety.require_endpoint(host, port, transport)
+        result = mc_probe(host, port, normalize_timeout(timeout), protocol)
+    except (plc_safety.PlcSafetyError, MCProtocolError) as exc:
+        result = {"reachable": False, "host": host, "port": port, "transport": transport,
+                  "writes": 0, "error": str(exc)}
+    return json.dumps(result, ensure_ascii=False, indent=2)
 
 
 @server.tool()
@@ -1302,7 +1343,7 @@ def plc_read(
     timeout: float = 3.0,
     transport: str = "tcp",
 ) -> str:
-    """Read one or more device ranges, e.g. "D100-D109, M0-M15, X0".
+    """读取白名单内真机的软元件范围，例如 "D100-D109, M0-M15, X0"。
 
     Word devices come back as 16-bit integers; bit devices as 0/1. Comma-separated
     ranges are read in one connection.
@@ -1310,9 +1351,16 @@ def plc_read(
 
     results: dict[str, Any] = {}
     try:
+        host, port, transport = plc_safety.require_endpoint(host, port, transport)
+        timeout = normalize_timeout(timeout)
+        specs = [part.strip() for part in devices.split(",") if part.strip()]
+        if not specs:
+            raise DeviceError("至少指定一个要读取的软元件")
+        ranges = [(spec, parse_range(spec)) for spec in specs]
+        for _, rng in ranges:
+            validate_batch(rng.start, rng.count)
         with _client(host, port, timeout, transport) as client:
-            for spec in [part.strip() for part in devices.split(",") if part.strip()]:
-                rng = parse_range(spec)
+            for spec, rng in ranges:
                 values = client.read_typed(str(rng.start), rng.count)
                 results[spec] = {
                     "start": str(rng.start),
@@ -1320,80 +1368,67 @@ def plc_read(
                     "values": values,
                     "hex": ["0x" + format(value, "04X") for value in values] if rng.start.kind == "word" else values,
                 }
-    except (MCProtocolError, DeviceError) as exc:
+    except (plc_safety.PlcSafetyError, MCProtocolError, DeviceError) as exc:
         return json.dumps({"error": str(exc), "partial": results}, ensure_ascii=False, indent=2)
     return json.dumps({"host": host, "port": port, "transport": transport, "reads": results}, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@tool_with_context(server)
 def plc_write(
     device: str,
-    values: list[int],
+    values: list[StrictInt],
     host: str = "127.0.0.1",
     port: int = 5000,
     timeout: float = 3.0,
     transport: str = "tcp",
     allow_write: bool = False,
     confirm: bool = False,
+    approval_id: str | None = None,
+    approval_signature: str | None = None,
+    *,
+    ctx: McpContext | None = None,
 ) -> str:
-    """写在线 PLC 软元件。写入前必须问用户「现在写入吗？」。
+    """写入白名单内真机的软元件，须逐次提供操作员签名。
 
-    用户明确同意后才可同时传 confirm=true 与 allow_write=true。
-    未确认时不连接、不写入。
+    位值限整数 0 或 1。字值接受有符号或无符号的 16 位整数。
+    首次调用返回审批文本。操作员签名后以相同的写入参数提交
+    approval_id 和 approval_signature，并将 confirm 和 allow_write 设为 true。
     """
+    try:
+        host, port, transport = plc_safety.require_endpoint(host, port, transport)
+        timeout = normalize_timeout(timeout)
+        ref = parse_device(device)
+        kind = ref.kind
+        wire_values = prepare_write(ref, values, bit_units=kind == "bit")
+        if (approval_id is not None or approval_signature is not None) and (
+            confirm is not True or allow_write is not True
+        ):
+            raise plc_safety.PlcSafetyError("提交签名时需同时指定 confirm=true 和 allow_write=true")
+        approval = plc_safety.authorize({
+            "tool": "plc_write", "host": host, "port": port, "transport": transport,
+            "timeout": timeout, "device": str(ref), "kind": kind, "values": wire_values,
+        }, approval_id, approval_signature, session=_plc_session(ctx))
+        if approval is not None:
+            approval.update(written=0, question="现在写入吗？", host=host, port=port,
+                            device=str(ref), values=wire_values)
+            return json.dumps(approval, ensure_ascii=False, indent=2)
+    except (plc_safety.PlcSafetyError, MCProtocolError, DeviceError) as exc:
+        return json.dumps({"ok": False, "written": 0, "error": str(exc)}, ensure_ascii=False, indent=2)
 
-    if confirm is not True:
-        return json.dumps(
-            {
-                "ok": False,
-                "written": 0,
-                "needsUserConfirmation": True,
-                "question": "现在写入吗？",
-                "error": "写入前必须先问用户「现在写入吗？」。用户明确同意后，再同时传 confirm=true 和 allow_write=true。",
-                "host": host,
-                "port": port,
-                "device": device,
-                "values": values,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    if allow_write is not True:
-        return json.dumps(
-            {
-                "ok": False,
-                "written": 0,
-                "error": "refusing to write without allow_write=true",
-                "reason": "this writes to a live PLC; a wrong address can move a machine. "
-                "Re-issue the call with allow_write=true once the device list is reviewed.",
-                "device": device,
-                "values": values,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+    attempted = False
     try:
         with _client(host, port, timeout, transport) as client:
-            from .devices import parse_device
-
-            ref = parse_device(device)
-            if ref.is_read_only:
-                return json.dumps(
-                    {
-                        "error": "device " + str(ref) + " is read-only over MC protocol",
-                        "reason": "the reference manual marks the S (step relay) as read only "
-                        "for external access; writes are rejected instead of failing on the PLC",
-                    },
-                    ensure_ascii=False,
-                )
-            if ref.kind == "bit" or ref.bit is not None:
-                written = client.write_bits(str(ref), values)
-                kind = "bit"
+            attempted = True
+            if kind == "bit":
+                written = client.write_bits(str(ref), wire_values)
             else:
-                written = client.write_words(str(ref), values)
-                kind = "word"
-    except (MCProtocolError, DeviceError) as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+                written = client.write_words(str(ref), wire_values)
+    except MCProtocolError as exc:
+        unknown = attempted and exc.end_code is None
+        return json.dumps({
+            "ok": False, "error": str(exc), "outcomeUnknown": unknown,
+            "written": None if unknown else 0,
+        }, ensure_ascii=False, indent=2)
     return json.dumps(
         {"ok": True, "host": host, "port": port, "device": device, "kind": kind, "written": written},
         ensure_ascii=False,
@@ -1401,32 +1436,65 @@ def plc_write(
     )
 
 
-@server.tool()
+@tool_with_context(server)
 def plc_remote_control(
     action: str = "run",
     host: str = "127.0.0.1",
     port: int = 5000,
     timeout: float = 3.0,
     transport: str = "tcp",
+    approval_id: str | None = None,
+    approval_signature: str | None = None,
+    *,
+    ctx: McpContext | None = None,
 ) -> str:
-    """Remote RUN / STOP / PAUSE / LATCH_CLEAR on a live PLC (WRITE)."""
+    """执行真机 RUN、STOP、PAUSE 或 LATCH_CLEAR。
 
-    normalized = action.strip().lower()
-    if normalized not in {"run", "stop", "pause", "latch_clear"}:
-        return json.dumps({"error": "action must be run, stop, pause or latch_clear"}, ensure_ascii=False)
+    默认关闭。服务管理员启用后，首次调用仍只生成审批文本。
+    操作员签名后以相同参数提交 approval_id 和 approval_signature。
+    """
+    attempted = False
     try:
+        plc_safety.require_remote_control_enabled()
+        normalized = action.strip().lower()
+        if normalized not in {"run", "stop", "pause", "latch_clear"}:
+            raise plc_safety.PlcSafetyError("action 必须是 run、stop、pause 或 latch_clear")
+        host, port, transport = plc_safety.require_endpoint(host, port, transport)
+        timeout = normalize_timeout(timeout)
+        operation = {
+            "tool": "plc_remote_control", "host": host, "port": port, "transport": transport,
+            "timeout": timeout, "action": normalized,
+        }
+        if normalized == "run":
+            operation["clear_mode"] = "preserve_devices"
+        approval = plc_safety.authorize(operation, approval_id, approval_signature, session=_plc_session(ctx))
+        if approval is not None:
+            return json.dumps(approval, ensure_ascii=False, indent=2)
+
         with _client(host, port, timeout, transport) as client:
+            attempted = True
             result = client.remote(normalized)  # type: ignore[arg-type]
-            # A remote RUN reports normal completion even when the CPU's RUN/STOP switch is
-            # in STOP, so read the operation-status relay back before claiming success.
-            if normalized in {"run", "stop"}:
+            result.update(ok=False, commandAcknowledged=True)
+            if normalized == "latch_clear":
+                result["verified"] = {"error": "尚未回读锁存数据"}
+            else:
                 try:
-                    result["verified"] = client.cpu_run_state()
+                    state = client.cpu_run_state()
                 except MCProtocolError as exc:
-                    result["verified"] = {"error": "could not read SM0 back: " + str(exc)}
+                    result["verified"] = {"error": str(exc)}
+                else:
+                    result["verified"] = state
+                    result["ok"] = state.get("state") == normalized.upper()
+            if not result["ok"]:
+                result["error"] = "远程命令已应答，尚未确认达到请求状态"
             return json.dumps(result, ensure_ascii=False, indent=2)
     except MCProtocolError as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+        return json.dumps({
+            "ok": False, "error": str(exc), "commandAcknowledged": False,
+            "outcomeUnknown": attempted and exc.end_code is None,
+        }, ensure_ascii=False, indent=2)
+    except plc_safety.PlcSafetyError as exc:
+        return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2)
 
 
 def main() -> None:

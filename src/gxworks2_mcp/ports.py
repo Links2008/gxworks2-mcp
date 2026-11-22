@@ -8,6 +8,8 @@ import re
 import sys
 import time
 
+from .mcprotocol import MC_PORT_CANDIDATES
+
 
 def _com_name(port):
     if not isinstance(port, str):
@@ -62,8 +64,14 @@ def list_ports() -> dict:
                 note="端口存在不代表已连接 PLC；原生 USB 设备也可能不显示为 COM 口。同一 COM 出现多种传输时标为 ambiguous，仍不代选。")
 
 
-def find_ports(host: str = "127.0.0.1", timeout: float = 1.0, *, probe=None) -> dict:
-    """登记串口，并对三个文档候选做只读 CPU 型号探测。
+def find_ports(
+    host: str = "127.0.0.1",
+    timeout: float = 1.0,
+    *,
+    probe=None,
+    candidates=MC_PORT_CANDIDATES,
+) -> dict:
+    """登记串口，并对给定的候选做只读 CPU 型号探测。
 
     恰好一个候选返回非空型号时才填写 selected。没有响应或多个响应都不猜测。
     不扫描网段，不打开 COM，不写 PLC。
@@ -75,11 +83,10 @@ def find_ports(host: str = "127.0.0.1", timeout: float = 1.0, *, probe=None) -> 
     serial = list_ports()
     if probe is None:
         from .mcprotocol import probe as probe
-    from .mcprotocol import MC_PORT_CANDIDATES
     target = host.strip()
     attempts = []
     matches = []
-    for port, transport, why in MC_PORT_CANDIDATES:
+    for port, transport, why in candidates:
         try:
             result = probe(target, port, float(timeout), transport)
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
@@ -105,5 +112,5 @@ def find_ports(host: str = "127.0.0.1", timeout: float = 1.0, *, probe=None) -> 
             cpu_type=item["cpu_type"]) for item in matches],
         attempts=attempts, serialPorts=serial["ports"], openedSerialPorts=0, writes=0,
         physicalPlcWrite=False,
-        note="串口只读登记，没有打开。以太网只对 TCP 5000、5555、5556 读取 CPU 型号。"
+        note="串口只读登记，没有打开。以太网只对选定的候选端口读取 CPU 型号。"
              "恰好一个返回型号才写入 selected。5000 不是协议规定的端口。GX Simulator2 不监听这些端口。")

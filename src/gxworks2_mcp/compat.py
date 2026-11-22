@@ -7,17 +7,19 @@ this module keeps server.py free of version branching.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 SDK_GENERATION: int
 McpServerClass: Any
 
 try:  # mcp >= 2.0
+    from mcp.server.mcpserver import Context as McpContext
     from mcp.server.mcpserver import MCPServer as McpServerClass  # type: ignore
 
     SDK_GENERATION = 2
 except ImportError:  # mcp 1.x
     try:
+        from mcp.server.fastmcp import Context as McpContext
         from mcp.server.fastmcp import FastMCP as McpServerClass  # type: ignore
 
         SDK_GENERATION = 1
@@ -25,6 +27,20 @@ except ImportError:  # mcp 1.x
         raise SystemExit(
             "the MCP Python SDK is required: pip install 'mcp>=1.2.0'"
         ) from exc
+
+
+ToolFunction = TypeVar("ToolFunction", bound=Callable[..., Any])
+
+
+def tool_with_context(server: Any) -> Callable[[ToolFunction], ToolFunction]:
+    """注册由 SDK 注入 ctx 的工具，兼容按注解对象识别上下文的 SDK 1.2。"""
+
+    def register(function: ToolFunction) -> ToolFunction:
+        function.__annotations__["ctx"] = McpContext
+        server.tool()(function)
+        return function
+
+    return register
 
 
 def create_server(name: str, instructions: str = "") -> Any:

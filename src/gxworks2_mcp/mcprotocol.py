@@ -21,9 +21,12 @@ code onward in a response.
 
 from __future__ import annotations
 
+import re
 import socket
 import struct
+from contextlib import suppress
 from dataclasses import dataclass
+from time import monotonic
 from typing import Iterable, Literal
 
 from .devices import DeviceRange, DeviceRef, device_code, parse_device, parse_range
@@ -79,7 +82,6 @@ COMMANDS = {
 
 SUBCMD_WORD = 0x0000
 SUBCMD_BIT = 0x0001          # bit units, two points packed per byte
-SUBCMD_BIT_WORD = 0x0002     # bit units, one bit per word
 
 MAX_WORDS = 960
 MAX_BITS = 7168
@@ -121,7 +123,7 @@ def _le16(value: int) -> bytes:
 def _le24(value: int) -> bytes:
     """A device number is a 3-byte little-endian integer on Q/L/QnA/iQ-L."""
 
-    return struct.pack("<I", value & 0xFFFFFF)[:3]
+    return value.to_bytes(3, "little")
 
 
 def build_request(config: MCConfig, command: int, subcommand: int, data: bytes = b"") -> bytes:
@@ -150,9 +152,10 @@ def parse_response(response: bytes) -> tuple[int, bytes]:
             "unexpected response subheader " + response[0:2].hex() + " (expected d000)", raw=response
         )
     length = struct.unpack("<H", response[7:9])[0]
+    if length < 2 or len(response) != 9 + length:
+        raise MCProtocolError("MC 响应长度与帧声明不一致", raw=response)
     end_code = struct.unpack("<H", response[9:11])[0]
-    payload = response[11 : 9 + length]
-    return end_code, payload
+    return end_code, response[11:]
 
 
 class MCClient:
@@ -169,13 +172,16 @@ class MCClient:
             return self
         self.config.transport = normalize_transport(self.config.transport)
         self.config.port = normalize_port(self.config.port)
+        self.config.timeout = normalize_timeout(self.config.timeout)
         kind = socket.SOCK_STREAM if self.config.transport == "tcp" else socket.SOCK_DGRAM
-        sock = socket.socket(socket.AF_INET, kind)
-        sock.settimeout(self.config.timeout)
+        sock = None
         try:
+            sock = socket.socket(socket.AF_INET, kind)
+            sock.settimeout(self.config.timeout)
             sock.connect((self.config.host, self.config.port))
-        except OSError as exc:
-            sock.close()
+        except (OSError, OverflowError, ValueError) as exc:
+            if sock is not None:
+                sock.close()
             raise MCProtocolError(
                 "cannot reach " + self.config.host + ":" + str(self.config.port) + " (" + str(exc) + "); "
                 "check the PLC/emulator address, the port (5000 for Q/L over TCP), and that the "
@@ -201,23 +207,36 @@ class MCClient:
         if self._socket is None:
             self.connect()
         assert self._socket is not None
+        deadline = monotonic() + self.config.timeout
         try:
+            self._set_exchange_timeout(deadline)
             self._socket.sendall(frame)
             if self.config.transport == "tcp":
-                head = self._recv_exact(9)
+                head = self._recv_exact(9, deadline)
                 length = struct.unpack("<H", head[7:9])[0]
-                return head + self._recv_exact(length)
+                return head + self._recv_exact(length, deadline)
+            self._set_exchange_timeout(deadline)
             return self._socket.recv(65535)
         except socket.timeout as exc:
             raise MCProtocolError(
-                "timeout after " + str(self.config.timeout) + "s waiting for the PLC"
+                f"MC 请求收发超时（{self.config.timeout} 秒）"
             ) from exc
+        except OSError as exc:
+            raise MCProtocolError(f"MC 数据收发失败：{exc}") from exc
 
-    def _recv_exact(self, size: int) -> bytes:
+    def _set_exchange_timeout(self, deadline: float) -> None:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("MC 请求收发期限已到")
+        assert self._socket is not None
+        self._socket.settimeout(remaining)
+
+    def _recv_exact(self, size: int, deadline: float) -> bytes:
         assert self._socket is not None
         chunks: list[bytes] = []
         remaining = size
         while remaining > 0:
+            self._set_exchange_timeout(deadline)
             chunk = self._socket.recv(remaining)
             if not chunk:
                 raise MCProtocolError("connection closed by the PLC")
@@ -227,8 +246,14 @@ class MCClient:
 
     def request(self, command: int, subcommand: int, data: bytes = b"") -> bytes:
         frame = build_request(self.config, command, subcommand, data)
-        response = self._exchange(frame)
-        end_code, payload = parse_response(response)
+        try:
+            response = self._exchange(frame)
+            end_code, payload = parse_response(response)
+        except MCProtocolError:
+            # 丢弃帧边界不再可信的连接。同一个请求可能已发出，因此这里不重发。
+            with suppress(OSError):
+                self.close()
+            raise
         if end_code != 0:
             raise MCProtocolError(
                 "PLC returned end code 0x"
@@ -247,38 +272,39 @@ class MCClient:
         """Read 16-bit words from a word device (D, W, R, ZR, TN, CN, ...)."""
 
         ref, points = _resolve(device, count)
-        if points > MAX_WORDS:
-            raise MCProtocolError("batch read limited to " + str(MAX_WORDS) + " words, requested " + str(points))
+        validate_batch(ref, points, bit_units=False)
         payload = self.request(
             COMMANDS["batch_read"],
             SUBCMD_WORD,
             _le24(ref.index) + bytes([device_code(ref)]) + _le16(points),
         )
-        if len(payload) < points * 2:
-            raise MCProtocolError("short word payload: " + str(len(payload)) + " bytes")
-        return list(struct.unpack("<" + "H" * points, payload[: points * 2]))
+        if len(payload) != points * 2:
+            raise MCProtocolError("MC 字响应长度与请求点数不一致")
+        return list(struct.unpack("<" + "H" * points, payload))
 
     def read_bits(self, device: str, count: int | None = None, *, word_packed: bool = False) -> list[int]:
-        """Read bits: two points per byte (sub-command 1) or one bit per word (sub-command 2)."""
+        """按位单位读取，或按字单位每 16 点读取后提取指定数量的位。"""
 
         ref, points = _resolve(device, count)
-        if points > MAX_BITS:
-            raise MCProtocolError("batch read limited to " + str(MAX_BITS) + " points, requested " + str(points))
-        sub = SUBCMD_BIT_WORD if word_packed else SUBCMD_BIT
+        validate_batch(ref, points, bit_units=True)
+        if word_packed:
+            words = self.read_words(str(ref), (points + 15) // 16)
+            return [(words[index // 16] >> (index % 16)) & 1 for index in range(points)]
         payload = self.request(
             COMMANDS["batch_read"],
-            sub,
+            SUBCMD_BIT,
             _le24(ref.index) + bytes([device_code(ref)]) + _le16(points),
         )
-        return unpack_bits(payload, points, word_packed)
+        return unpack_bits(payload, points)
 
     def read_typed(self, device: str, count: int | None = None) -> list[int]:
         """Read bits or words depending on the device family."""
 
         ref, points = _resolve(device, count)
         if ref.bit is not None:
-            words = self.read_words(str(DeviceRef(ref.device, ref.index)), 1)
-            return [(words[0] >> ref.bit) & 1]
+            validate_batch(ref, points)
+            words = self.read_words(str(DeviceRef(ref.device, ref.index)), points)
+            return [(word >> ref.bit) & 1 for word in words]
         if ref.kind == "bit":
             return self.read_bits(str(ref), points)
         return self.read_words(str(ref), points)
@@ -286,39 +312,30 @@ class MCClient:
     # -- writes ------------------------------------------------------------
 
     def write_words(self, device: str, values: Iterable[int]) -> int:
-        values = [value & 0xFFFF for value in values]
         ref = parse_device(device)
-        if not values:
-            raise MCProtocolError("no values to write")
-        if len(values) > MAX_WORDS:
-            raise MCProtocolError("batch write limited to " + str(MAX_WORDS) + " words")
-        body = _le24(ref.index) + bytes([device_code(ref)]) + _le16(len(values))
-        body += struct.pack("<" + "H" * len(values), *values)
-        self.request(COMMANDS["batch_write"], SUBCMD_WORD, body)
-        return len(values)
+        words = prepare_write(ref, values, bit_units=False)
+        body = _le24(ref.index) + bytes([device_code(ref)]) + _le16(len(words))
+        body += struct.pack("<" + "H" * len(words), *words)
+        if self.request(COMMANDS["batch_write"], SUBCMD_WORD, body):
+            raise MCProtocolError("MC 写入应答包含多余数据")
+        return len(words)
 
     def write_bits(self, device: str, values: Iterable[int]) -> int:
-        bits = [1 if value else 0 for value in values]
         ref = parse_device(device)
-        if not bits:
-            raise MCProtocolError("no values to write")
-        if len(bits) > MAX_BITS:
-            raise MCProtocolError("batch write limited to " + str(MAX_BITS) + " points")
+        bits = prepare_write(ref, values, bit_units=True)
         body = _le24(ref.index) + bytes([device_code(ref)]) + _le16(len(bits)) + pack_bits(bits)
-        self.request(COMMANDS["batch_write"], SUBCMD_BIT, body)
+        if self.request(COMMANDS["batch_write"], SUBCMD_BIT, body):
+            raise MCProtocolError("MC 写入应答包含多余数据")
         return len(bits)
 
     # -- remote control -----------------------------------------------------
 
     def remote(self, action: RemoteAction = "run") -> dict[str, object]:
-        """Remote RUN / STOP / PAUSE / latch clear.
-
-        RUN carries two words (clear mode, force execution); STOP and PAUSE carry the
-        clear-mode word only; latch clear carries a single word as well.
-        """
+        """发送远程操作并返回协议应答，CPU 实际状态需另外回读。"""
 
         if action == "run":
-            command, data = COMMANDS["remote_run"], _le16(1) + _le16(1)
+            # SH-080008：保留软元件数据，且不接管其他设备发起的远程操作。
+            command, data = COMMANDS["remote_run"], _le16(1) + b"\x00\x00"
         elif action == "stop":
             command, data = COMMANDS["remote_stop"], _le16(1)
         elif action == "pause":
@@ -328,60 +345,99 @@ class MCClient:
         else:  # pragma: no cover - guarded by the annotation
             raise MCProtocolError("unknown remote action " + repr(action))
         payload = self.request(command, 0x0000, data)
+        if payload:
+            raise MCProtocolError("MC 远程操作应答包含多余数据")
         return {"action": action, "end_code": 0, "payload": payload.hex()}
 
     def cpu_type(self) -> str:
         payload = self.request(COMMANDS["cpu_type_read"], 0x0000, b"")
-        return payload.decode("ascii", errors="replace").strip("\x00 ")
+        # 型号占 16 个 ASCII 字节，末尾的 2 字节为二进制型号代码。
+        if len(payload) != 18:
+            raise MCProtocolError("MC CPU 型号响应长度无效")
+        try:
+            name = payload[:16].decode("ascii").strip(" \x00")
+        except UnicodeDecodeError as exc:
+            raise MCProtocolError("MC CPU 型号包含无效字符") from exc
+        if not name or not name.isprintable():
+            raise MCProtocolError("MC CPU 型号为空或包含无效字符")
+        return name
 
     def cpu_run_state(self) -> dict[str, object]:
-        """Read SM0, the CPU operation-status relay, to confirm RUN/STOP.
+        """按已核对的 CPU 系列读取运行状态。"""
 
-        The reference manual notes that a remote RUN returns normal completion even when
-        the CPU's physical RUN/STOP switch is in STOP, so the end code alone does not prove
-        the CPU actually started. Reading SM0 afterwards is what distinguishes the two.
-        Confirm the special-relay number against your CPU manual if it disagrees.
-        """
-
-        bits = self.read_bits("SM0", 1)
-        running = bool(bits and bits[0])
-        return {
-            "sm0": bits[0] if bits else None,
-            "state": "RUN" if running else "STOP or switch in STOP",
-            "note": "SM0 is the CPU operation-status relay; remote RUN can complete normally "
-            "while the physical RUN/STOP switch keeps the CPU stopped",
-        }
+        model = self.cpu_type()
+        normalized = model.upper()
+        if re.fullmatch(r"Q[0-9]{2,3}[A-Z]*CPU|L(?:02S?|06|26)CPU(?:-P(?:BT)?|-BT)?", normalized):
+            value = self.read_words("SD203", 1)[0]
+            state = {0: "RUN", 2: "STOP", 3: "PAUSE"}.get(value & 0xF, "UNKNOWN")
+            return {"cpu_type": model, "device": "SD203", "value": value, "state": state}
+        if normalized.removesuffix("CPU") in {"FX3S", "FX3G", "FX3GC", "FX3U", "FX3UC"}:
+            value = self.read_bits("M8000", 1)[0]
+            return {"cpu_type": model, "device": "M8000", "value": value, "state": "RUN" if value else "NOT_RUN"}
+        raise MCProtocolError(f"CPU 型号 {model} 没有已核对的状态回读方式")
 
 
 def _resolve(device: str, count: int | None) -> tuple[DeviceRef, int]:
     if count is not None:
-        ref = parse_device(device)
-        if count <= 0:
-            raise MCProtocolError("count must be positive")
-        return ref, int(count)
+        return parse_device(device), count
     rng: DeviceRange = parse_range(device)
     return rng.start, rng.count
 
 
+def validate_batch(ref: DeviceRef, points: int, *, bit_units: bool | None = None) -> None:
+    """检查点数和 3E 帧地址范围。省略单位时按软元件类型读取。"""
+
+    if ref.bit is not None:
+        if bit_units is not None or DeviceRef(ref.device, ref.index).kind != "word":
+            raise MCProtocolError("字内位仅支持从字软元件读取")
+    elif bit_units is True and ref.kind != "bit":
+        raise MCProtocolError("位单位操作需要位软元件")
+
+    if bit_units is None:
+        bit_units = ref.kind == "bit" and ref.bit is None
+    limit = MAX_BITS if bit_units else MAX_WORDS
+    if isinstance(points, bool) or not isinstance(points, int) or not 1 <= points <= limit:
+        raise MCProtocolError("操作点数超出 MC 协议限制")
+    span = 16 * points if not bit_units and ref.kind == "bit" and ref.bit is None else points
+    if ref.index < 0 or ref.index + span - 1 > 0xFFFFFF:
+        raise MCProtocolError("软元件范围超出 MC 协议限制")
+
+
+def prepare_write(ref: DeviceRef, values: Iterable[int], *, bit_units: bool) -> list[int]:
+    """核对写入目标和值，返回与 MC 帧一致的整数。"""
+
+    if ref.is_read_only:
+        raise MCProtocolError(f"软元件 {ref} 在 MC 协议中只读")
+    if ref.bit is not None:
+        raise MCProtocolError("真机批量写入不支持字内位地址")
+
+    values = list(values)
+    validate_batch(ref, len(values), bit_units=bit_units)
+    minimum, maximum = (0, 1) if bit_units else (-32768, 65535)
+    for index, value in enumerate(values, start=1):
+        if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+            raise MCProtocolError(f"第 {index} 个写入值必须是 {minimum} 至 {maximum} 的整数")
+
+    # 保留合法的有符号 16 位整数，按它实际传输的位模式展示审批文本。
+    return [value & 0xFFFF for value in values]
+
+
 def unpack_bits(payload: bytes, points: int, word_packed: bool = False) -> list[int]:
-    """Decode the data area of a bit-unit batch read.
+    """解码位数据。位单位每字节两点，字单位每字对应 16 点。"""
 
-    Sub-command 0x0001 packs two points per byte with the lower nibble holding the
-    even-numbered point; sub-command 0x0002 returns one bit per word.
-    """
+    if points < 0:
+        raise MCProtocolError("位点数不能为负")
+    if word_packed:
+        if len(payload) != 2 * ((points + 15) // 16):
+            raise MCProtocolError("MC 位响应长度与请求点数不一致")
+        return [(payload[index // 8] >> (index % 8)) & 1 for index in range(points)]
 
-    bits: list[int] = []
-    for index in range(points):
-        if word_packed:
-            byte_index = index // 2
-            value = payload[byte_index] if byte_index < len(payload) else 0
-            bits.append((value >> (index % 8)) & 1)
-        else:
-            # Even-numbered points live in bit 4 of the byte, odd ones in bit 0.
-            byte_index = index // 2
-            value = payload[byte_index] if byte_index < len(payload) else 0
-            bits.append(1 if (value & 0x10 if index % 2 == 0 else value & 0x01) else 0)
-    return bits
+    if len(payload) != (points + 1) // 2:
+        raise MCProtocolError("MC 位响应长度与请求点数不一致")
+    if any(value & 0xEE for value in payload) or (points % 2 and payload[-1] & 0x0F):
+        raise MCProtocolError("MC 位响应含未定义的位值")
+    bits = [bit for value in payload for bit in (value >> 4, value & 0x0F)]
+    return bits[:points]
 
 
 def pack_bits(bits: Iterable[int]) -> bytes:
@@ -413,6 +469,15 @@ def normalize_port(port: object) -> int:
     return port
 
 
+def normalize_timeout(timeout: object) -> float:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float("inf"):
+        raise MCProtocolError("timeout 必须是有限的正数秒")
+    try:
+        return float(timeout)
+    except OverflowError as exc:
+        raise MCProtocolError("timeout 超出系统套接字支持范围") from exc
+
+
 def probe(
     host: str,
     port: int = 5000,
@@ -426,9 +491,7 @@ def probe(
         port = normalize_port(port)
         if not isinstance(host, str) or not host.strip():
             raise MCProtocolError("host 必须是非空字符串")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
-            raise MCProtocolError("timeout 必须是正数秒")
-        config = MCConfig(host=host.strip(), port=port, timeout=float(timeout), transport=transport)
+        config = MCConfig(host=host.strip(), port=port, timeout=normalize_timeout(timeout), transport=transport)
         with MCClient(config) as client:
             cpu = client.cpu_type()
         if not isinstance(cpu, str) or not cpu.strip():

@@ -198,6 +198,8 @@ def parse_range(text: str) -> DeviceRange:
         end = parse_device(parts[1])
         if start.device != end.device:
             raise DeviceError("range endpoints differ in device family: " + repr(cleaned))
+        if start.bit != end.bit:
+            raise DeviceError("范围起点和终点必须使用相同的字内位编号")
         if end.index < start.index:
             raise DeviceError("range end precedes start: " + repr(cleaned))
         return DeviceRange(start, end.index - start.index + 1)

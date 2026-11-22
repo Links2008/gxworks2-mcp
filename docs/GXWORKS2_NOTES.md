@@ -58,9 +58,9 @@ X/Y/B/W/SB/SW/DX/DY/ZR 十六进制寻址，其余十进制。
 
 ## 3. 两个会让人误判的坑
 
-**远程 RUN 的成功响应不等于真的 RUN。** 官方说明：CPU 的 RUN/STOP 物理开关在 STOP 位置时，
-远程 RUN 仍返回正常完成，但 CPU 不会启动。所以 `plc_remote_control` 在 run/stop 之后
-**回读 SM0**（CPU 运行状态继电器）并在返回值里给出 `verified` 字段。
+**远程命令的应答和 CPU 状态需要分别检查。** `plc_remote_control` 先读取 CPU 型号，再按支持的系列回读。Q/L 使用 `SD203` 的状态位，FX3 使用 `M8000` 确认是否处于 RUN。FX3 的 `M8000` 断开只记录为 `NOT_RUN`。`SM0` 在基本型 QCPU 上表示诊断错误或报警。
+
+远程 RUN 请求保留软元件数据。PLC 即使返回正常应答，CPU 仍可能因物理开关处于 STOP 而保持停止。[MC 协议手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh080008/sh080008ab.pdf) · [QCPU 硬件手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh080483eng/sh080483engbb.pdf) · [FX3 编程手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf)
 
 **C24 串行二进制会插 DLE(10H)，E71 以太网不会。** 本项目只走 TCP，不受影响；
 将来支持串行需要另写分帧逻辑。
