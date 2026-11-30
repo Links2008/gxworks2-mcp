@@ -137,10 +137,11 @@ class Project:
 class Store:
     """Project container rooted at a workspace directory."""
 
-    def __init__(self, workspace: str | Path) -> None:
+    def __init__(self, workspace: str | Path, *, initialize: bool = True) -> None:
         self.workspace = Path(workspace).expanduser().resolve()
         self.projects_dir = self.workspace / "projects"
-        self.projects_dir.mkdir(parents=True, exist_ok=True)
+        if initialize:
+            self.projects_dir.mkdir(parents=True, exist_ok=True)
 
     def project_path(self, name: str) -> Path:
         if not SAFE_NAME.match(name or ""):
@@ -187,7 +188,11 @@ class Store:
 
     def list(self) -> list[dict[str, object]]:
         items: list[dict[str, object]] = []
-        for path in sorted(self.projects_dir.iterdir()):
+        try:
+            paths = sorted(self.projects_dir.iterdir())
+        except FileNotFoundError:
+            return items
+        for path in paths:
             if not path.is_dir():
                 continue
             il_path = path / "program.il"

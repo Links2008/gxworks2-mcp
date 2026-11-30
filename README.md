@@ -1,6 +1,6 @@
 # GX Works2 MCP
 
-**让 AI 把三菱 PLC 程序写进工程，并带着验证结果交付。**
+为三菱 GX Works2 提供梯形图和 SFC 编写、原生 `.gxw` 读写、模拟器验收和工程交接的 MCP 服务器。
 
 [![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
@@ -8,19 +8,23 @@
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-7C3AED)](#接入-ai-客户端)
 [![GX Works2 verified](https://img.shields.io/badge/GX_Works2-1.620_verified-00875A)](docs/原生SFC_1620验证.md)
 [![Multi-Agent](https://img.shields.io/badge/Multi--Agent-Collaboration-0E7490)](#多-agent-协作)
-[![Local validation](https://img.shields.io/badge/Local_tests-582_passed_%2F_44_skipped-00875A)](docs/公开版验收.md)
 
-面向 **GX Works2 / MELSEC** 的开源 MCP（Model Context Protocol）服务器，覆盖梯形图与 SFC 编写、原生 `.gxw` 读写、GX Simulator2 批量验收、不动作诊断、改动影响分析及调试资料交接。
-
-**支持通过标准 MCP 接入 Claude Code、Codex、WorkBuddy、DeepSeek Harness、Cursor 等智能体客户端**，将三菱 PLC 工程能力接入已有 AI 工作流。
+支持通过标准 stdio MCP 接入 Claude Code、Codex、WorkBuddy、DeepSeek Harness 和 Cursor。
 
 核心链路已在 **Windows + GX Works2 1.620 + FX3U/FX3UC** 的限定环境验证。AI 负责理解工艺和编写逻辑，MCP 负责确定性操作、检查与证据留存。第三方独立项目，与三菱电机无隶属关系。
 
-[快速开始](#快速开始) · [多 Agent 协作](#多-agent-协作) · [工具导航](#工具导航) · [验证结果](docs/公开版验收.md) · [支持范围](#支持范围)
+[快速开始](#快速开始) · [实体 PLC 访问](#实体-plc-访问) · [工具导航](#工具导航) · [验证与开发](#验证与开发) · [版本发布页](https://github.com/Links2008/gxworks2-mcp/releases)
 
-## 为什么值得用
+## v0.2.0 升级说明
 
-**v0.1.1：SFC 内部程序读取修复。** 支持本轮补齐的 FX3U 指令与操作数编码，通用读取入口可按步骤展示 SFC 动作和转移条件。未解析引用保留诊断，不作为可运行或可重建保证。[下载版本](https://github.com/Links2008/gxworks2-mcp/releases/tag/v0.1.1) · [更新记录](CHANGELOG.md)。升级后请重新连接客户端的 MCP 服务。
+- 51 个 MCP 工具均明确声明 `readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint`。更新后重新安装依赖并重连客户端，以刷新工具清单。
+- `gx_workspace_status` 新增 MCP 版本与实体 PLC 配置诊断。重连后可以先调用它，核对服务版本和访问配置。
+- 实体 PLC 连接改由服务端白名单控制。写入和远控还需要一次性人工授权，远控默认关闭。需要使用实体设备时，按[实体 PLC 访问](#实体-plc-访问)配置。
+- `gx_gxw_open` 可以检查 `.gxw`，也可以用 `import_into` 将完整解码的程序导入工作区。导入会生成 `program.il`、原始程序数据与清单。更新已有项目须显式传入 `overwrite=true`。
+
+[完整更新记录](CHANGELOG.md)
+
+## 能做什么
 
 | 亮点 | 能帮工程人员做什么 |
 |---|---|
@@ -43,17 +47,16 @@
 
 ## 快速开始
 
-需要 Python 3.10+。原生工程写入、原生编译和模拟器功能需要 Windows；原生 SFC 编译和仿真还需要自行合法安装兼容版本的 GX Works2。
+需要 Python 3.10+ 和 MCP Python SDK 1.7.0+。原生工程写入、原生编译和模拟器功能需要 Windows。原生 SFC 编译和仿真需要兼容版本的 GX Works2。
 
 ```powershell
 git clone https://github.com/Links2008/gxworks2-mcp.git
 cd gxworks2-mcp
 py -m venv .venv
-./.venv/Scripts/python.exe -m pip install -e ".[native,ui,dev]"
-./.venv/Scripts/python.exe -X utf8 -m gxworks2_mcp
+./.venv/Scripts/python.exe -m pip install -e ".[native,ui]"
 ```
 
-最后一行启动 stdio MCP 服务，通常应由 AI 客户端启动。只使用离线编写、分析和 CSV 导出时，可安装 `pip install -e .`；开发测试增加 `.[dev]`。原生写入无需启用界面自动化。
+仅使用离线编写、分析和 CSV 导出时，安装 `pip install -e .` 即可。配置客户端时使用该虚拟环境的 Python，并以 `-X utf8 -m gxworks2_mcp` 启动 stdio 服务。
 
 ### 接入 AI 客户端
 
@@ -171,6 +174,7 @@ gx_handover_verify(path="C:/plc/资料包.zip", name="motor")
 
 | 场景 | 主要工具 |
 |---|---|
+| 接入与配置检查 | `gx_workspace_status` |
 | 编写与增量修改 | `gx_program_prepare`、`gx_program_create`、`gx_program_read`、`gx_program_slice`、`gx_program_patch` |
 | 原生工程 | `gx_write_project`、`gx_sfc_write`、`gx_sfc_read`、`gx_gxw_inventory`、`gx_gxw_open`、`gx_gxw_comments` |
 | 逻辑检查 | `gx_program_validate`、`gx_where_used`、`gx_trace_device`、`gx_lint_program` |
@@ -181,16 +185,39 @@ gx_handover_verify(path="C:/plc/资料包.zip", name="motor")
 | CSV 与可选 UI 通路 | `gx_program_export_csv`、`gx_program_import_csv`、`gx_import_csv`、`gx_compile_csv`、`gx_verify_import` |
 | 独立 MC 协议通路 | `plc_probe`、`plc_read`、`plc_write`、`plc_remote_control` |
 
-MCP 是 AI 工具协议，MC 是三菱设备通信协议。模拟器工具与实体 PLC 通路分开；MC 写入需显式确认及写入授权，不是自动下载工作流。
+### 实体 PLC 访问
+
+实体 PLC 使用独立的 MC 协议通路。管理员在服务启动环境中配置以下变量。
+
+| 变量 | 用途 |
+|---|---|
+| `GXWORKS2_PLC_ALLOWLIST` | 允许连接的 IPv4、端口及协议，条目以逗号分隔，例如 `tcp://192.0.2.10:5000` 或 `udp://192.0.2.10:5001`。缺失或格式错误时拒绝连接。 |
+| `GXWORKS2_PLC_APPROVAL_FILE` | 操作者管理的一次性授权 JSON 的绝对路径。目录由操作者控制，MCP 服务需要读取和删除该文件的权限。 |
+| `GXWORKS2_PLC_REMOTE_CONTROL` | 设置为 `1` 才启用实体 PLC 的 RUN、STOP、PAUSE 和 LATCH_CLEAR。 |
+
+调用 `gx_workspace_status` 可以查看 `plcAccess`。`allowlistStatus` 和 `approvalPathStatus` 会返回 `configured`、`not_configured` 或 `invalid`。`allowedEndpointCount` 统计不同的地址、端口和协议组合，`remoteControlEnabled` 显示远控开关。`approvalPathStatus=configured` 表示已配置绝对路径，服务端在写入或远控请求到达时核对实际授权文件。
+
+`plc_find_ports` 仅探测已列入白名单的候选 TCP 端口，`plc_list_ports` 可枚举本机 COM 口。`plc_write` 和 `plc_remote_control` 都要求 `confirm=true`、`allow_write=true` 以及操作者独立提供的一次性授权文件。操作者核对目标和操作内容后，手动放入与请求匹配的 JSON。
+
+```json
+{"tool":"plc_write","host":"192.0.2.10","port":5000,"transport":"tcp","device":"D10","values":[3,4]}
+```
+
+```json
+{"tool":"plc_remote_control","host":"192.0.2.10","port":5000,"transport":"tcp","action":"stop"}
+```
+
+服务端在联网前消耗匹配的授权文件。每份授权对应一次调用尝试，连接异常后重试也需要新授权。工作区工程和 GX Simulator2 继续使用各自工具。
 
 ## 验证与开发
 
-最近完整验收：**2026-10-23，626 项测试中 582 通过、44 项环境门控跳过；53 次真实 MCP 调用完成。** 包含正常动作、异常/恢复、16 种连续输出组合、14 步模式测试，以及交付包同版通过/异版拒绝。
+v0.2.0 通过真实 stdio 核对全部 51 个工具的注解。实体 PLC 的权限校验、并发消费与重放拒绝使用测试替身覆盖。原生编译与模拟器的完整验收见 [2026-10-23 验收记录](docs/公开版验收.md)。
 
 完整自动流程（全量回归 + 后台仿真 + 打包核对）本机实测 **66.644 秒**，不包含新功能编写时间。后台验收未切换桌面，前后前台窗口句柄一致，模拟器已退出。徽章是带日期的本机验收快照，不是持续集成状态。[结果与复现边界](docs/公开版验收.md)
 
 ```powershell
-py -X utf8 -m pytest
+./.venv/Scripts/python.exe -m pip install -e ".[dev]"
+./.venv/Scripts/python.exe -X utf8 -m pytest
 # 原生/现场集成用例按环境变量启用，缺少对应环境时会明确跳过。
 ```
 
@@ -213,7 +240,7 @@ py -X utf8 -m tools.run_verification <工程绝对路径> <原生核验JSON绝�
 | SFC 图形 | 顺序、双路选择、显式跳转；暂不支持并行分支和任意模板布局 |
 | `.gxw` 读取 | 已知记录可解析；未知构造返回停止原因和部分结果，不伪造完整程序 |
 | 不动作诊断 | FX3U/FX3UC 的 Y/M 输出；布尔条件和支持的 16/32 位有符号整数比较 |
-| 实体 PLC | 独立 MC 通路存在；当前仿真与离线结果不等同于实体设备、接线或机械验收 |
+| 实体 PLC | 独立 MC 协议通路，地址由服务端白名单限定。写入与远控要求一次性人工授权。 |
 
 X/Y 使用 FX 八进制规则；取不到的值不补零。交付包不含原生 GXW 全工程，SHA256 校验不等于签字认证；现场信息和验收结论保留待填。
 

@@ -23,8 +23,10 @@ except ImportError:  # mcp 1.x
         SDK_GENERATION = 1
     except ImportError as exc:  # pragma: no cover - no SDK installed at all
         raise SystemExit(
-            "the MCP Python SDK is required: pip install 'mcp>=1.2.0'"
+            "the MCP Python SDK is required: pip install 'mcp>=1.7.0'"
         ) from exc
+
+from mcp.types import ToolAnnotations
 
 
 def create_server(name: str, instructions: str = "") -> Any:

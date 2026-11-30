@@ -1,37 +1,4 @@
-"""MCP server: GX Works2 ladder-program authoring, validation, export and PLC I/O.
-
-Tool surface (all tools are read-only on the filesystem except the ones marked WRITE):
-
-Program authoring
-  gx_program_create    WRITE  create a named project and seed it with rungs or IL
-  gx_program_add_rungs WRITE  append rungs described as a logic tree (compiles to IL)
-  gx_program_replace   WRITE  replace the whole program with new IL
-  gx_program_read             return the current IL, structured rungs and ASCII ladder
-  gx_program_validate         run structural/device checks and report issues
-  gx_program_export           emit paste-ready IL, JSON or an ASCII ladder preview
-  gx_project_list             list projects in the workspace
-  gx_device_usage             every device plus the instructions that touch it
-
-GX Works2 desktop bridge (optional, Windows only; UIA-driven, no mouse needed)
-  gx_import_csv        WRITE  verified hand-off: Edit > Read from CSV file via UIA
-  gx_compile_csv       WRITE  transform/compile (F4) through the menu
-  gx_workspace_status         install, running state and automation availability
-  gx_paste_ladder      WRITE  legacy clipboard paste (empirically does nothing on 1.620W)
-  gx_save_project      WRITE  Ctrl+S in GX Works2
-  gx_open_project             ask GX Works2 to open a .gxw project
-
-Live PLC (MC protocol 3E frame, independent of GX Works2)
-  plc_list_ports              passive COM inventory; does not open serial ports
-  plc_find_ports              read-only CPU-model probe of TCP 5000/5555/5556
-  plc_probe                   check whether one host:port answers MC protocol
-  plc_read                    read bits/words from devices
-  plc_write            WRITE  write bits/words to devices
-  plc_remote_control   WRITE  remote RUN / STOP / PAUSE / latch clear
-
-The write tools are the only ones with side effects. plc_write asks 「现在写入吗？」
-and refuses unless the user has agreed and both confirm and allow_write are true.
-gx_paste_ladder refuses unless confirm=true.
-"""
+"""MCP tools for GX Works2 authoring, simulation, validation and PLC I/O."""
 
 from __future__ import annotations
 
@@ -44,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .analysis import AnalysisError, interlock_summary, trace_device, where_used
 from .author import BuildError, compile_rungs
 from .csvio import CSVFormatError, read_program_csv, write_program_csv
@@ -58,9 +26,10 @@ from .gxw import (
 from .blocks import ladder_blocks, render_ascii, to_boolean
 from .devices import DeviceError, describe as describe_device, expand_range, parse_range
 from .il import ILParseError, Program, instruction_count, parse_il, render_il
-from .mcprotocol import MCClient, MCConfig, MCProtocolError, probe as mc_probe
+from .mcprotocol import MAX_BITS, MAX_WORDS, MCClient, MCConfig, MCProtocolError, Transport, probe as mc_probe
+from .plc_access import PlcAccessError, access_status, allowed_endpoint, consume_approval, remote_control_enabled
 from .store import Project, Store, StoreError, device_usage, diff_programs
-from .compat import SDK_GENERATION, create_server, run_server
+from .compat import SDK_GENERATION, ToolAnnotations, create_server, run_server
 from .validate import _cpu_limits, summarize, validate_program
 from .verification import compare_programs
 from .locking import project_lock
@@ -89,9 +58,11 @@ _INSTRUCTIONS = (
     "这些工具只访问已核对版本的FX Simulator2，X/Y按八进制，T为触点、TN为当前值；"
     "只向虚拟X输入写0/1，不允许Y/M/S输出覆写。先确认状态，再批量给输入并读实际输出；"
     "不要用plc_probe/plc_find_ports/plc_write连接GX Simulator2，也不要用离线扫描模型冒充真实仿真。"
-    "plc_find_ports 只登记串口并只读探测 TCP 5000、5555、5556；没有唯一 CPU 型号就不代选端口。"
-    "plc_write 写入前必须把主机、端口、软元件和数值告诉用户，并询问「现在写入吗？」。"
-    "只有用户明确同意后，才可同时传 confirm=true 与 allow_write=true；不得自行确认。"
+    "实体 PLC 只能连接服务端白名单中的 IPv4、端口和传输协议。"
+    "plc_find_ports 登记串口并从白名单探测候选 TCP 端口 5000、5555、5556。"
+    "使用 plc_write 或 plc_remote_control 前，向用户展示目标和具体操作并请求确认。"
+    "管理员须提供与本次操作匹配的一次性人工授权文件。用户确认后传 confirm=true 与 allow_write=true。"
+    "plc_remote_control 默认禁用，由服务端管理员启用。"
     "FX3U 原生 SFC 使用 gx_sfc_write：一次提交完整 spec，原生编译、检查、保存和读回；"
     "读取已有SFC内部程序优先用gx_sfc_read；gx_gxw_open也按源码格式返回步骤、动作和条件。"
     "topologyVerified=false时保留diagnostics中的多目标或未解析引用，不代表源码为空或可安全重建。"
@@ -117,24 +88,30 @@ _store: Store | None = None
 
 
 def store() -> Store:
-    """Lazily open the workspace store so the import has no side effects."""
+    """Open the store without creating directories for read-only tools."""
 
     global _store
     if _store is None:
-        _store = Store(DEFAULT_WORKSPACE)
+        _store = Store(DEFAULT_WORKSPACE, initialize=False)
     return _store
 
 
 # --- program authoring ------------------------------------------------------
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_skill_list() -> str:
     """只读列出三菱工程技能名称和适用任务；不加载正文、不操作工程或PLC。"""
     from .skill_library import list_skills
     return json.dumps(dict(ok=True,skills=list_skills()),ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_skill_read(name: str) -> str:
     """只读一个已登记工程技能；使用gx_skill_list返回的name，不接受文件路径。"""
     from .skill_library import read_skill
@@ -149,14 +126,20 @@ def _sim_result(operation, *args):
         return json.dumps(dict(ok=False,error=str(exc),physicalPlc=False),ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_simulator_status() -> str:
     """查询真实 GX Simulator2 虚拟 CPU、已核验版本和 RUN/STOP 开关状态。"""
     from .simulator_ui import status
     return _sim_result(status)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_simulator_start(confirm: bool = False) -> str:
     """启动当前可见 GXW 工程的本地仿真，并确认传输完成和监视视图；不连接实体 PLC。"""
     if not confirm:return json.dumps(dict(ok=False,error='启动仿真需要confirm=true',physicalPlc=False))
@@ -164,7 +147,10 @@ def gx_simulator_start(confirm: bool = False) -> str:
     return _sim_result(start)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_simulator_stop(confirm: bool = False) -> str:
     """通过 GX Works2 正常结束当前仿真，不强杀进程。"""
     if not confirm:return json.dumps(dict(ok=False,error='结束仿真需要confirm=true',physicalPlc=False))
@@ -172,7 +158,10 @@ def gx_simulator_stop(confirm: bool = False) -> str:
     return _sim_result(stop)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_simulator_control(action: str, confirm: bool = False) -> str:
     """操作虚拟 CPU 开关：run 或 stop，并核对面板状态。"""
     if not confirm:return json.dumps(dict(ok=False,error='切换虚拟CPU需要confirm=true',physicalPlc=False))
@@ -180,14 +169,20 @@ def gx_simulator_control(action: str, confirm: bool = False) -> str:
     return _sim_result(cpu_control,action)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_simulator_read(devices: list[str], types: dict[str, str] | None = None) -> str:
     """读取 X/Y/M/S/T/TN/C/CN/D；types 可选 uint16/int16/uint32/int32，32位D读取连续两字。"""
     from .simulator import read_devices
     return _sim_result(read_devices,devices,types)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_simulator_inputs(values: dict[str, int], confirm: bool = False) -> str:
     """批量模拟按键和传感器：只允许向虚拟 X 输入写0/1，保留其他输入并读回。"""
     if not confirm:return json.dumps(dict(ok=False,error='修改虚拟输入需要confirm=true',physicalPlc=False))
@@ -195,7 +190,10 @@ def gx_simulator_inputs(values: dict[str, int], confirm: bool = False) -> str:
     return _sim_result(write_inputs,values)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_simulator_press(device: str, duration_ms: int = 100, confirm: bool = False) -> str:
     """模拟按下并松开一个虚拟 X 按钮，20..2000毫秒，异常时也尝试释放同一实例。"""
     if not confirm:return json.dumps(dict(ok=False,error='模拟按键需要confirm=true',physicalPlc=False))
@@ -203,7 +201,10 @@ def gx_simulator_press(device: str, duration_ms: int = 100, confirm: bool = Fals
     return _sim_result(pulse,device,duration_ms)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_simulator_verify(steps: list[dict[str, Any]], confirm: bool = False,
                         forbid: list[dict[str, int]] | None = None, sample_ms: int = 20,
                         project_name: str = "") -> str:
@@ -243,7 +244,10 @@ def _temporary_workspace(prefix: str, directory: Path):
         except OSError as exc:
             warnings.append(str(exc))
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_sfc_preview(table: dict[str, Any]) -> str:
     """Validate a single-active-step FX3U state table and preview its structure.
 
@@ -259,7 +263,10 @@ def gx_sfc_preview(table: dict[str, Any]) -> str:
         return json.dumps({"valid": False, "runnable": False, "error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_sfc_write(spec: dict[str, Any], path: str, template_path: str,
                  installation_root: str = "", confirm: bool = False) -> str:
     """写出并原生编译 FX3U SFC 图形工程，适配 GX Works2 1.620.0.1。
@@ -287,7 +294,10 @@ def gx_sfc_write(spec: dict[str, Any], path: str, template_path: str,
         return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_sfc_read(path: str) -> str:
     """离线读取 FX3U 原生 SFC 步骤、动作和条件；无进程、无 UI、无 PLC 通信。
 
@@ -301,7 +311,10 @@ def gx_sfc_read(path: str) -> str:
         return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_program_prepare(
     name: str,
     cpu: str,
@@ -381,7 +394,10 @@ def gx_program_prepare(
     return json.dumps(result, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_program_create(
     name: str,
     cpu: str = "Q",
@@ -391,7 +407,7 @@ def gx_program_create(
     overwrite: bool = False,
     sfc: dict[str, Any] | None = None,
 ) -> str:
-    """Create a program project.
+    """Create a program project, deleting and recreating it when overwrite=true.
 
     Pass either IL text or a list of rungs. A rung looks like:
       {"out": "Y0", "comment": "start", "logic": {"or": [{"and": ["X0", {"not": "X1"}]}, "M10"]}}
@@ -435,7 +451,10 @@ def gx_program_create(
     )
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_program_add_rungs(name: str, rungs: list[dict[str, Any]], replace: bool = False) -> str:
     """Append compiled rungs to a project (or replace the whole program)."""
 
@@ -466,7 +485,10 @@ def gx_program_add_rungs(name: str, rungs: list[dict[str, Any]], replace: bool =
     )
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_write_project(name: str, path: str, template_path: str = "", block: str = "", confirm: bool = False) -> str:
     """直接写出新的 GXW 原生源码，不启动 GX Works2，不调用 computer use。
 
@@ -487,7 +509,10 @@ def gx_write_project(name: str, path: str, template_path: str = "", block: str =
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_program_replace(name: str, il: str) -> str:
     """Replace a project's program with new IL text (validated before writing)."""
 
@@ -513,12 +538,15 @@ def gx_program_replace(name: str, il: str) -> str:
     )
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_program_slice(name: str, start: int = 0, limit: int = 50) -> str:
-    """Read a bounded instruction slice with stable IDs and a version for local patching.
+    """Read a bounded instruction slice under a workspace file lock for local patching.
 
-    IDs refer to instructions, NOT inferred rung boundaries. Follow nextStart for
-    more context. External rewrites invalidate IDs; fetch a fresh slice on conflict.
+    Returns stable instruction IDs and the program version. Follow nextStart for
+    more context. Fetch a fresh slice if an external rewrite invalidates the IDs.
     """
     try:
         return json.dumps(read_patch_view(store().get(name), start=start, limit=limit), ensure_ascii=False)
@@ -526,7 +554,10 @@ def gx_program_slice(name: str, start: int = 0, limit: int = 50) -> str:
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_program_patch(name: str, expected_version: str, operations: list[dict[str, Any]],
                      export_csv: bool = True, locale: str = "zh") -> str:
     """WRITE local instruction edits by stable ID, with mandatory version check.
@@ -566,7 +597,10 @@ def gx_program_patch(name: str, expected_version: str, operations: list[dict[str
         return json.dumps({"applied": False, "error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_program_read(name: str, include: str = "il,ascii,logic") -> str:
     """Read a project: IL text, ASCII ladder preview, boolean logic listing and rungs."""
 
@@ -597,7 +631,10 @@ def gx_program_read(name: str, include: str = "il,ascii,logic") -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_program_validate(name: str, cpu: str = "") -> str:
     """Validate a project and return every issue with severity, code and location."""
 
@@ -619,7 +656,10 @@ def gx_program_validate(name: str, cpu: str = "") -> str:
     )
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_program_export(name: str, format: str = "il") -> str:
     """Export a program as paste-ready IL, raw JSON, or an ASCII ladder preview."""
 
@@ -651,9 +691,12 @@ def gx_program_export(name: str, format: str = "il") -> str:
     return "unknown format " + repr(format) + "; use il, ascii, logic or json"
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_program_import_csv(name: str, path: str) -> str:
-    """Load a GX Works2-exported program CSV into the MCP store (CSV -> IL).
+    """Replace an existing MCP workspace program with IL from a GX Works2 CSV.
 
     GX Works2 exports the CSV from the project tree (Write to CSV File), and its Edit
     menu's "Read from CSV file" accepts the same 7-column shape - verified live on
@@ -687,7 +730,10 @@ def gx_program_import_csv(name: str, path: str) -> str:
     )
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_program_export_csv(
     name: str,
     path: str = "",
@@ -696,6 +742,7 @@ def gx_program_export_csv(
 ) -> str:
     """Write the project as a GX Works2 program CSV (UTF-16 LE, tab, seven quoted columns).
 
+    Overwrites the destination file if it exists.
     The output matches the template the verified Edit > Read from CSV file import accepts
     (banner lines, Chinese or Japanese headers, one instruction per row). Pair this with
     gx_import_csv for the full automated hand-off into a running GX Works2.
@@ -730,14 +777,20 @@ def gx_program_export_csv(
     )
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_project_list() -> str:
     """List program projects in the workspace with sizes and modification times."""
 
     return json.dumps({"workspace": str(store().workspace), "projects": store().list()}, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_device_usage(name: str) -> str:
     """List every device in a project with the instructions that reference it."""
 
@@ -748,7 +801,10 @@ def gx_device_usage(name: str) -> str:
     return json.dumps(device_usage(project.read_program()), ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_device_describe(device: str, count: int = 1) -> str:
     """Explain a device address: family, index, bit, MC-protocol code and I/O kind."""
 
@@ -782,7 +838,10 @@ def _decode_gxw_body(project, entry):
     return decoder(body, cpu=project.cpu, text_encoding=project.text_encoding)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_gxw_inventory(path: str) -> str:
     """Read a .gxw without GX Works2: identity, inventory, per-program decode status.
 
@@ -821,16 +880,19 @@ def gx_gxw_inventory(path: str) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_gxw_open(path: str, import_into: str = "", overwrite: bool = False, program: str = "", cpu: str = "") -> str:
-    """Deep-read a .gxw, optionally materialize it as an editable store project.
+    """Inspect a .gxw and optionally import a decoded program into the local workspace.
 
-    Extracts container metadata, label-table comments, per-program anchors and raw
-    bodies (program_<name>.raw.bin + gxw_manifest.json). When a program body decodes
-    under the proven grammar, its IL is written to the project's program.il, so the
-    round trip continues: edit with gx_program_replace / gx_program_add_rungs, push
-    back with gx_import_csv. Bodies that do not decode stay raw with a stopReason;
-    nothing is ever guessed.
+    Omit import_into to return only metadata, device comments and decoded programs.
+    Set import_into to create a workspace project with program.il, project metadata,
+    available device comments, program_<id>_<name>.raw.bin files and gxw_manifest.json.
+    With overwrite=true, an existing workspace project's program and matching import
+    files are replaced and imported device comments are merged into its comment table.
+    The import requires one fully decoded IL program. Use program to select its name.
     """
 
     try:
@@ -877,7 +939,10 @@ def gx_gxw_open(path: str, import_into: str = "", overwrite: bool = False, progr
     return json.dumps(summary, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_gxw_comments(path: str) -> str:
     """Extract whatever device comments a .gxw exposes without GX Works2.
 
@@ -905,7 +970,10 @@ def gx_gxw_comments(path: str) -> str:
 
 # --- program analysis (design reference: purinzan/gx3-cli-mcp) ---------------
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_where_used(name: str, device: str = "") -> str:
     """Cross-reference: every write and read of each device (or one device).
 
@@ -931,7 +999,10 @@ def gx_where_used(name: str, device: str = "") -> str:
     return json.dumps({"project": name, "usage": usage}, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_trace_device(name: str, device: str, max_depth: int = 4) -> str:
     """Why will this coil turn on? Trace its logic tree to boundary inputs.
 
@@ -952,12 +1023,15 @@ def gx_trace_device(name: str, device: str, max_depth: int = 4) -> str:
     return json.dumps(tree, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_diagnose_output(name: str, device: str, snapshot: dict[str, Any] | None = None) -> str:
-    """只读诊断FX3U的Y/M输出：解释未满足位条件及16/32位整数比较，保留与/或关系。
+    """诊断 FX3U 的 Y/M 输出，解释未满足的条件并登记会话归档证据。
 
     snapshot传原始地址整数值时离线分析；省略则只读现有FX Simulator2。
-    不启动/控制/写入模拟器或实体PLC；程序与采样版本对应关系须另行核对。
+    分析期间持有工作区项目锁。程序与采样版本对应关系须另行核对。
     """
     from datetime import datetime, timezone
     from .diagnostics import diagnose_output
@@ -984,12 +1058,15 @@ def gx_diagnose_output(name: str, device: str, snapshot: dict[str, Any] | None =
             hint='核对项目/地址；无仿真时可提供snapshot离线诊断。'),ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_change_impact(before_name: str, after_name: str, limit: int = 50) -> str:
-    """只读比较两个FX3U/FX3UC程序，追踪变更影响的输出/步骤/定时器/连续字并建议复测。
+    """比较两个 FX3U/FX3UC 程序，追踪变更影响并登记会话归档证据。
 
     before_name与after_name为已有程序名；limit限制明细条数，不截断地址汇总。
-    不编辑、编译、启动软件或访问PLC；复杂控制流与未知寻址明确扩大候选范围。
+    持有工作区项目锁读取程序。报告列出受影响的输出、步骤、定时器和连续字，并建议复测。
     """
     from contextlib import ExitStack
     from .impact import change_impact
@@ -1012,7 +1089,10 @@ def gx_change_impact(before_name: str, after_name: str, limit: int = 50) -> str:
             hint='先保存修改前后两个程序，再核对程序名和比较范围。'),ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_handover_export(name: str, path: str = "") -> str:
     """新建调试资料ZIP：IL、I/O注释、步骤置复位、静态检查和本会话匹配版本证据。
 
@@ -1025,12 +1105,15 @@ def gx_handover_export(name: str, path: str = "") -> str:
         return json.dumps(dict(ok=False,error=str(exc),programModified=False,physicalPlc=False),ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_handover_verify(path: str, name: str = "") -> str:
-    """只读核验资料ZIP的文件、CRC、哈希及证据版本；name可选比较工作区CPU和代码。
+    """核验资料 ZIP 的文件、CRC、哈希及证据版本。
 
-    不解压、不导入、不访问模拟器/PLC。workspaceMatch为空表示未比较工作区。
-    完整性通过不证明来源真实、仿真装载代码一致或现场已验收。
+    指定 name 时持有工作区项目锁，对比 CPU 和程序版本。workspaceMatch 返回比对结果。
+    核验范围限于归档完整性及工作区版本。
     """
     from .handover import verify_handover
     try:
@@ -1040,7 +1123,10 @@ def gx_handover_verify(path: str, name: str = "") -> str:
             simulatorAccessed=False,physicalPlc=False),ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_lint_program(name: str) -> str:
     """Static review: contextual coil writes and write-only devices.
 
@@ -1059,19 +1145,25 @@ def gx_lint_program(name: str) -> str:
 
 # --- GX Works2 desktop bridge ----------------------------------------------
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def gx_workspace_status() -> str:
-    """Report whether GX Works2 is installed/running and whether UI automation is available."""
+    """Report the MCP version, GX Works2 status, UI support and live PLC configuration."""
 
     from . import ui
 
-    report: dict[str, Any] = {"workspace": str(store().workspace)}
+    report: dict[str, Any] = {"version": __version__, "workspace": str(store().workspace), "plcAccess": access_status()}
     report["process"] = ui.gxworks2_running()
     report["automation"] = ui.available()
     return json.dumps(report, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_import_csv(
     csv_path: str = "",
     project: str = "",
@@ -1124,7 +1216,10 @@ def gx_import_csv(
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_verify_import(
     name: str,
     readback_path: str = "",
@@ -1176,7 +1271,10 @@ def gx_verify_import(
         return json.dumps({"verified": False, "error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_compile_csv(*, title_hint: str = "") -> str:
     """Trigger GX Works2's ladder transform/compile through UIA after a CSV import (WRITE).
 
@@ -1193,7 +1291,10 @@ def gx_compile_csv(*, title_hint: str = "") -> str:
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_paste_ladder(name: str, title_hint: str = "", confirm: bool = False) -> str:
     """EXPERIMENTAL: paste the project's IL into the focused GX Works2 ladder editor (WRITE).
 
@@ -1226,7 +1327,10 @@ def gx_paste_ladder(name: str, title_hint: str = "", confirm: bool = False) -> s
     return json.dumps(result.as_dict(), ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_save_project(title_hint: str = "") -> str:
     """Send Ctrl+S to GX Works2 (WRITE)."""
 
@@ -1238,7 +1342,10 @@ def gx_save_project(title_hint: str = "") -> str:
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=False,
+))
 def gx_open_project(path: str) -> str:
     """Ask the running GX Works2 instance to open a project file (WRITE)."""
 
@@ -1252,12 +1359,29 @@ def gx_open_project(path: str) -> str:
 
 # --- live PLC over MC protocol ---------------------------------------------
 
-def _client(host: str, port: int, timeout: float, transport: str) -> MCClient:
-    config = MCConfig(host=host, port=int(port), timeout=float(timeout), transport=transport)  # type: ignore[arg-type]
+def _client(host: str, port: int, timeout: float, transport: Transport) -> MCClient:
+    config = MCConfig(host=host, port=port, timeout=float(timeout), transport=transport)
     return MCClient(config)
 
 
-@server.tool()
+def _probe_allowed(host: str, port: int, timeout: float, transport: str) -> dict[str, object]:
+    host, port, protocol = allowed_endpoint(host, port, transport)
+    return mc_probe(host, port, timeout, protocol)
+
+
+def _confirmation_error(confirm: bool, allow_write: bool, question: str) -> dict[str, object] | None:
+    if confirm is not True:
+        return {"needsUserConfirmation": True, "question": question,
+                "error": "请展示目标和操作内容，取得用户明确确认后再调用"}
+    if allow_write is not True:
+        return {"error": "实体 PLC 写操作需要 allow_write=true"}
+    return None
+
+
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=False,
+))
 def plc_list_ports() -> str:
     """被动枚举本机 COM 口，区分已知蓝牙映射；不打开端口或连接、写入 PLC。
 
@@ -1271,30 +1395,44 @@ def plc_list_ports() -> str:
         return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=True,
+))
 def plc_find_ports(host: str = "127.0.0.1", timeout: float = 1.0) -> str:
     """只读寻找 MC 端口，并附带未打开的串口登记。
 
-    不打开 COM，不写软元件，不远程 RUN/STOP，也不下载。候选只有 TCP 5000、5555、5556。
+    仅探测服务端已授权的 IPv4 目标，候选为 TCP 5000、5555、5556。
     恰好一个候选返回 CPU 型号才给出 selected；没有或多个都不代选。
-    5000 不是协议规定的端口。GX Simulator2 不监听这些端口，请改用 gx_simulator_status。
+    可用 gx_simulator_status 查询本地 GX Simulator2。
     """
     from .ports import find_ports
     try:
-        return json.dumps(find_ports(host, timeout), ensure_ascii=False)
+        return json.dumps(find_ports(host, timeout, probe=_probe_allowed), ensure_ascii=False)
     except (OSError, ValueError, TypeError) as exc:
         return json.dumps({"ok": False, "error": str(exc), "writes": 0, "openedSerialPorts": 0},
             ensure_ascii=False)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=True,
+))
 def plc_probe(host: str = "127.0.0.1", port: int = 5000, timeout: float = 2.0, transport: str = "tcp") -> str:
-    """Check an MC-protocol endpoint with a CPU-model read. GX Simulator2 uses gx_simulator_status instead."""
+    """Read the CPU model from an MC endpoint on the server's PLC allowlist."""
 
-    return json.dumps(mc_probe(host, port, timeout, transport), ensure_ascii=False, indent=2)  # type: ignore[arg-type]
+    try:
+        result = _probe_allowed(host, port, timeout, transport)
+    except PlcAccessError as exc:
+        result = {"reachable": False, "host": host, "port": port, "transport": transport,
+                  "error": str(exc), "writes": 0, "command": "0101"}
+    return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False,
+    idempotentHint=True, openWorldHint=True,
+))
 def plc_read(
     devices: str,
     host: str = "127.0.0.1",
@@ -1302,14 +1440,15 @@ def plc_read(
     timeout: float = 3.0,
     transport: str = "tcp",
 ) -> str:
-    """Read one or more device ranges, e.g. "D100-D109, M0-M15, X0".
+    """Read device ranges from an MC endpoint on the server's PLC allowlist.
 
-    Word devices come back as 16-bit integers; bit devices as 0/1. Comma-separated
-    ranges are read in one connection.
+    Example ranges are "D100-D109, M0-M15, X0". Word devices return 16-bit integers.
+    Bit devices return 0 or 1. Comma-separated ranges are read in one connection.
     """
 
     results: dict[str, Any] = {}
     try:
+        host, port, transport = allowed_endpoint(host, port, transport)
         with _client(host, port, timeout, transport) as client:
             for spec in [part.strip() for part in devices.split(",") if part.strip()]:
                 rng = parse_range(spec)
@@ -1320,12 +1459,15 @@ def plc_read(
                     "values": values,
                     "hex": ["0x" + format(value, "04X") for value in values] if rng.start.kind == "word" else values,
                 }
-    except (MCProtocolError, DeviceError) as exc:
+    except (MCProtocolError, DeviceError, PlcAccessError) as exc:
         return json.dumps({"error": str(exc), "partial": results}, ensure_ascii=False, indent=2)
     return json.dumps({"host": host, "port": port, "transport": transport, "reads": results}, ensure_ascii=False, indent=2)
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=True,
+))
 def plc_write(
     device: str,
     values: list[int],
@@ -1336,85 +1478,85 @@ def plc_write(
     allow_write: bool = False,
     confirm: bool = False,
 ) -> str:
-    """写在线 PLC 软元件。写入前必须问用户「现在写入吗？」。
+    """向白名单内的实体 PLC 写入位或字软元件。
 
-    用户明确同意后才可同时传 confirm=true 与 allow_write=true。
-    未确认时不连接、不写入。
+    展示目标、软元件和数值，询问用户「现在写入吗？」。用户同意后传 confirm=true
+    与 allow_write=true。服务端核对并消耗本次操作对应的一次性人工授权文件后才连接。
     """
 
-    if confirm is not True:
-        return json.dumps(
-            {
-                "ok": False,
-                "written": 0,
-                "needsUserConfirmation": True,
-                "question": "现在写入吗？",
-                "error": "写入前必须先问用户「现在写入吗？」。用户明确同意后，再同时传 confirm=true 和 allow_write=true。",
-                "host": host,
-                "port": port,
-                "device": device,
-                "values": values,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    if allow_write is not True:
-        return json.dumps(
-            {
-                "ok": False,
-                "written": 0,
-                "error": "refusing to write without allow_write=true",
-                "reason": "this writes to a live PLC; a wrong address can move a machine. "
-                "Re-issue the call with allow_write=true once the device list is reviewed.",
-                "device": device,
-                "values": values,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+    request = {"tool": "plc_write", "host": host, "port": port, "transport": transport,
+               "device": device, "values": values}
+    confirmation = _confirmation_error(confirm, allow_write, "现在写入吗？")
+    if confirmation:
+        return json.dumps({"ok": False, "written": 0, **request, **confirmation}, ensure_ascii=False, indent=2)
     try:
-        with _client(host, port, timeout, transport) as client:
-            from .devices import parse_device
+        from .devices import parse_device
 
-            ref = parse_device(device)
-            if ref.is_read_only:
-                return json.dumps(
-                    {
-                        "error": "device " + str(ref) + " is read-only over MC protocol",
-                        "reason": "the reference manual marks the S (step relay) as read only "
-                        "for external access; writes are rejected instead of failing on the PLC",
-                    },
-                    ensure_ascii=False,
-                )
-            if ref.kind == "bit" or ref.bit is not None:
+        host, port, transport = allowed_endpoint(host, port, transport)
+        ref = parse_device(device)
+        if ref.is_read_only:
+            raise DeviceError(f"device {ref} is read-only over MC protocol")
+        if ref.bit is not None:
+            raise DeviceError("MC 批量写入只支持独立位软元件或整字地址")
+        low, high, limit = (0, 1, MAX_BITS) if ref.kind == "bit" else (-32768, 65535, MAX_WORDS)
+        if not 1 <= len(values) <= limit or any(type(value) is not int or not low <= value <= high for value in values):
+            raise DeviceError(f"写入数量应为 1..{limit}，每个值必须为 {low}..{high} 的整数")
+        if ref.index + len(values) - 1 > 0xFFFFFF:
+            raise DeviceError("写入范围超出 MC 3E 帧的 24 位软元件地址")
+        request.update(host=host, port=port, transport=transport, device=str(ref))
+        consume_approval(request)
+        with _client(host, port, timeout, transport) as client:
+            if ref.kind == "bit":
                 written = client.write_bits(str(ref), values)
-                kind = "bit"
             else:
                 written = client.write_words(str(ref), values)
-                kind = "word"
+    except PlcAccessError as exc:
+        return json.dumps({"ok": False, "written": 0, "error": str(exc), "approvalRequest": request},
+                          ensure_ascii=False, indent=2)
     except (MCProtocolError, DeviceError) as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+        return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2)
     return json.dumps(
-        {"ok": True, "host": host, "port": port, "device": device, "kind": kind, "written": written},
+        {"ok": True, "host": host, "port": port, "device": device, "kind": ref.kind, "written": written},
         ensure_ascii=False,
         indent=2,
     )
 
 
-@server.tool()
+@server.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True,
+    idempotentHint=False, openWorldHint=True,
+))
 def plc_remote_control(
     action: str = "run",
     host: str = "127.0.0.1",
     port: int = 5000,
     timeout: float = 3.0,
     transport: str = "tcp",
+    allow_write: bool = False,
+    confirm: bool = False,
 ) -> str:
-    """Remote RUN / STOP / PAUSE / LATCH_CLEAR on a live PLC (WRITE)."""
+    """向白名单内的实体 PLC 发送 RUN、STOP、PAUSE 或 LATCH_CLEAR。
+
+    默认关闭。服务端启用后，须取得用户对目标及动作的明确确认，传 confirm=true
+    与 allow_write=true。服务端核对并消耗匹配的一次性人工授权文件后才连接。
+    RUN 和 STOP 会尝试读回 CPU 运行状态。
+    """
 
     normalized = action.strip().lower()
     if normalized not in {"run", "stop", "pause", "latch_clear"}:
         return json.dumps({"error": "action must be run, stop, pause or latch_clear"}, ensure_ascii=False)
+    if not remote_control_enabled():
+        return json.dumps({"ok": False, "error": "实体 PLC 远程控制默认关闭，须由服务端管理员启用"},
+                          ensure_ascii=False)
+    request = {"tool": "plc_remote_control", "host": host, "port": port, "transport": transport,
+               "action": normalized}
+    confirmation = _confirmation_error(confirm, allow_write, "现在执行这项 PLC 远程操作吗？")
+    if confirmation:
+        return json.dumps({"ok": False, **request, **confirmation}, ensure_ascii=False, indent=2)
     try:
+        host, port, transport = allowed_endpoint(host, port, transport)
+        request.update(host=host, port=port, transport=transport)
+        consume_approval(request)
         with _client(host, port, timeout, transport) as client:
             result = client.remote(normalized)  # type: ignore[arg-type]
             # A remote RUN reports normal completion even when the CPU's RUN/STOP switch is
@@ -1425,6 +1567,8 @@ def plc_remote_control(
                 except MCProtocolError as exc:
                     result["verified"] = {"error": "could not read SM0 back: " + str(exc)}
             return json.dumps(result, ensure_ascii=False, indent=2)
+    except PlcAccessError as exc:
+        return json.dumps({"ok": False, "error": str(exc), "approvalRequest": request}, ensure_ascii=False, indent=2)
     except MCProtocolError as exc:
         return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
 
