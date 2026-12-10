@@ -1,0 +1,173 @@
+use crate::{arg, ladder, project, token, Result};
+use gx_author::{parse_il, validate_instructions, Instruction, InstructionIndex};
+use gxw_reader::{
+    program_capabilities,
+    project::{sha, Project, ST_CPUS},
+    tokens,
+};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+
+const GX_VERSION: &str = "1.620.0.1";
+const PREVIEW_TOOL: &str = "gx_gxw_patch_preview";
+const SAVE_TOOL: &str = "gx_gxw_patch_save";
+
+fn source_path(path: &str) -> Result<String> {
+    let path = Path::new(path);
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("gxw"))
+    {
+        return Err("请选择已有的 .gxw 文件".into());
+    }
+    fs::canonicalize(path)
+        .map_err(|err| format!("{}: {err}", path.display()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "工程路径编码无效".into())
+}
+
+fn reviewed(
+    project: &Project,
+    index: &InstructionIndex<'_>,
+    operations: &Value,
+) -> Result<(Vec<Instruction>, Value)> {
+    let mut edit = index.apply(operations)?;
+    for change in &mut edit.changes {
+        let added = change["added"].as_str().unwrap_or_default();
+        if added.lines().any(|line| {
+            ["#", "//", "(*", ";"]
+                .iter()
+                .any(|prefix| line.trim_start().starts_with(prefix))
+        }) {
+            return Err("原生梯形图补丁的注释需附在指令行末".into());
+        }
+        change.as_object_mut().unwrap().remove("addedIds");
+    }
+    let program = parse_il(&edit.il)?;
+    let validation = validate_instructions(&program, &project.cpu);
+    if validation["ok"] != true {
+        return Err(format!("补丁后程序校验失败：{validation}"));
+    }
+    if program
+        .iter()
+        .any(|ins| matches!(ins.op.as_str(), "STL" | "RET"))
+    {
+        return Err("此处只支持普通梯形图的局部修改".into());
+    }
+    let encoded = token::encode(&program, &project.encoding)?;
+    let decoded = tokens::decode_tokens(&encoded, &project.cpu, &project.encoding);
+    let roundtrip = parse_il(
+        decoded["il"]
+            .as_str()
+            .ok_or("补丁后的 MAIN 源码不能完整读回")?,
+    )?;
+    if decoded["decoded"] != true
+        || decoded["coverage"] != 1.0
+        || program
+            .iter()
+            .map(|i| (i.body(), &i.note))
+            .ne(roundtrip.iter().map(|i| (i.body(), &i.note)))
+    {
+        return Err("补丁后的指令或注释不能完整读回".into());
+    }
+    let review = json!([
+        "gxw-reviewed-patch-v1",
+        project.path,
+        project.fingerprint,
+        operations,
+        edit.il
+    ]);
+    let id = sha(review.to_string().as_bytes());
+    Ok((
+        program,
+        json!({"ok":true,"sourcePath":project.path,"cpu":project.cpu,
+        "sourceSha256":project.fingerprint,"previewId":id,"changes":edit.changes,"validation":validation}),
+    ))
+}
+
+pub(crate) fn preview(args: &Value) -> Result<Value> {
+    let path = source_path(arg(args, "path")?)?;
+    let mut source = Project::open(&path)?;
+    let il = project::reviewable_ladder(&mut source)?;
+    let index = InstructionIndex::new(il.as_bytes(), &source.fingerprint)?;
+    if !args["operations"].is_null() {
+        return reviewed(&source, &index, &args["operations"]).map(|(_, review)| review);
+    }
+    let mut page = index.page(args)?;
+    page["ok"] = true.into();
+    page["sourcePath"] = json!(source.path);
+    page["sourceSha256"] = json!(source.fingerprint);
+    page["cpu"] = json!(source.cpu);
+    Ok(page)
+}
+
+pub(crate) fn save(args: &Value, report: &mut Value) -> Result<Value> {
+    let path = source_path(arg(args, "path")?)?;
+    let expected = arg(args, "source_sha256")?;
+    let preview_id = arg(args, "preview_id")?;
+    let raw = fs::read(&path).map_err(|err| format!("{path}: {err}"))?;
+    if sha(&raw) != expected {
+        return Ok(
+            json!({"ok":false,"code":"stale_source","error":"原工程已变化，请重新读取和预览"}),
+        );
+    }
+    let mut source = Project::from_bytes(&path, raw)?;
+    let il = project::reviewable_ladder(&mut source)?;
+    let index = InstructionIndex::new(il.as_bytes(), &source.fingerprint)?;
+    let (program, review) = reviewed(&source, &index, &args["operations"])?;
+    if review["previewId"] != preview_id {
+        return Ok(
+            json!({"ok":false,"code":"stale_preview","error":"补丁与已审阅预览不同，请重新预览"}),
+        );
+    }
+    let options = json!({"path":arg(args,"output_path")?,"template_path":path,
+        "block":"MAIN.Program.pou","installation_root":arg(args,"installation_root")?});
+    let mut result = ladder(
+        &options,
+        &program,
+        &source.cpu,
+        true,
+        Some(expected),
+        report,
+    )?;
+    for key in ["sourcePath", "sourceSha256", "previewId", "changes"] {
+        result[key] = review[key].clone();
+    }
+    Ok(result)
+}
+
+pub(crate) fn capabilities(args: &Value) -> Result<Value> {
+    let path = arg(args, "path")?;
+    if path.is_empty() {
+        return Ok(
+            json!({"ok":true,"readOnly":true,"inventoryTool":"gx_gxw_inventory","profiles":[
+                {"format":"simple-ladder","cpus":["FX3U/FX3UC"],"readTool":"gx_gxw_open",
+                    "previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"requiresSingleMain":true,"requiresGxWorks2":GX_VERSION},
+                {"format":"native-sfc-graph","cpus":["FX3U/FX3UC"],"readTool":"gx_sfc_read",
+                    "generateNewTool":"gx_sfc_write","requiresCompatibleTemplate":true,"requiresGxWorks2":GX_VERSION},
+                {"format":"structured-text","cpus":ST_CPUS,"readTool":"gx_gxw_st_read","compareTool":"gx_gxw_st_compare"}
+            ]}),
+        );
+    }
+    let path = source_path(path)?;
+    let mut source = Project::open(&path)?;
+    let mut rows = program_capabilities(&mut source);
+    for row in &mut rows {
+        if row["name"] == "MAIN.Program.pou" && row["format"] == "simple-ladder" {
+            match project::reviewable_ladder(&mut source) {
+                Ok(_) => {
+                    row["previewTool"] = PREVIEW_TOOL.into();
+                    row["save"] = json!({"tool":SAVE_TOOL,"requiresGxWorks2":GX_VERSION,
+                        "requiresReview":true,"newFile":true});
+                }
+                Err(reason) => row["previewReason"] = reason.into(),
+            }
+        }
+    }
+    Ok(
+        json!({"ok":true,"readOnly":true,"path":source.path,"cpu":source.cpu,
+        "sourceSha256":source.fingerprint,"programs":rows}),
+    )
+}

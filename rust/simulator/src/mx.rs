@@ -1,0 +1,176 @@
+use crate::{platform::Engine, Backend, Result};
+use std::mem::ManuallyDrop;
+use windows::{
+    core::{GUID, HSTRING, PCWSTR},
+    Win32::System::{
+        Com::{
+            CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch,
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD,
+            DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS,
+        },
+        Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BYREF, VT_I4},
+    },
+};
+
+struct Apartment;
+impl Apartment {
+    fn new() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .map_err(|e| e.to_string())?;
+        Ok(Self)
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+struct Dispatch(IDispatch);
+impl Dispatch {
+    fn open(id: &str) -> Result<Self> {
+        // CLSIDFromProgID can manufacture an OLE 1.0 registration when a ProgID
+        // is missing. Only resolve a control already installed for this bitness.
+        let classes = winreg::RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT);
+        let _: String = classes
+            .open_subkey(format!("{id}\\CLSID"))
+            .and_then(|k| k.get_value(""))
+            .map_err(|e| format!("本机未注册 {id}：{e}"))?;
+        let wide = HSTRING::from(id);
+        let cls = unsafe { CLSIDFromProgID(PCWSTR(wide.as_ptr())) }
+            .map_err(|e| format!("MX Component 组件 {id} 未注册 ({e})"))?;
+        let dispatch: IDispatch = unsafe { CoCreateInstance(&cls, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("无法启动 {id}: {e}"))?;
+        Ok(Self(dispatch))
+    }
+    fn invoke(&self, name: &str, kind: DISPATCH_FLAGS, args: &mut [VARIANT]) -> Result<VARIANT> {
+        let wide = HSTRING::from(name);
+        let mut id = 0i32;
+        let iid = GUID::zeroed();
+        let mut put = -3;
+        unsafe {
+            self.0
+                .GetIDsOfNames(&iid, &PCWSTR(wide.as_ptr()), 1, 0, &mut id)
+        }
+        .map_err(|e| format!("MX {name}: {e}"))?;
+        let property = kind == DISPATCH_PROPERTYPUT;
+        let dp = DISPPARAMS {
+            rgvarg: args.as_mut_ptr(),
+            rgdispidNamedArgs: if property {
+                &mut put
+            } else {
+                std::ptr::null_mut()
+            },
+            cArgs: args.len() as u32,
+            cNamedArgs: property as u32,
+        };
+        let mut result = VARIANT::default();
+        unsafe {
+            self.0
+                .Invoke(id, &iid, 0, kind, &dp, Some(&mut result), None, None)
+        }
+        .map_err(|e| format!("MX {name}: {e}"))?;
+        Ok(result)
+    }
+    fn fixed_property(&self, name: &str, value: i32) -> Result<()> {
+        self.invoke(name, DISPATCH_PROPERTYPUT, &mut [value.into()])?;
+        let result = self.invoke(name, DISPATCH_PROPERTYGET, &mut [])?;
+        if i32::try_from(&result).map_err(|e| e.to_string())? != value {
+            return Err(format!("MX {name} 读回未匹配模拟器专用设置"));
+        }
+        Ok(())
+    }
+    fn method(&self, name: &str, args: &mut [VARIANT]) -> Result<()> {
+        let result = self.invoke(name, DISPATCH_METHOD, args)?;
+        let code = i32::try_from(&result).map_err(|e| format!("MX {name} 回执无效: {e}"))?;
+        if code != 0 {
+            return Err(format!("MX {name} returned 0x{:08X}", code as u32));
+        }
+        Ok(())
+    }
+}
+pub struct Mx {
+    dispatch: Dispatch,
+    _apartment: Apartment,
+    engine: Engine,
+    opened: bool,
+}
+impl Mx {
+    pub fn available() -> Result<()> {
+        let _apt = Apartment::new()?;
+        let obj = Dispatch::open(Self::progid())?;
+        obj.fixed_property("ActUnitType", 0x30)?;
+        obj.fixed_property("ActTargetSimulator", 0)
+    }
+    fn progid() -> &'static str {
+        if cfg!(target_pointer_width = "32") {
+            "ActProgType.ActProgType"
+        } else {
+            "ActProgType64.ActProgType64"
+        }
+    }
+    pub fn connect(engine: Engine) -> Result<Self> {
+        let apartment = Apartment::new()?;
+        let dispatch = Dispatch::open(Self::progid())?;
+        // SH-082395ENG §10.11: UNIT_SIMULATOR2, target 0 for the FX simulator.
+        // No serial, network, logical-station, or external target is accepted.
+        dispatch.fixed_property("ActUnitType", 0x30)?;
+        dispatch.fixed_property("ActTargetSimulator", 0)?;
+        engine.check()?;
+        dispatch.method("Open", &mut [])?;
+        let client = Self {
+            dispatch,
+            _apartment: apartment,
+            engine,
+            opened: true,
+        };
+        client.ensure_instance()?;
+        Ok(client)
+    }
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+}
+impl Backend for Mx {
+    fn pid(&self) -> u32 {
+        self.engine.pid
+    }
+    fn ensure_instance(&self) -> Result<()> {
+        self.engine.check()
+    }
+    fn read(&mut self, d: &str) -> Result<i32> {
+        let mut val = 0i32;
+        let byref = VARIANT {
+            Anonymous: VARIANT_0 {
+                Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                    vt: VT_BYREF | VT_I4,
+                    Anonymous: VARIANT_0_0_0 { plVal: &mut val },
+                    ..Default::default()
+                }),
+            },
+        };
+        self.dispatch
+            .method("GetDevice", &mut [byref, VARIANT::from(d)])?;
+        Ok(val)
+    }
+    fn input(&mut self, d: &str, value: i32) -> Result<()> {
+        if d.strip_prefix('X').is_none_or(|s| {
+            s.is_empty()
+                || !s.bytes().all(|c| (b'0'..=b'7').contains(&c))
+                || u32::from_str_radix(s, 8).map_or(true, |n| n > 0o377)
+        }) || !(0..=1).contains(&value)
+        {
+            return Err("MX 仅允许虚拟 X 输入".into());
+        }
+        self.engine.check()?;
+        self.dispatch
+            .method("SetDevice", &mut [value.into(), VARIANT::from(d)])
+    }
+}
+impl Drop for Mx {
+    fn drop(&mut self) {
+        if self.opened {
+            let _ = self.dispatch.method("Close", &mut []);
+        }
+    }
+}

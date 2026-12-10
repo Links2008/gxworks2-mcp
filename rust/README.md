@@ -1,0 +1,45 @@
+# GX Works2 MCP for Windows · Rust
+
+## 运行
+
+将 ZIP 完整解压到一个目录。MCP 客户端使用 stdio 启动 `gxworks2-mcp.exe`，参数留空。请将配置中的路径换成实际位置。
+
+```json
+{
+  "mcpServers": {
+    "gxworks2": {
+      "command": "D:/Apps/GXWorks2-MCP/gxworks2-mcp.exe",
+      "args": [],
+      "env": {"GXWORKS2_MCP_HOME": "D:/PLC/mcp-workspace"}
+    }
+  }
+}
+```
+
+服务为 Windows x64 Rust 程序，原生编译桥和模拟器工作进程是同目录的 x86 Rust 程序。程序文件已嵌入默认 FX3U 梯形图模板和技能文本。原生编译需要本机已安装的匹配版本 GX Works2（实测 1.620.0.1）。可通过 `GXWORKS2_INSTALL_ROOT` 指定包含 Easysocket 的安装根目录。三个 EXE 使用对应架构的 Microsoft Visual C++ v14 运行库，运行环境无需安装 Python 或 Cargo。
+
+默认传输为 stdio。旧版 SSE 客户端可设置 `GXWORKS2_MCP_TRANSPORT=sse`，连接 `http://127.0.0.1:8931/sse`。Streamable HTTP 使用 `GXWORKS2_MCP_TRANSPORT=streamable-http` 和 `http://127.0.0.1:8000/mcp`。两种 HTTP 模式均限本机，端口可通过 `GXWORKS2_MCP_PORT` 配置。
+
+## 工程与通信
+
+- 用 `gx_gxw_capabilities` 查看支持的 CPU 和格式，传 `path` 检查实际工程的可读块、访问限制和可用操作。
+- 修改已有 FX3U/FX3UC 单 MAIN 简单梯形图时，先用 `gx_gxw_patch_preview` 读指令 ID，再带 `operations` 审阅差异。确认差异后，把同一组操作、`sourceSha256` 和 `previewId` 传给 `gx_gxw_patch_save`，以 `source_sha256` 和 `preview_id` 传入标识，并指定 `confirm=true` 和新的 `output_path`。源工程换版后需重新预览。
+- Q03UDV/Q06UDV 的 ST 正文、标识符和行级比较使用 `gx_gxw_st_read`、`gx_gxw_st_compare`。连续取页沿用相同参数，回传 `nextCursor`。
+- FX3U/FX3UC 梯形图用 `gx_build_ladder(dry_run=true)` 预览回路并检查源码编码。用 `start`、`limit` 查看后续回路，最长串联触点数用于定位拥挤回路。提交同一份 `il` 或 `rungs`、新的 `path` 和 `confirm=true` 可原生编译、检查并独立重开。FX2N、FX3G 的校验及 CSV 交付使用 `gx_program_prepare`。
+- 原生 SFC 先把 `spec` 交给 `gx_sfc_preview`，查看 Mermaid 流程图、每步动作、转移顺序和跳转。确认后把同一份 `spec` 交给 `gx_sfc_write`，指定兼容模板和新的 `path`。动作说明保存在预览的 `actionNotes` 和保存回执的 `reviewNotes`，供审阅与交接使用。
+- `plc_probe_serial` 默认后台独占用户指定的 COM 口，只读探测；`connected` 取决于实际设备响应。
+- MC 网络通信使用 `GXWORKS2_PLC_ALLOWLIST`，由操作员设置允许的精确协议、单播 IPv4 和端口。实体写入或远程控制需要 `confirm=true`、`allow_write=true` 和由操作员在服务外创建的一次性 JSON 授权。授权内容须与 `approvalRequest` 中的工具、目标及参数完全匹配。通过 `GXWORKS2_PLC_APPROVAL_FILE` 指定授权文件的绝对路径。授权在连接前消耗，远程启停另需设置 `GXWORKS2_PLC_REMOTE_CONTROL=1`。
+- GX Simulator2 的设备接口使用同目录的模拟器工作进程。默认通路已在 GX Works2 1.620W 随附的 FX 引擎上验证，可在未安装 MX Component 的环境进行虚拟输入、设备读回与批量验收。设置 `GXWORKS2_SIMULATOR_BACKEND=mx` 可使用已安装的三菱 MX Component 模拟器接口。
+
+## 从源码测试与打包
+
+使用 Rust stable、Visual Studio MSVC x64/x86 编译工具及 Windows SDK。安装目标并在仓库根目录执行以下命令。ZIP 路径须位于已有目录且尚未存在。
+
+```powershell
+rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
+cargo run --release --locked --manifest-path rust/package/Cargo.toml -- release D:/Builds/gxworks2-mcp.zip
+```
+
+打包器从各 crate 的锁文件构建，运行 Rust 测试，核对三个 EXE 的 PE 架构和 ZIP 条目数据。通过解压目录的独立进程验收后发布 ZIP，附带项目与依赖许可证资料。
+
+使用 `GXWORKS2_LADDER_NATIVE_TEST_ROOT`、`GXWORKS2_SFC_TEST_TEMPLATE`、`GXW_REAL_Q_DIR` 和 `GXW_SFC_SAMPLE` 指定本机真实工程验收环境。填入厂商 `GD2.exe` 路径到 `GXW_UI_TEST_EXE` 和 `GXW_SIM_TEST_EXE` 可分别执行隔离桌面和虚拟 CPU 验收，两项测试使用自建工程与独立桌面。原有测试场景的迁移对照见 ZIP 内的 `TEST-COVERAGE.md`。

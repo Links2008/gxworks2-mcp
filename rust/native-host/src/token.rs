@@ -1,0 +1,155 @@
+use crate::Result;
+use gx_author::Instruction;
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+static OPS: LazyLock<BTreeMap<(String, usize), Vec<u8>>> = LazyLock::new(|| {
+    let catalog: Value = serde_json::from_str(include_str!(
+        "../../../src/gxworks2_mcp/data/fx3u_step_widths.json"
+    ))
+    .expect("checked-in opcode catalog");
+    let mut ops: BTreeMap<(String, usize), Vec<u8>> = BTreeMap::new();
+    for group in ["opcodes", "supplemental_encodings"] {
+        for (hex, fmt) in catalog[group].as_object().unwrap() {
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>();
+            let key = (
+                fmt[0].as_str().unwrap().to_string(),
+                fmt[1].as_u64().unwrap() as usize,
+            );
+            if ops
+                .get(&key)
+                .is_none_or(|old| (bytes.len(), &bytes) < (old.len(), old))
+            {
+                ops.insert(key, bytes);
+            }
+        }
+    }
+    ops.insert(("OUT".to_owned(), 2), vec![4, 0x21, 3, 4]);
+    ops
+});
+fn device(arg: &str) -> Result<(u8, u32)> {
+    // Longest prefix first. X/Y use octal in this FX project.
+    for (prefix, code, radix) in [
+        ("STN", 200, 10),
+        ("STS", 199, 10),
+        ("STC", 198, 10),
+        ("TN", 194, 10),
+        ("CN", 197, 10),
+        ("TS", 193, 10),
+        ("TC", 192, 10),
+        ("CS", 196, 10),
+        ("CC", 195, 10),
+        ("SB", 161, 16),
+        ("SW", 181, 16),
+        ("ZR", 176, 16),
+        ("X", 156, 8),
+        ("Y", 157, 8),
+        ("B", 160, 16),
+        ("W", 180, 16),
+        ("M", 144, 10),
+        ("L", 146, 10),
+        ("F", 148, 10),
+        ("S", 152, 10),
+        ("D", 168, 10),
+        ("R", 175, 10),
+        ("T", 194, 10),
+        ("C", 197, 10),
+    ] {
+        if let Some(num) = arg.strip_prefix(prefix) {
+            return u16::from_str_radix(num, radix)
+                .map(|v| (code, u32::from(v)))
+                .map_err(|_| format!("无效 FX 地址 {arg}"));
+        }
+    }
+    Err(format!("尚无原生编码依据的操作数 {arg}"))
+}
+fn operand(op: &str, arg: &str) -> Result<(u8, Vec<u8>)> {
+    let wide = [
+        "DMOV", "DADD", "DSUB", "DMUL", "DDIV", "DCMP", "LDD", "ANDD", "ORD",
+    ]
+    .iter()
+    .any(|p| op.starts_with(p));
+    if let Some(num) = arg.strip_prefix('K') {
+        let value: i32 = num.parse().map_err(|_| "无效 K 常量")?;
+        if !wide && i16::try_from(value).is_err() {
+            return Err("K 常量超出指令位宽".into());
+        }
+        let bytes = if let Ok(v) = u8::try_from(value) {
+            vec![v]
+        } else if let Ok(v) = i16::try_from(value) {
+            v.to_le_bytes().to_vec()
+        } else {
+            value.to_le_bytes().to_vec()
+        };
+        return Ok((0xe8, bytes));
+    }
+    if let Some(num) = arg.strip_prefix('H') {
+        let value = u32::from_str_radix(num, 16).map_err(|_| "无效 H 常量")?;
+        let bytes = if let Ok(v) = u16::try_from(value) {
+            v.to_le_bytes().to_vec()
+        } else if wide {
+            value.to_le_bytes().to_vec()
+        } else {
+            return Err("H 常量超出指令位宽".into());
+        };
+        return Ok((0xea, bytes));
+    }
+    let (code, value) = device(arg)?;
+    Ok((
+        code,
+        if value <= 255 {
+            vec![value as u8]
+        } else {
+            (value as u16).to_le_bytes().to_vec()
+        },
+    ))
+}
+pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    for ins in program {
+        if ins.label.is_some() {
+            return Err("普通梯形图原生写入尚未验证标签编码".into());
+        }
+        let first = ins.args.first().map(String::as_str).unwrap_or("");
+        let key = (ins.op.clone(), ins.args.len());
+        let original = OPS
+            .get(&key)
+            .ok_or_else(|| format!("没有已验证的编码 {}", ins.body()))?;
+        let opcode: &[u8] = match (ins.op.as_str(), first.chars().next()) {
+            ("SET", Some('S')) => &[4, 0x23, 2, 4],
+            ("RST", Some('S')) => &[4, 0x24, 2, 4],
+            ("RST", Some('T' | 'C')) => &[4, 0x24, 3, 4],
+            _ => original,
+        };
+        raw.extend_from_slice(opcode);
+        for arg in &ins.args {
+            let (code, b) = operand(&ins.op, &arg.to_ascii_uppercase())?;
+            let n = (b.len() + 3) as u8;
+            raw.extend_from_slice(&[n, code]);
+            raw.extend_from_slice(&b);
+            raw.push(n);
+        }
+        if let Some(note) = &ins.note {
+            let enc = match encoding {
+                "gb18030" => encoding_rs::GB18030,
+                "cp932" => encoding_rs::SHIFT_JIS,
+                "cp949" => encoding_rs::EUC_KR,
+                "cp1252" => encoding_rs::WINDOWS_1252,
+                "utf-8" => encoding_rs::UTF_8,
+                _ => return Err("模板代码页未知".into()),
+            };
+            let (b, _, err) = enc.encode(note);
+            if err || b.len() > 60 {
+                return Err("注释编码失败或超过 60 字节".into());
+            }
+            let n = (b.len() + 4) as u8;
+            raw.extend_from_slice(&[n, 0x82, b.len() as u8]);
+            raw.extend_from_slice(&b);
+            raw.push(n);
+        }
+    }
+    Ok(raw)
+}

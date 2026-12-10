@@ -1,0 +1,281 @@
+LD X5
+OR X6
+OUT M1  // 任一上位信号
+LD X4
+OR X7
+OUT M2  // 任一下位信号
+LD X10
+AND X11
+LD M1
+AND M2
+ORB
+OUT M50  // 矛盾限位报警条件
+LD M500
+ANI X2
+ANI M50
+ANI M8002
+OUT M18  // 允许人工复位
+LD X0
+ANI M90
+ANI M8002
+OUT M100  // 启动上升沿
+LD X3
+ANI M91
+AND M18
+OUT M101  // 复位上升沿
+LD M8002
+OR M101
+OUT M105  // 初始化或报警复位
+LD M105
+RST M200  // 复位清除当前步骤
+LD M105
+RST M201  // 复位清除当前步骤
+LD M105
+RST M202  // 复位清除当前步骤
+LD M105
+RST M203  // 复位清除当前步骤
+LD M105
+RST M204  // 复位清除当前步骤
+LD M105
+RST M205  // 复位清除当前步骤
+LD M105
+RST M206  // 复位清除当前步骤
+LD M105
+RST M207  // 复位清除当前步骤
+LD M105
+RST M208  // 复位清除当前步骤
+LD M105
+RST M209  // 复位清除当前步骤
+LD M105
+SET M200  // 进入原点待机
+LD M105
+RST T250  // 初始化清零定时器
+LD M105
+RST T251  // 初始化清零定时器
+LD M105
+RST T252  // 初始化清零定时器
+LDI X2
+ANI M500
+ANI M50
+ANI M105
+OUT M11  // 计时安全许可
+LD M11
+AND M0
+ANI X1
+OUT M10  // 计时运行许可
+LD M201
+OR M203
+OR M204
+OR M206
+OR M208
+OR M209
+OUT M44  // 当前为移动步骤
+LD M202
+AND M10
+OUT T250 K10  // 夹紧确认暂定一秒
+LD M207
+AND M10
+OUT T251 K10  // 松开确认暂定一秒
+LD M44
+AND M10
+OUT T252 K100  // 移动超时暂定十秒
+LD M206
+AND X12
+OUT M51  // 下降时B台出现工件
+LD M500
+ANI M101
+OR X2
+OR M50
+OR M51
+OR T252
+OUT M500  // 故障锁存必须复位
+LDI X2
+ANI M500
+ANI M50
+ANI M105
+OUT M12  // 输出安全许可
+LDI M200
+LD M200
+AND X5
+AND X11
+ORB
+OUT M13  // 待机启动必须在原点
+LD M0
+OR M100
+AND M12
+ANI X1
+AND M13
+OUT M0  // 自动循环运行保持
+LD M0
+AND M12
+ANI X1
+OUT M14  // 动作与转步许可
+LD X6
+AND X10
+ANI X12
+OUT M15  // B台上位且无工件
+LD M200
+AND M14
+LD X5
+AND X11
+ANB
+OUT M220  // 转入A台下降取料
+LD M201
+AND M14
+AND X4
+OUT M221  // 转入夹紧等待一秒
+LD M202
+AND M14
+AND T250
+OUT M222  // 转入夹紧后上升
+LD M203
+AND M14
+AND X5
+OUT M223  // 转入右移到B台
+LD M204
+AND M14
+AND X10
+OUT M224  // 转入等待B台无工件
+LD M205
+AND M14
+AND M15
+OUT M225  // 转入B台下降放料
+LD M206
+AND M14
+AND X7
+OUT M226  // 转入松开等待一秒
+LD M207
+AND M14
+AND T251
+OUT M227  // 转入放料后上升
+LD M208
+AND M14
+AND X6
+OUT M228  // 转入左移返回原点
+LD M209
+AND M14
+AND X11
+OUT M229  // 转入原点待机
+LD M220
+RST M200  // 退出原点待机
+LD M220
+SET M201  // A台下降取料
+LD M221
+RST M201  // 退出A台下降取料
+LD M221
+SET M202  // 夹紧等待一秒
+LD M222
+RST M202  // 退出夹紧等待一秒
+LD M222
+SET M203  // 夹紧后上升
+LD M223
+RST M203  // 退出夹紧后上升
+LD M223
+SET M204  // 右移到B台
+LD M224
+RST M204  // 退出右移到B台
+LD M224
+SET M205  // 等待B台无工件
+LD M225
+RST M205  // 退出等待B台无工件
+LD M225
+SET M206  // B台下降放料
+LD M226
+RST M206  // 退出B台下降放料
+LD M226
+SET M207  // 松开等待一秒
+LD M227
+RST M207  // 退出松开等待一秒
+LD M227
+SET M208  // 放料后上升
+LD M228
+RST M208  // 退出放料后上升
+LD M228
+SET M209  // 左移返回原点
+LD M229
+RST M209  // 退出左移返回原点
+LD M229
+SET M200  // 原点待机
+LDI M202
+OR M500
+RST T250  // 离开夹紧步骤清零
+LDI M207
+OR M500
+RST T251  // 离开松开步骤清零
+LD M220
+OR M221
+OR M222
+OR M223
+OR M224
+OR M225
+OR M226
+OR M227
+OR M228
+OR M229
+OUT M16  // 本扫描发生步骤转换
+LD M16
+ORI M44
+OR M500
+RST T252  // 每个移动步骤重新计时
+LD M201
+OR M206
+OUT M40  // 下降步骤请求
+LD M203
+OR M208
+OUT M41  // 上升步骤请求
+LD M201
+AND X11
+ANI X4
+LD M206
+AND X10
+ANI X12
+ANI X7
+ORB
+OUT M42  // 下降位置与防碰许可
+LD M203
+AND X11
+ANI X5
+LD M208
+AND X10
+ANI X6
+ORB
+OUT M43  // 上升位置与限位许可
+LD M202
+OR M203
+OR M204
+OR M205
+OR M206
+OUT M45  // 搬运期间保持夹紧
+LD M14
+AND M42
+ANI M41
+OUT Y0  // 下降，禁止同时上升
+LD M14
+AND M43
+ANI M40
+OUT Y1  // 上升，禁止同时下降
+LD M14
+AND M204
+ANI X10
+ANI M209
+OUT Y2  // 右移，到右限即停止
+LD M14
+AND M209
+ANI X11
+ANI M204
+OUT Y3  // 左移，到左限即停止
+LD M12
+AND M45
+ANI M207
+OUT Y4  // 夹紧，暂停时仍保持
+LD M14
+AND M207
+ANI M45
+OUT Y5  // 松开，与夹紧互锁
+LD M500
+OUT Y6  // 故障报警指示
+LD X0
+OUT M90  // 记忆启动按钮
+LD X3
+OUT M91  // 记忆复位按钮
+END

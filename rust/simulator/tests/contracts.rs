@@ -1,0 +1,128 @@
+use gx_simulator::{execute_with, Backend, Request, Result};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct TestCpu {
+    x: BTreeMap<String, i32>,
+    calls: usize,
+}
+impl Backend for TestCpu {
+    fn pid(&self) -> u32 {
+        123
+    }
+    fn ensure_instance(&self) -> Result<()> {
+        Ok(())
+    }
+    fn read(&mut self, d: &str) -> Result<i32> {
+        self.calls += 1;
+        Ok(*self.x.get(d).unwrap_or(&0))
+    }
+    fn input(&mut self, d: &str, value: i32) -> Result<()> {
+        self.calls += 1;
+        assert!(d.starts_with("X"));
+        self.x.insert(d.into(), value);
+        Ok(())
+    }
+}
+
+#[test]
+fn verification_reports_forbidden_timing_and_terminates_before_next_write() {
+    let mut cpu = TestCpu::default();
+    let forbidden = run(
+        &mut cpu,
+        "gx_simulator_verify",
+        json!({
+        "confirm":true,"forbid":[{"X1":1}],"steps":[
+            {"inputs":{"X1":1},"expect":{"X1":1}},{"inputs":{"X2":1},"expect":{"X2":1}}]}),
+    );
+    assert_eq!(forbidden["trace"][0]["reason"], "forbidden_combination");
+    assert!(!cpu.x.contains_key("X2"));
+    let early = run(
+        &mut cpu,
+        "gx_simulator_verify",
+        json!({
+        "confirm":true,"steps":[{"min_delay_ms":50,"expect":{"X1":1}}]}),
+    );
+    assert_eq!(early["trace"][0]["reason"], "too_early");
+    let passed = run(
+        &mut cpu,
+        "gx_simulator_verify",
+        json!({
+        "confirm":true,"sample_ms":5,"steps":[{"inputs":{"X1":0},"hold_ms":10,"expect":{"X1":0}}]}),
+    );
+    assert_eq!(passed["ok"], true);
+    assert!(passed["samples"].as_u64().unwrap() >= 2);
+}
+
+#[test]
+fn unsupported_devices_or_duplicate_virtual_inputs_never_open_provider() {
+    let mut cpu = TestCpu::default();
+    for args in [
+        json!({"values":{"X0":1}}),
+        json!({"confirm":true,"values":{"M0":1}}),
+        json!({"confirm":true,"values":{"X01":1,"X1":0}}),
+        json!({"confirm":true,"values":{"X18":1}}),
+        json!({"confirm":true,"values":{"X0":true}}),
+    ] {
+        assert_eq!(run(&mut cpu, "gx_simulator_inputs", args)["ok"], false);
+    }
+    for args in [
+        json!({"devices":["D7999"],"types":{"D7999":"int32"}}),
+        json!({"devices":["CN200"],"types":{"CN200":"int16"}}),
+        json!({"devices":["D1"],"types":{"D0":"uint16"}}),
+        json!({"devices":["X0"],"types":{"X0":"int16"}}),
+    ] {
+        assert_eq!(run(&mut cpu, "gx_simulator_read", args)["ok"], false);
+    }
+    assert_eq!(cpu.calls, 0);
+}
+fn run(cpu: &mut TestCpu, tool: &str, args: Value) -> Value {
+    match Request::parse(tool, &args).and_then(|r| execute_with(cpu, r)) {
+        Ok(v) => v,
+        Err(e) => json!({"ok":false,"error":e}),
+    }
+}
+#[test]
+fn validates_all_steps_before_mutation() {
+    let mut cpu = TestCpu::default();
+    let r = run(
+        &mut cpu,
+        "gx_simulator_verify",
+        json!({"confirm":true,"steps":[{"inputs":{"X0":1},"expect":{"X0":1}},{"inputs":{"Y0":1},"expect":{"M0":1}}]}),
+    );
+    assert_eq!(r["ok"], false);
+    assert_eq!(cpu.calls, 0);
+}
+#[test]
+fn read_input_and_pulse_use_virtual_device_names() {
+    let mut cpu = TestCpu::default();
+    assert_eq!(
+        run(
+            &mut cpu,
+            "gx_simulator_inputs",
+            json!({"confirm":true,"values":{"X010":1}})
+        )["values"]["X010"],
+        1
+    );
+    assert_eq!(cpu.x["X10"], 1);
+    assert_eq!(
+        run(
+            &mut cpu,
+            "gx_simulator_press",
+            json!({"confirm":true,"device":"X2","duration_ms":20})
+        )["released"],
+        true
+    );
+    assert_eq!(cpu.x["X2"], 0);
+    cpu.x.insert("D9".into(), 0xffff);
+    cpu.x.insert("D10".into(), 0xfffe);
+    cpu.x.insert("TS0".into(), 1);
+    let result = run(
+        &mut cpu,
+        "gx_simulator_read",
+        json!({"devices":["D9","T0"],"types":{"D9":"int32"}}),
+    );
+    assert_eq!(result["values"]["D9"], -65537);
+    assert_eq!(result["values"]["T0"], 1);
+}

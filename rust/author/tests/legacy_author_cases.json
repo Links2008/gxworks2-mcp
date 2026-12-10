@@ -1,0 +1,875 @@
+[
+  {
+    "args": {
+      "name": "series",
+      "cpu": "FX3U",
+      "il": "LD X0\nANI X1\nOUT M1 // 启动\nEND"
+    },
+    "hashes": {
+      "project": "801a463b7793b35b7713be9d36663889e5d746691c5a7181fd5a5f9179bf2bce",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
+      "instructionCount": "6b2e8240c7b67c2ae949d86f4cde2ef8c7e7336a80078fe9db115db0ad2d29c3",
+      "devices": "9019afa481b34cacd220f0d242ed82652a400ae61cdcc9d7d5aa0e8ff52aee8b",
+      "il": "4307a7e145f16680996f73ab670af2de2938ed510c49350416fe27278e26295a",
+      "ascii": "678ac83697660b9702ae964bdb6210c37bcaa503e712f70973f623380bc670ee",
+      "logic": "5a894e895320af2265c6a5ce575a02c6029cfec7cae374d2ea8358aab34fff47",
+      "rungs": "f0e6dd6b4cdcb066ca337298ab2627385ab7c70e152f92ce58216473f912c4bd",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "8aba71b5cfeeda6b59cb5504d95fcf6f0aea40b7f184546d61049df3b25d7505",
+      "lint": "f6a52a9912736da9a8ccb39b5502610fdff207a7cedc4353f7da6a982b369cfa",
+      "where": "b9fae576c803333848a581047af43f8321d741ae69a1e20737bd1c48c426d7da",
+      "deviceUsage": "0c8ccdc9af8ea8426b8441f9e2e2ea43c9aa11ec89c2220ee354294a782963a8"
+    }
+  },
+  {
+    "args": {
+      "name": "parallel",
+      "cpu": "FX3U",
+      "rungs": [
+        {
+          "out": "Y0",
+          "logic": {
+            "or": [
+              {
+                "and": [
+                  "X0",
+                  {
+                    "not": "X1"
+                  }
+                ]
+              },
+              {
+                "and": [
+                  "M1",
+                  {
+                    "rise": "X2"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "hashes": {
+      "project": "6752b4073c2992f9a0f9c7f0c3badf2bbb69eecd50c9ac9673f8c4a314755f67",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451",
+      "instructionCount": "08f0313f45b2a5994c46e6d23af1f950c1d5291de31ebc1625932c370919eb41",
+      "devices": "99d838f13a1cca178b5b311fb2d2f55fc62540c0f54c9921cf4bb5b53e08cef7",
+      "il": "870a95b4a57cbe3f29cd7552c476528f9baa4a6509bc3e014079fc2a861b994f",
+      "ascii": "c49cc50aa7e35fa254e338a5a64d53d5049e53a9a7c3ec2656cfad1975ecf06c",
+      "logic": "d0daabc7e89c5b8c19b0e2903dd643063c50d8af928a13f43c41e762a6df1c0f",
+      "rungs": "d56da76ba77913c2060633af2e2b96e5d2366276ea422411e5b9e33948c37fe8",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "668bee737aeba4da93d2437a15c67b86c8b4e768dd7f1a4e933b99dbc05976ff",
+      "lint": "5c5ff778f598387d6961e3328de2f06cd671e3e385b24a7b955372c0e0a2b09a",
+      "where": "4f8fa5ed90956780d20536df92e1396b177e1ded45ce3e7d70805c89c66a4d41",
+      "deviceUsage": "d8312935465cd68ea96b480173b4da9f4bbaa0e410000ffeb6033fac34ef83ee"
+    }
+  },
+  {
+    "args": {
+      "name": "branch-memory",
+      "cpu": "FX3U",
+      "il": "LD X0\nMPS\nAND X1\nOUT Y0\nMRD\nANI X2\nOUT Y1\nMPP\nINV\nOUT Y2\nEND"
+    },
+    "hashes": {
+      "project": "b10b6bbf32c3b85b9680ce99e15e86d491f774f6d88d040496c38300ed0ad889",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "4fc82b26aecb47d2868c4efbe3581732a3e7cbcc6c2efb32062c08170a05eeb8",
+      "instructionCount": "c40ce0d6c1b241f72e641e22bab05a5088a4894d3c12df08e984ecae2c567427",
+      "devices": "85847b22446dd709156bcfa6ee9b91ec80b0546116189afaf184c14bf3176297",
+      "il": "7d3251c5fa4a5d0e632e569ca3d14d7d018ba4c8e50984a7213b4088bcb8827f",
+      "ascii": "dd45d178573dbb566f4ad94afa19661fe3cac6627e39c8057c5add2fd59eacaa",
+      "logic": "0cd12380d972a221523d0ff261eb3f4659c12cfd856225ed1647b013cec5a380",
+      "rungs": "1cb656a5aeebaef2259a82475c802ded8e1320ee18a4bbdfdcfb8cbc8f8b7275",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "bf7bf18bcda8808ce07469bbcbb0c24eeb58caa2f3ca35c636d27d65e3bc60d9",
+      "lint": "4eb77b31dd155792a615002d04aa20a7724c534f0030eb0e2a30b3748c618a5e",
+      "where": "4faae9a9bda8dee9cce8ba6dfcbf60d239dadab103055928c05797a32cfa5aa4",
+      "deviceUsage": "c046c89656162d1b3fee4654699f86f45f4c62852f8b180fa8124211a75ebfb3"
+    }
+  },
+  {
+    "args": {
+      "name": "numeric",
+      "cpu": "FX3U",
+      "il": "LDD< D0 K0\nAND M0\nDMOV K100 D5\nLD X1\nCMP D5 D0 M2\nEND"
+    },
+    "hashes": {
+      "project": "b3e0ece164759752ce97c201062e168c637d084a6c3788e1f9c1845877e0ad61",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683",
+      "instructionCount": "0e1621eb5e76316f274dc083de4339e963b0eb8b803830876fa0d6973af61f61",
+      "devices": "53cf0e38b8bd8b489c1b23f0bff74f7021123295de7fbdfb5b3b2a6cdb83d408",
+      "il": "7756d6c7d5e7acadb45fff101bd58f3eaa9a65a9109e8d5eb96bf6a483db2623",
+      "ascii": "673ab4e79a38b1ef39726c2dea8c8e61bacdc2392387ad7bdca46ed4d1e84aaa",
+      "logic": "006e512d9059b01ffb055f774d24eddce7a9488db7ffdd5e7d485aa799c26b8c",
+      "rungs": "8935d22c4278bd1f547cf43e2de1cce3591fbcbc7645017f7a2788909c91775e",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "8e965d8c042e6fd7c38e3c20ded1f38b7e1e57e85628748ea406be272e97509f",
+      "lint": "f86cca812693e73be6ead9ab07ce9291633515581d8f63a9442fbd8f0aff4a68",
+      "where": "c69c75e29b63064bae43c96d7d53cfbf40e21d5e7c4beb6294ac2f6ec6d474b9",
+      "deviceUsage": "29fc422da49b0fc918f1bf05175d716df4e22e1e7c8cebb54cf47683615a869f"
+    }
+  },
+  {
+    "args": {
+      "name": "step-sequence",
+      "cpu": "FX3U",
+      "sfc": {
+        "initial": "S0",
+        "preamble": [
+          {
+            "out": "M1000",
+            "logic": {
+              "rise": "X0"
+            }
+          }
+        ],
+        "steps": [
+          {
+            "state": "S0",
+            "actions": [],
+            "transitions": [
+              {
+                "to": "S20",
+                "when": {
+                  "and": [
+                    "M1000",
+                    {
+                      "not": "X1"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "state": "S20",
+            "actions": [
+              {
+                "out": "Y0"
+              },
+              {
+                "out": "T0",
+                "preset": "K10"
+              }
+            ],
+            "transitions": [
+              {
+                "to": "S0",
+                "when": "X1"
+              },
+              {
+                "to": "S21",
+                "when": {
+                  "and": [
+                    "T0",
+                    {
+                      "not": "X1"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "state": "S21",
+            "actions": [
+              {
+                "out": "Y0"
+              },
+              {
+                "out": "Y1"
+              },
+              {
+                "out": "T1",
+                "preset": "K10"
+              }
+            ],
+            "transitions": [
+              {
+                "to": "S31",
+                "when": "X1"
+              },
+              {
+                "to": "S22",
+                "when": {
+                  "and": [
+                    "T1",
+                    {
+                      "not": "X1"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "state": "S22",
+            "actions": [
+              {
+                "out": "Y0"
+              },
+              {
+                "out": "Y1"
+              },
+              {
+                "out": "Y2"
+              }
+            ],
+            "transitions": [
+              {
+                "to": "S30",
+                "when": "X1"
+              }
+            ]
+          },
+          {
+            "state": "S30",
+            "actions": [
+              {
+                "out": "Y0"
+              },
+              {
+                "out": "Y1"
+              },
+              {
+                "out": "T2",
+                "preset": "K10"
+              }
+            ],
+            "transitions": [
+              {
+                "to": "S31",
+                "when": "T2"
+              }
+            ]
+          },
+          {
+            "state": "S31",
+            "actions": [
+              {
+                "out": "Y0"
+              },
+              {
+                "out": "T3",
+                "preset": "K10"
+              }
+            ],
+            "transitions": [
+              {
+                "to": "S0",
+                "when": "T3"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "hashes": {
+      "project": "7009c94ae08eb31d3f41c7687511abad4320d52ab0d17a4e6511b0a911507a00",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "71ee45a3c0db9a9865f7313dd3372cf60dca6479d46261f3542eb9346e4a04d6",
+      "instructionCount": "957b3138c6cf04ac740f11b0a080b6d6f4194e4594127488d42392ea5c082ae7",
+      "devices": "fa6b918ffba586cdb1890120202a7fb15ed9f946b7c70529eb937d88c4a70dd3",
+      "il": "ca15a5cfe8603595a03463d7b569dc40172f5a461de1d82de225ecc64bafbb21",
+      "ascii": "94276817b1ed4247030e94a31f2fc4d04304d70b36b181419c15b99711e45521",
+      "logic": "218b6ec2b8dcb7ef561435751ecb32f40f292ab1fb36e63ee26463dbe2a7c970",
+      "rungs": "b1b43f78010470cb7344b9207b6357896539148c5c5aa1d057576ddd290b1937",
+      "sfc": "fb224d1ba24b3fa42f3159486622c83f594a891c9d85b8fe8dafd9abb49380e4",
+      "validation": "9e306159fac97782c9f019ba280636cb251b2a23b1dd3b75141bff23eb61a3e5",
+      "lint": "41cae2d1e55cef6eee8fd95d0cd134169eae38c32a21bbb38846d5722ce27237",
+      "where": "a71ff738c79119ce177defc1946442941cd3636e579f1bfda7db0399963c5b97",
+      "deviceUsage": "8f71e1290f18ed3d91e09a15be098ebdfe6f9dadf74b07a22f0f9ccc555408d8"
+    }
+  },
+  {
+    "args": {
+      "name": "timer-sequence",
+      "cpu": "FX3U",
+      "il": "LD M8002\nSET M100\nLD M8002\nRST M101\nLD M8002\nRST M102\nLD M8002\nRST M103\nLD M8002\nRST M104\nLD M8002\nRST M105\nLDP X0\nOUT M1000\nLD M100\nLD M1000\nANI X1\nANB\nOUT M200\nLD M101\nOUT T0 K10\nLD M101\nAND X1\nOUT M201\nLD M101\nLD T0\nANI X1\nANB\nOUT M202\nLD M102\nOUT T1 K10\nLD M102\nAND X1\nOUT M203\nLD M102\nLD T1\nANI X1\nANB\nOUT M204\nLD M103\nAND X1\nOUT M205\nLD M104\nOUT T2 K10\nLD M104\nAND T2\nOUT M206\nLD M105\nOUT T3 K10\nLD M105\nAND T3\nOUT M207\nLD M200\nRST M100\nLD M200\nSET M101\nLD M201\nRST M101\nLD M201\nSET M100\nLD M202\nRST M101\nLD M202\nSET M102\nLD M203\nRST M102\nLD M203\nSET M105\nLD M204\nRST M102\nLD M204\nSET M103\nLD M205\nRST M103\nLD M205\nSET M104\nLD M206\nRST M104\nLD M206\nSET M105\nLD M207\nRST M105\nLD M207\nSET M100\nLD M101\nOR M102\nOR M103\nOR M104\nOR M105\nOUT Y0\nLD M102\nOR M103\nOR M104\nOUT Y1\nLD M103\nOUT Y2\nEND"
+    },
+    "hashes": {
+      "project": "f31db41d3638d77af23fa8167b46d05c86945334ffbce723044ca2c8d376423e",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "d6d824abba4afde81129c71dea75b8100e96338da5f416d2f69088f1960cb091",
+      "instructionCount": "d77f3f33dbf04dc5dbc0c2ee6c2e5b15d2e2b62b60f526dea2ee9522a5bc583e",
+      "devices": "978b453124aafc0369eb6365728b4c56d5bf64bad808c696862e3430f107ad15",
+      "il": "f1401098fade7e5e0bb0d2df87d7544f4f7ad4464adf5733cd3c27496e1d24a3",
+      "ascii": "53ad14af96e326a6a0be9bfaf154d38d10ccaf0b79fd7783282e27e5ba9787c5",
+      "logic": "1cc0c2eb7856d2bfb1dd09b4f4b2211b447605399cfdecfc933e6eeffee75fd3",
+      "rungs": "a0f917b75cbfb27abcf346322cf89cf076e6605a998f10ffd80e7285ae48191d",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "ebea6e7a17dccba9513645f67143a6d45857b05a1752fd88c90122c39e981216",
+      "lint": "dcb22fb58e1b3f994537887eafb32881db42e4b18ec19da70de8b820fe7896fb",
+      "where": "f3fc1f3ccdbb84ce4cf2fd859520480d32a8b5c37e8b747b4b679c9cdbfeb851",
+      "deviceUsage": "63b28de9202410368f06608e46b60428ccce4670427abedaf9c0fd8e1f88d63f"
+    }
+  },
+  {
+    "args": {
+      "name": "drilling",
+      "cpu": "FX3U",
+      "il": "LDI X2\nANI M500\nANI M101\nANI M8002\nOUT M30  // 步骤安全许可\nLD M30\nANI X1\nANI X10\nOUT M33  // 步骤推进许可\nLD M33\nAND M0\nOUT M31  // 加工计时许可\nLD X3\nAND X6\nOUT M32  // 工件钻头均就绪\nLD M201\nLD M31\nANI X4\nANB\nOUT T250 K20  // 夹紧并监控2秒超时\nLD M202\nLD M31\nAND X4\nANB\nOUT T251 K3  // 夹紧后延时0.3秒\nLD M203\nLD M31\nANI X5\nANB\nOUT T252 K30  // 下钻并监控3秒超时\nLD M204\nAND M31\nOUT T253 K8  // 下限停留0.8秒\nLD M206\nAND M31\nOUT T254 K3  // 松开0.3秒\nLD M200\nLD M31\nAND M32\nANB\nOUT M220  // 转入夹紧并监控2秒超时\nLD M201\nLD M31\nAND X4\nANB\nOUT M221  // 转入夹紧后延时0.3秒\nLD M202\nLD M31\nAND X4\nAND T251\nANB\nOUT M222  // 转入下钻并监控3秒超时\nLD M203\nLD M31\nAND X5\nANB\nOUT M223  // 转入下限停留0.8秒\nLD M204\nLD M31\nAND T253\nANB\nOUT M224  // 转入上行至原点\nLD M205\nLD M31\nAND X6\nANB\nOUT M225  // 转入松开0.3秒\nLD M206\nLD M31\nAND T254\nANB\nOUT M226  // 转入周期完成/等待工件离开\nLD M207\nLD M33\nANI X3\nANB\nOUT M227  // 转入待机/等待工件\nLD M220\nRST M200  // 结束当前步骤\nLD M220\nSET M201  // 夹紧并监控2秒超时\nLD M221\nRST M201  // 结束当前步骤\nLD M221\nSET M202  // 夹紧后延时0.3秒\nLD M222\nRST M202  // 结束当前步骤\nLD M222\nSET M203  // 下钻并监控3秒超时\nLD M223\nRST M203  // 结束当前步骤\nLD M223\nSET M204  // 下限停留0.8秒\nLD M224\nRST M204  // 结束当前步骤\nLD M224\nSET M205  // 上行至原点\nLD M225\nRST M205  // 结束当前步骤\nLD M225\nSET M206  // 松开0.3秒\nLD M226\nRST M206  // 结束当前步骤\nLD M226\nSET M207  // 周期完成/等待工件离开\nLD M227\nRST M207  // 结束当前步骤\nLD M227\nSET M200  // 待机/等待工件\nLD M8002\nOR M101\nOUT M34  // 首次扫描或报警复位\nLD M34\nRST M200  // 复位清除步骤\nLD M34\nRST M201  // 复位清除步骤\nLD M34\nRST M202  // 复位清除步骤\nLD M34\nRST M203  // 复位清除步骤\nLD M34\nRST M204  // 复位清除步骤\nLD M34\nRST M205  // 复位清除步骤\nLD M34\nRST M206  // 复位清除步骤\nLD M34\nRST M207  // 复位清除步骤\nLD M34\nSET M200  // 复位回到待机\nLDI X1\nANI X2\nANI X10\nANI M500\nOUT M40  // 启动按钮许可\nLD M500\nANI X2\nANI M8002\nOUT M41  // 报警复位许可\nLD X0\nANI M10\nAND M40\nANI M8002\nOUT M100  // 启动上升沿\nLD X10\nANI M11\nAND M41\nOUT M101  // 复位上升沿\nLD M501\nLD M201\nAND T250\nANI X4\nORB\nANI M101\nOUT M501  // 夹紧超时锁存\nLD M502\nLD M203\nAND T252\nANI X5\nORB\nANI M101\nOUT M502  // 下钻超时锁存\nLD M503\nOR X2\nANI M101\nOUT M503  // 急停报警锁存\nLD M501\nOR M502\nOR M503\nLD M500\nANI M101\nORB\nOUT M500  // 总报警锁存\nLDI M500\nANI X2\nANI M101\nANI M8002\nOUT M42  // 输出安全许可\nLD M42\nANI X1\nANI X10\nOUT M43  // 运行保持许可\nLD M0\nOR M100\nAND M43\nLDI M207\nOR X7\nANB\nOUT M0  // 运行保持与暂停\nLD M8002\nOR M101\nOR M500\nORI M201\nRST T250  // 清零保持型定时器\nLD M8002\nOR M101\nOR M500\nORI M202\nLD M0\nAND M202\nANI X4\nORB\nRST T251  // 清零保持型定时器\nLD M8002\nOR M101\nOR M500\nORI M203\nRST T252  // 清零保持型定时器\nLD M8002\nOR M101\nOR M500\nORI M204\nRST T253  // 清零保持型定时器\nLD M8002\nOR M101\nOR M500\nORI M206\nRST T254  // 清零保持型定时器\nLD M42\nAND M0\nANI X1\nANI X10\nOUT M21  // 运动输出许可\nLD M201\nOR M202\nOR M203\nOR M204\nOR M205\nOUT M22  // 需要保持夹紧\nLD X3\nAND X4\nANI X5\nANI M205\nOUT M23  // 下钻工艺联锁\nLDI X6\nANI M203\nOUT M24  // 上行工艺联锁\nLD M42\nAND M22\nANI M206\nOUT Y0  // 夹紧电磁阀\nLD M21\nAND M203\nAND M23\nOUT Y1  // 钻头下行\nLD M21\nAND M205\nAND M24\nOUT Y2  // 钻头上行\nLD M21\nAND M206\nANI M22\nOUT Y3  // 松开\nLD M500\nOR X2\nOUT Y4  // 报警锁机\nLD X0\nOUT M10  // 启动按钮记忆\nLD X10\nOUT M11  // 复位按钮记忆\nEND"
+    },
+    "hashes": {
+      "project": "520147f5e86886da74ff0f201b6830ebd87c12c094caadaf18bdc03caf982608",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "e888a676e1926d0c08b5f11fb9116df58b62604b05846f39f8d6fc4dd0ba31f1",
+      "instructionCount": "50eb676e46628d24866607f0cfa4351f34794c0571af08f75e635a51d36a86d1",
+      "devices": "301843fba108e53d4d196bee2334a10299fd706de42c88c1280f76bcf4382aae",
+      "il": "39bd0db15470d6a750d22e68242d213ef3a84e08df497ccbb79e720e87c382ad",
+      "ascii": "0a3b20b60fd1054fe0608a2bc4f45c5dd4e38d5796ab2b433368d9c7fa7f0eb4",
+      "logic": "ba8d136d882694512de273b2020e85fe2a8cddf4eec00cf5e2238c59457d693b",
+      "rungs": "5df5ad0322d9ab724c000e5e6e040242b431c4e02a8c0511b73786e8939ae643",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "e0bdddc57d15e9325a965722e7ada4eea45001604559bc623bf9e9db7760f89f",
+      "lint": "82ae97275342af22571e927adff380ecf212bf9f89e75ca27a4893d88dab3128",
+      "where": "d4726c42fa491fbbae908fa371b307b321384391c2889569f7d49768d38e28f0",
+      "deviceUsage": "d77cd4e015ca6419461c9b4479a482bc71f14f872ed72a44cf7f00e3bf078761"
+    }
+  },
+  {
+    "args": {
+      "name": "numeric-and-mode",
+      "cpu": "FX3U",
+      "sfc": {
+        "initial": "S0",
+        "preamble": [
+          {
+            "instruction": "MOV",
+            "operands": [
+              "K-123",
+              "D0"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DMOV",
+            "operands": [
+              "K-123456",
+              "D2"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "MOV",
+            "operands": [
+              "K12",
+              "D10"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "MOV",
+            "operands": [
+              "K3",
+              "D11"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "ADD",
+            "operands": [
+              "D10",
+              "D11",
+              "D12"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "SUB",
+            "operands": [
+              "D10",
+              "D11",
+              "D13"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "MUL",
+            "operands": [
+              "D10",
+              "D11",
+              "D14"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DIV",
+            "operands": [
+              "D10",
+              "D11",
+              "D16"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DADD",
+            "operands": [
+              "D2",
+              "K500",
+              "D20"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DSUB",
+            "operands": [
+              "D2",
+              "K100",
+              "D22"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DMUL",
+            "operands": [
+              "D2",
+              "K2",
+              "D24"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DDIV",
+            "operands": [
+              "D2",
+              "K2",
+              "D28"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "CMP",
+            "operands": [
+              "D10",
+              "D11",
+              "M100"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DCMP",
+            "operands": [
+              "D2",
+              "K-100000",
+              "M103"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "MOV",
+            "operands": [
+              "K10",
+              "D40"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "INC",
+            "operands": [
+              "D40"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DEC",
+            "operands": [
+              "D40"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DMOV",
+            "operands": [
+              "K-100000",
+              "D42"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DINC",
+            "operands": [
+              "D42"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "instruction": "DDEC",
+            "operands": [
+              "D42"
+            ],
+            "logic": "M8002"
+          },
+          {
+            "out": "C0",
+            "instruction": "RST",
+            "logic": "M8002"
+          },
+          {
+            "out": "C200",
+            "instruction": "RST",
+            "logic": {
+              "or": [
+                "M8002",
+                "X6"
+              ]
+            }
+          },
+          {
+            "out": "C0",
+            "logic": "X3",
+            "preset": "K3"
+          },
+          {
+            "out": "C200",
+            "logic": "X4",
+            "preset": "K2"
+          },
+          {
+            "out": "M10",
+            "logic": "X3"
+          },
+          {
+            "out": "M11",
+            "logic": "X4"
+          },
+          {
+            "out": "T0",
+            "logic": "X7",
+            "preset": "K2"
+          },
+          {
+            "out": "T1",
+            "logic": "X12",
+            "preset": "K15"
+          },
+          {
+            "out": "Y0",
+            "logic": {
+              "and": [
+                "X7",
+                {
+                  "not": "X10"
+                }
+              ]
+            }
+          },
+          {
+            "out": "Y1",
+            "logic": {
+              "and": [
+                "X10",
+                {
+                  "not": "X7"
+                }
+              ]
+            }
+          },
+          {
+            "out": "Y2",
+            "logic": "T0"
+          },
+          {
+            "out": "Y3",
+            "logic": {
+              "and": [
+                "X12",
+                {
+                  "not": "T1"
+                }
+              ]
+            }
+          },
+          {
+            "out": "Y4",
+            "logic": {
+              "compare": {
+                "op": "<",
+                "left": "D2",
+                "right": "K-100000",
+                "bits": 32
+              }
+            }
+          },
+          {
+            "out": "M304",
+            "logic": {
+              "and": [
+                {
+                  "not": "M301"
+                },
+                {
+                  "not": "X22"
+                }
+              ]
+            }
+          },
+          {
+            "out": "M303",
+            "logic": {
+              "and": [
+                "X20",
+                {
+                  "not": "M302"
+                },
+                {
+                  "not": "M8002"
+                }
+              ]
+            }
+          },
+          {
+            "out": "M305",
+            "logic": {
+              "and": [
+                "X23",
+                {
+                  "not": "X22"
+                },
+                {
+                  "not": "X21"
+                }
+              ]
+            }
+          },
+          {
+            "out": "M301",
+            "logic": {
+              "or": [
+                "X22",
+                {
+                  "and": [
+                    "M301",
+                    {
+                      "not": "M305"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "out": "M300",
+            "logic": {
+              "and": [
+                {
+                  "or": [
+                    "M300",
+                    "M303"
+                  ]
+                },
+                "M304",
+                {
+                  "not": "M301"
+                },
+                {
+                  "not": "X21"
+                },
+                {
+                  "not": "X24"
+                },
+                {
+                  "not": "M8002"
+                }
+              ]
+            }
+          },
+          {
+            "out": "Y20",
+            "logic": {
+              "and": [
+                {
+                  "not": "M301"
+                },
+                {
+                  "not": "X21"
+                },
+                {
+                  "or": [
+                    {
+                      "and": [
+                        "M300",
+                        {
+                          "not": "X24"
+                        }
+                      ]
+                    },
+                    {
+                      "and": [
+                        "X24",
+                        "X25"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "out": "Y21",
+            "logic": "M301"
+          },
+          {
+            "out": "M302",
+            "logic": "X20"
+          }
+        ],
+        "steps": [
+          {
+            "state": "S0",
+            "actions": [],
+            "transitions": [
+              {
+                "to": "S20",
+                "when": "X0"
+              }
+            ]
+          },
+          {
+            "state": "S20",
+            "actions": [
+              {
+                "instruction": "DMOV",
+                "operands": [
+                  "D2",
+                  "D50"
+                ]
+              }
+            ],
+            "transitions": [
+              {
+                "to": "S0",
+                "when": {
+                  "and": [
+                    "X1",
+                    {
+                      "compare": {
+                        "op": ">=",
+                        "left": "D12",
+                        "right": "K15"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "hashes": {
+      "project": "50ee93de024d69818b92505ab6b5f86bcfefefb42af3fc826fadc4a26857a567",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "3038bfb575bee6a0e61945eff8784835bb2c720634e42734678c083994b7f018",
+      "instructionCount": "5ef4733d7c5bdc9b9e5bbe9ea23ff1e3f9e3d333533d52de15b7d1762c184f76",
+      "devices": "621ccc8082a89943fa3cbd968d5b4f0ff5a4322f5d0d27cf1eb4f09f2e20c16d",
+      "il": "6e2444ba0692afcbcd7bbf2f38c3d48f21fd9caf89d229aeecc7f17263a36638",
+      "ascii": "27690fa998b9c8518d2314855e1c4d467783c6a8851489203565defaa5abf8f4",
+      "logic": "107ff328cfb325b00548b78bd1759db9a769f67dd9853d1fb13bbbc07652f893",
+      "rungs": "ce9ee53def5ff42916e48862072f3d1cb4782f249e5b6901c045a1e9f6eaff92",
+      "sfc": "415ba3cae2631e3f6427aa8b70ef86a3d5cfd330f5c4de424d0e007a36cea383",
+      "validation": "f67121c7bd1d1a4f2dc9e108d5bdb30349c0874d5fbaba40b0b3c6b3b4b283d2",
+      "lint": "97f7b5bddd5de2d916b6859544f29ea709598e37cdbf20808eb78375bc261d9d",
+      "where": "2149e917053cda14642aa6383e0c897d5b4f8f0e1c7161098226bd916921b537",
+      "deviceUsage": "e61d19bb1c40f8e3b213353011b6538196796c64548b47d28886b5a561a5e96a"
+    }
+  },
+  {
+    "args": {
+      "name": "comments-edges",
+      "cpu": "FX3U",
+      "il": "LDP X0\nPLS M1 // 启动\nLDF X1\nPLF M2\nEND"
+    },
+    "hashes": {
+      "project": "1007a47f9da32127e99684e818ac5efd0cb0266b3aab67774598a651c0dc8183",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d",
+      "instructionCount": "d01b29a2e0a2ae4d6231c4996cf35fa3a5be86fe675afc74e28faf06565ab9aa",
+      "devices": "983e2608d8f9ca5bef3592a3e63a42ae99ab547dc56f671915bb0f51a87876b7",
+      "il": "99740ee3b750a36bd79244fa09eba3cdb1ede8318d946bf437957cede8619e4c",
+      "ascii": "c241deef231842234dbdbdfac56957fb3276bb63ef807343ecf20fdc1a853c4c",
+      "logic": "4897da2159cd6c090c2e34196dc87a69a381fc175340897a7bdfd8a8829d1275",
+      "rungs": "35cc9dcdfa2cfb7fc9a8defaed240079c56193aa075287ee5d9d70361513283b",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "1516c72ec82d3ee93dff7fa82de189a7b833426b9b43868a5af8e35eccf497fd",
+      "lint": "257c0f85f87f328cccb9aee8ba8aed8ab9b9f50b267a12cf9ecc94fa3e9e2315",
+      "where": "71e9ec4dc727939996553ea965c8b8f00ab64e01466fd20f089933d1815af560",
+      "deviceUsage": "352dddfbac8b643a57ef8cffefbb958d6a8eb903c46bc503508df70e3ba8fc70"
+    }
+  },
+  {
+    "args": {
+      "name": "duplicate",
+      "cpu": "FX3U",
+      "il": "LD M1\nOUT M2\nLD M3\nOUT M2\nEND"
+    },
+    "hashes": {
+      "project": "e75b7650181a5e0177fe9b274f518ab5087545c693eed568e55c2c5889258195",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d",
+      "instructionCount": "0466d8a84e331ed6ffc8f2376a8f9c88348693e22c8c7b2b0c8c66c27cf6f1dd",
+      "devices": "4916477db197cb34cd32aa998de470ef65e8e20c161e976768d880fef0543694",
+      "il": "2d308b8b12a3160ac22bef931453795706a9c8cc36b21a46c490512e6ac59716",
+      "ascii": "085a9efea50345e28127058c6533481ac19bd3f6010f009fef48cfa29d5ef7d8",
+      "logic": "2c0c229368d36574ce447e2cf5362a269148e2f10b70c4e47399e5c84b621910",
+      "rungs": "b3c41f288636e1a4104bc2d69f1cb91998d33551d2f1eef04a86a0c7d41c10e7",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "026164ed84e814bcfafe20688353864cfb940cf5ba8ef179461603a47cf33a5e",
+      "lint": "13feb0fe1451aded4b1abd17aaab182a331ee31113bad734fd16fc4ec72bb2fe",
+      "where": "44f6e69a225cd6164e41b77b5897d961a886c506c15a1a9930c34d652ea5e408",
+      "deviceUsage": "73c6010371b25bdcecc3fb087eeeec338a4adba195c45eba4a32ce2b16ef4471"
+    }
+  },
+  {
+    "args": {
+      "name": "pulse",
+      "cpu": "FX3U",
+      "il": "LD M1\nMOVP D0 D9\nINCP D9\nEND"
+    },
+    "hashes": {
+      "project": "7aa38193d6711372449e60ca4bb62069ff12387b6fcb33b032d88a8965263348",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
+      "instructionCount": "17c6187b6c609bd2ca47ad406026b42f560202c82cf194a33d6d317d9dd828d6",
+      "devices": "7a3ae6352d5f077fc64c576cc1ca77dad77e9067322543a400969225af43e8bb",
+      "il": "a2cefb53d150c5cbbd980c859f7076fd781b3e690bc1df85e870c771a9c0f46e",
+      "ascii": "2ae7d47deb7e2ad9059b9ff0c0fb6c1d5ab0c061c47b278b50b7d7008a7f3159",
+      "logic": "774be810a70377951f81ed016e2ea9de51710e182cfb681d8faec6a404b98739",
+      "rungs": "9db3abc259c33476717bc77e32fdbff9606b6c6413c215ed5fe24827e399d3bf",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "8aba71b5cfeeda6b59cb5504d95fcf6f0aea40b7f184546d61049df3b25d7505",
+      "lint": "603efd0719dca02be4174f3a283a2a2e169156f4616120baff67fdd7a117e71e",
+      "where": "8e5a29606bf62cb34534f2ee6f69853a61a627afd99c4f0718cc829337125e13",
+      "deviceUsage": "9c76e8ca42993bb7bf467044cce5b7d637ce3a5cfe2428a0f589ff87ecace656"
+    }
+  },
+  {
+    "args": {
+      "name": "wordbit",
+      "cpu": "FX3U",
+      "il": "LD D9.2\nOUT M0\nEND"
+    },
+    "hashes": {
+      "project": "1a4e933d8d049b33097f15b6fd3915ac230e2db39568a1ae5234fffddb0e2f07",
+      "cpu": "b3caadd40f6788109ef085fcd7feb44ade5dd3ea54774cfc5d5b783aedd7ff7a",
+      "instructions": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+      "instructionCount": "2f1eb97789c5c15d60813b2b965ccd2eb3fc89022b271599dac788c82171516e",
+      "devices": "e4c547c966eccb7bf4407c450f66033af4dcdc3f4167f2a5f11221080484706b",
+      "il": "a894f7567dc5e2268f82a44d883571e10878967cb87267df1dd2bfdd38bdf7f9",
+      "ascii": "d5e5500357e8c135f9ac9f335e29b121003bb6f3cfbe79729b8b104f86ef408f",
+      "logic": "ccbee83beaa91ad211bc498b50ff76d16cbd7ceaa924fddc955678e48a51b9c0",
+      "rungs": "5766b5f11c391aea84a5db618958f98b80ab05778254e27979f3742312a6d2f3",
+      "sfc": "be881c6287a86da7be324d5d5a7880279c03be9d410de47df0d113a25be7007c",
+      "validation": "0b807f3eb549978f8f7ba33ce90292cef4be1d0819863f1eb5d9f4f48dd1ab45",
+      "lint": "84d2c6f2201da0aa6a48a551c7b19d448ae663e8aed88ec0b29a31c3037741ab",
+      "where": "95dd4b4126546da20ddb5f8b3ad503d3415b1939abde25154507874a779f3d51",
+      "deviceUsage": "0a51ca7d925a7f21a8d6bed728a460ce47e486b03882d724cdfa962caef84283"
+    }
+  }
+]

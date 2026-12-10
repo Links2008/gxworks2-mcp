@@ -1,0 +1,686 @@
+use serde_json::{Value, json};
+use sha2::Digest;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+mod support;
+
+struct Client {
+    child: Child,
+    writer: ChildStdin,
+    reader: Receiver<String>,
+    _workspace: tempfile::TempDir,
+}
+
+impl Client {
+    fn initialize(&mut self) {
+        let init = self.request(
+            0,
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"gx-rust-acceptance","version":"1"}}),
+        );
+        assert_eq!(init["result"]["serverInfo"]["name"], "gxworks2", "{init}");
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    }
+    fn tool(&mut self, id: u32, name: &str, args: Value) -> Value {
+        let answer = self.request(id, "tools/call", json!({"name":name,"arguments":args}));
+        assert!(
+            answer["error"].is_null() && answer["result"]["isError"] != true,
+            "{answer}"
+        );
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    fn start_with(settings: &[(&str, &str)]) -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut child = support::mcp_command()
+            .current_dir(workspace.path())
+            .env("GXWORKS2_MCP_HOME", workspace.path())
+            .envs(settings.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let writer = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, reader) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            writer,
+            reader,
+            _workspace: workspace,
+        }
+    }
+    fn send(&mut self, msg: Value) {
+        writeln!(self.writer, "{msg}").unwrap();
+        self.writer.flush().unwrap();
+    }
+    fn request(&mut self, id: u32, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let line = self
+                .reader
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("MCP response");
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg["id"] == id {
+                return msg;
+            }
+        }
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn discovery_and_native_rust_tool_call() {
+    let mut client = Client::start_with(&[]);
+    let init = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion":"2025-11-25","capabilities":{},
+        "clientInfo":{"name":"gx-rust-acceptance","version":"1"}}),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "gxworks2", "{init}");
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let listed = client.request(2, "tools/list", json!({}));
+    let reference: Vec<Value> = serde_json::from_str(include_str!("../contracts.json")).unwrap();
+    assert_eq!(
+        listed["result"]["tools"].as_array().unwrap().len(),
+        reference.len()
+    );
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        let prior = reference
+            .iter()
+            .find(|old| old["name"] == tool["name"])
+            .unwrap();
+        assert_eq!(tool["inputSchema"], prior["inputSchema"]);
+        assert_eq!(tool["outputSchema"], prior["outputSchema"]);
+    }
+    let answer = client.request(
+        3,
+        "tools/call",
+        json!({"name":"gx_device_describe","arguments":{"device":"X1F","count":2}}),
+    );
+    let info: Value =
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info["points"], json!(["X1F", "X20"]));
+    let catalog = client.tool(5, "gx_skill_list", json!({}));
+    assert_eq!(catalog["skills"].as_array().unwrap().len(), 3);
+    let skill = client.tool(6, "gx_skill_read", json!({"name":"mitsubishi-io-planner"}));
+    let digest = sha2::Sha256::digest(skill["content"].as_str().unwrap().as_bytes());
+    assert_eq!(skill["sha256"], format!("{digest:x}"));
+    assert_eq!(
+        client.tool(7, "gx_skill_read", json!({"name":"../contracts.json"}))["ok"],
+        false
+    );
+    let ports = client.tool(8, "plc_list_ports", json!({}));
+    assert_eq!(ports["openedPorts"], 0, "{ports}");
+    assert_eq!(ports["writes"], 0, "{ports}");
+    let invalid = client.request(
+        4,
+        "tools/call",
+        json!({"name":"gx_skill_read","arguments":{}}),
+    );
+    assert!(invalid["error"].is_object());
+}
+
+#[test]
+fn tool_catalog_and_field_errors_over_stdio() {
+    let mut client = Client::start_with(&[]);
+    client.initialize();
+    let list = client.request(1, "tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 58);
+    let mut titles = std::collections::BTreeSet::new();
+    for tool in tools {
+        let title = tool["title"].as_str().expect("missing tool title");
+        let description = tool["description"].as_str().unwrap();
+        assert!(
+            titles.insert(title) && title.chars().count() <= 24,
+            "{tool}"
+        );
+        assert!(
+            description.contains(|c: char| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "{tool}"
+        );
+        assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{tool}");
+        assert!(tool["annotations"]["openWorldHint"].is_boolean(), "{tool}");
+    }
+    let lookup = |name: &str| &tools.iter().find(|t| t["name"] == name).unwrap()["annotations"];
+    assert_eq!(lookup("gx_sfc_preview")["readOnlyHint"], true);
+    assert_eq!(lookup("gx_build_ladder")["readOnlyHint"], false);
+    assert_eq!(lookup("plc_write")["destructiveHint"], true);
+    assert_eq!(lookup("plc_write")["openWorldHint"], true);
+    for (id, name, args, field) in [
+        (
+            2,
+            "gx_build_ladder",
+            json!({"dry_run":true,"il":"END"}),
+            "cpu",
+        ),
+        (
+            3,
+            "gx_build_ladder",
+            json!({"cpu":"FX3U","dry_run":true,"il":["END"]}),
+            "il",
+        ),
+        (
+            4,
+            "gx_gxw_patch_preview",
+            json!({"path":"fixture.gxw","limit":201}),
+            "limit",
+        ),
+        (
+            5,
+            "gx_gxw_patch_preview",
+            json!({"path":"fixture.gxw","operations":[{"op":"edit","target_id":"t"}]}),
+            "operations[0].op",
+        ),
+        (
+            6,
+            "gx_sfc_preview",
+            json!({"spec":{"steps":[{"state":"S0","transitions":[{"to":"S1"}]}]}}),
+            "spec.steps[0].transitions[0].when",
+        ),
+    ] {
+        let v = client.request(id, "tools/call", json!({"name":name,"arguments":args}));
+        assert_eq!(v["error"]["code"], -32602, "{v}");
+        assert_eq!(v["error"]["data"]["field"], field, "{v}");
+        assert!(v["error"]["data"]["expected"].is_string(), "{v}");
+    }
+}
+
+#[test]
+fn native_authoring_previews_use_the_write_inputs_without_creating_files() {
+    let mut client = Client::start_with(&[]);
+    client.initialize();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("未生成.gxw");
+    let ladder = client.tool(1, "gx_build_ladder", json!({"cpu":"FX3U","dry_run":true,
+        "path":out,"confirm":true,"il":"LD X0\nAND X1\nAND X2\nAND X3\nAND X4\nOUT M20 // 启动许可\nEND"}));
+    assert_eq!(ladder["ok"], true, "{ladder}");
+    assert_eq!(ladder["mode"], "ladder_preview");
+    assert_eq!(ladder["rungs"][0]["seriesContacts"], 5);
+    assert_eq!(ladder["rungs"][0]["comment"], "启动许可");
+    assert_eq!(ladder["summary"]["longRungs"], 1);
+    assert!(!out.exists());
+    let spec = json!({"initial":"S0","steps":[
+        {"state":"S0","transitions":[{"to":"S20","when":"X0"},{"to":"S30","when":"X1"}]},
+        {"state":"S20","actions":[{"out":"M20","logic":"X2"}],"transitions":[{"to":"S30","when":"X3"}]},
+        {"state":"S30","transitions":[{"to":"S0","when":"X4"}]}
+    ]});
+    let sfc = client.tool(2, "gx_sfc_preview", json!({"spec":spec}));
+    assert_eq!(sfc["valid"], true, "{sfc}");
+    assert_eq!(sfc["mode"], "native_sfc_preview");
+    assert_eq!(sfc["steps"][0]["transitions"][1]["priority"], 2);
+    assert_eq!(sfc["steps"][0]["transitions"][1]["to"], "S30");
+    assert!(sfc["diagram"].as_str().unwrap().contains("S30 -->"));
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn workspace_patch_diagnosis_and_handover_over_stdio() {
+    let mut client = Client::start_with(&[]);
+    client.initialize();
+    let name = "verify_ready";
+    let prepared = client.tool(
+        1,
+        "gx_program_prepare",
+        json!({"name":name,"cpu":"FX3U","il":"LDD< D0 K0\nOUT Y0\nEND","preview":true}),
+    );
+    assert_eq!(prepared["prepared"], true, "{prepared}");
+    let csv = std::fs::read(prepared["csv"].as_str().unwrap()).unwrap();
+    assert!(csv.starts_with(&[0xff, 0xfe]));
+    let before = client.tool(2, "gx_program_slice", json!({"name":name}));
+    let edits = json!({"name":name,"expected_version":before["version"],"operations":[
+        {"op":"replace","target_id":before["instructions"][1]["id"],"il":"OUT Y1"}
+    ]});
+    let applied = client.tool(3, "gx_program_patch", edits.clone());
+    assert_eq!(applied["applied"], true, "{applied}");
+    assert_eq!(client.tool(4, "gx_program_patch", edits)["conflict"], true);
+    let readback = client.tool(5, "gx_program_read", json!({"name":name}));
+    assert_eq!(readback["il"], "LDD< D0 K0\nOUT Y1\nEND");
+    let evidence = client.tool(
+        6,
+        "gx_diagnose_output",
+        json!({"name":name,"device":"Y1","snapshot":{"M8000":1,"Y1":0,"D0":65535,"D1":65535}}),
+    );
+    assert_eq!(evidence["status"], "condition_disagrees", "{evidence}");
+    assert_eq!(evidence["writers"][0]["evidence"]["leftActual"], -1);
+    let archive = client.tool(7, "gx_handover_export", json!({"name":name}));
+    assert_eq!(archive["evidenceCount"], 1, "{archive}");
+    let checked = client.tool(
+        8,
+        "gx_handover_verify",
+        json!({"name":name,"path":archive["path"]}),
+    );
+    assert_eq!(checked["workspaceMatch"], true, "{checked}");
+    assert_eq!(checked["sha256"], archive["sha256"]);
+}
+
+#[test]
+fn operator_approval_is_bound_and_consumed_on_loopback() {
+    use std::io::Read;
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let allow = format!("tcp://127.0.0.1:{port}");
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("op.json");
+    let mut client = Client::start_with(&[
+        ("GXWORKS2_PLC_ALLOWLIST", &allow),
+        ("GXWORKS2_PLC_REMOTE_CONTROL", "1"),
+        ("GXWORKS2_PLC_APPROVAL_FILE", file.to_str().unwrap()),
+    ]);
+    client.request(1,"initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}));
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let approval = json!({"tool":"plc_write","host":"127.0.0.1","port":port,"transport":"tcp","device":"D100","values":[7]});
+    std::fs::write(&file, approval.to_string()).unwrap();
+    let send = |c: &mut Client, id, value| -> Value {
+        let m = c.request(
+            id,
+            "tools/call",
+            json!({"name":"plc_write","arguments":{"port":port,"device":"D100",
+            "values":[value],"confirm":true,"allow_write":true}}),
+        );
+        serde_json::from_str(
+            m["result"]["content"][0]["text"]
+                .as_str()
+                .expect("tool reply"),
+        )
+        .unwrap()
+    };
+    assert_eq!(send(&mut client, 2, 8)["ok"], false);
+    assert!(file.exists() && tcp.accept().unwrap_err().kind() == std::io::ErrorKind::WouldBlock);
+    let peer = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut stream = loop {
+            if let Ok((s, _)) = tcp.accept() {
+                break s;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut packet = [0; 23];
+        stream.read_exact(&mut packet).unwrap();
+        assert_eq!(&packet[11..], &[1, 20, 0, 0, 100, 0, 0, 0xa8, 1, 0, 7, 0]);
+        stream
+            .write_all(&[0xd0, 0, 0, 0xff, 0xff, 3, 0, 2, 0, 0, 0])
+            .unwrap();
+    });
+    let written = send(&mut client, 3, 7);
+    assert_eq!(written["written"], 1, "{written}");
+    peer.join().unwrap();
+    assert!(!file.exists());
+    assert_eq!(send(&mut client, 4, 7)["ok"], false);
+}
+
+#[test]
+fn remote_run_checks_enablement_and_reads_the_simulated_contact() {
+    use std::io::Read;
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let allow = format!("tcp://127.0.0.1:{port}");
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("run.json");
+    let operation = json!({"tool":"plc_remote_control","host":"127.0.0.1",
+        "port":port,"transport":"tcp","action":"run"});
+    let arguments = json!({"port":port,"action":"run","confirm":true,"allow_write":true});
+    std::fs::write(&file, operation.to_string()).unwrap();
+    let mut disabled = Client::start_with(&[
+        ("GXWORKS2_PLC_ALLOWLIST", &allow),
+        ("GXWORKS2_PLC_APPROVAL_FILE", file.to_str().unwrap()),
+    ]);
+    disabled.initialize();
+    assert_eq!(
+        disabled.tool(1, "plc_remote_control", arguments.clone())["ok"],
+        false
+    );
+    assert!(file.is_file());
+    assert_eq!(
+        tcp.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let mut enabled = Client::start_with(&[
+        ("GXWORKS2_PLC_ALLOWLIST", &allow),
+        ("GXWORKS2_PLC_REMOTE_CONTROL", "1"),
+        ("GXWORKS2_PLC_APPROVAL_FILE", file.to_str().unwrap()),
+    ]);
+    enabled.initialize();
+    let peer = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut stream = loop {
+            if let Ok((stream, _)) = tcp.accept() {
+                break stream;
+            }
+            assert!(Instant::now() < until, "expected a local request");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut run = [0; 19];
+        stream.read_exact(&mut run).unwrap();
+        assert_eq!(&run[11..], &[1, 16, 0, 0, 1, 0, 1, 0]);
+        stream
+            .write_all(&[0xd0, 0, 0, 0xff, 0xff, 3, 0, 2, 0, 0, 0])
+            .unwrap();
+        let mut read = [0; 21];
+        stream.read_exact(&mut read).unwrap();
+        assert_eq!(&read[11..], &[1, 4, 1, 0, 0, 0, 0, 0x91, 1, 0]);
+        stream
+            .write_all(&[0xd0, 0, 0, 0xff, 0xff, 3, 0, 3, 0, 0, 0, 0])
+            .unwrap();
+    });
+    let result = enabled.tool(1, "plc_remote_control", arguments.clone());
+    peer.join().unwrap();
+    assert_eq!(result["end_code"], 0, "{result}");
+    assert_eq!(result["verified"]["sm0"], 0, "{result}");
+    assert_eq!(result["verified"]["state"], "STOP or switch in STOP");
+    assert!(!file.exists());
+    assert_eq!(
+        enabled.tool(2, "plc_remote_control", arguments)["ok"],
+        false
+    );
+}
+
+#[test]
+fn gxw_review_and_capability_over_stdio() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("原工程.gxw");
+    let target = dir.path().join("新工程.gxw");
+    let raw = include_bytes!("../../../src/gxworks2_mcp/data/fx3u-ladder.gxw");
+    std::fs::write(&source, raw).unwrap();
+    let mut client = Client::start_with(&[]);
+    client.initialize();
+    let profiles = client.tool(1, "gx_gxw_capabilities", json!({}));
+    assert_eq!(profiles["readOnly"], true, "{profiles}");
+    assert!(
+        profiles["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["format"] == "structured-text" && p["cpus"] == json!(["Q03UDV", "Q06UDV"]))
+    );
+    let caps = client.tool(2, "gx_gxw_capabilities", json!({"path":source}));
+    assert_eq!(caps["cpu"], "FX3U/FX3UC", "{caps}");
+    let main = caps["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "MAIN.Program.pou")
+        .unwrap();
+    assert_eq!(main["previewTool"], "gx_gxw_patch_preview", "{caps}");
+    assert_eq!(main["save"]["tool"], "gx_gxw_patch_save", "{caps}");
+    let view = client.tool(3, "gx_gxw_patch_preview", json!({"path":source,"limit":1}));
+    assert_eq!(view["ok"], true, "{view}");
+    assert_eq!(view["sourceSha256"], caps["sourceSha256"]);
+    assert_eq!(view["instructions"][0]["il"], "END");
+    let ops = json!([{"op":"insert_before","target_id":view["instructions"][0]["id"],
+        "il":"LD X0\nOUT T5 K10"}]);
+    let preview = client.tool(
+        4,
+        "gx_gxw_patch_preview",
+        json!({"path":source,"operations":ops}),
+    );
+    assert_eq!(preview["validation"]["ok"], true, "{preview}");
+    assert_eq!(preview["changes"][0]["added"], "LD X0\nOUT T5 K10");
+    assert!(preview["previewId"].as_str().is_some_and(|p| p.len() == 64));
+    let mut save = json!({"path":source,"output_path":target,"operations":ops,
+        "source_sha256":preview["sourceSha256"],"preview_id":preview["previewId"]});
+    assert_eq!(
+        client.tool(5, "gx_gxw_patch_save", save.clone())["ok"],
+        false
+    );
+    save["confirm"] = true.into();
+    save["operations"][0]["il"] = "LD X0\nOUT T5 K11".into();
+    assert_eq!(
+        client.tool(6, "gx_gxw_patch_save", save.clone())["code"],
+        "stale_preview"
+    );
+    save["operations"] = ops;
+    save["output_path"] = json!(source);
+    assert_eq!(
+        client.tool(7, "gx_gxw_patch_save", save.clone())["ok"],
+        false
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), raw);
+    save["output_path"] = json!(target);
+    std::fs::write(&target, b"reserved").unwrap();
+    assert_eq!(
+        client.tool(8, "gx_gxw_patch_save", save.clone())["ok"],
+        false
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"reserved");
+    let fresh = dir.path().join("未生成.gxw");
+    save["output_path"] = json!(fresh);
+    std::fs::write(&source, b"new generation").unwrap();
+    assert_eq!(
+        client.tool(9, "gx_gxw_patch_save", save)["code"],
+        "stale_source"
+    );
+    assert!(!fresh.exists());
+    assert_eq!(std::fs::read(&source).unwrap(), b"new generation");
+}
+
+#[test]
+#[ignore = "requires GXWORKS2_LADDER_NATIVE_TEST_ROOT and the x86 Rust bridge"]
+fn compile_save_reopen_over_stdio() {
+    let root = std::env::var("GXWORKS2_LADDER_NATIVE_TEST_ROOT")
+        .expect("provide the GX Works2 1.620 installation root");
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("真实编译.gxw");
+    let mut client = Client::start_with(&[]);
+    client.initialize();
+    let il = "LD X0\nOUT T0 K5\nLD T0\nOUT M0 // 到时提示\nEND";
+    let planned = client.tool(
+        14,
+        "gx_build_ladder",
+        json!({"cpu":"FX3U","dry_run":true,"il":il}),
+    );
+    assert_eq!(planned["nativeSourceVerified"], true, "{planned}");
+    assert!(
+        planned["rungs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rung| rung["comment"] == "到时提示")
+    );
+    let result = client.tool(
+        1,
+        "gx_build_ladder",
+        json!({"cpu":"FX3U","path":out,"installation_root":root,"confirm":true,
+        "il":il}),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["nativeProjectCompile"]["reopenStatus"], "verified");
+    assert!(out.is_file() && result["compiledReadback"] == true);
+    let refused = client.tool(
+        2,
+        "gx_build_ladder",
+        json!({"cpu":"FX3U","path":out,"installation_root":root,"confirm":true,"il":"END"}),
+    );
+    assert_eq!(refused["ok"], false);
+
+    if let Ok(template) = std::env::var("GXWORKS2_SFC_TEST_TEMPLATE") {
+        let out = tmp.path().join("顺序流程.gxw");
+        let spec = json!({"initial":"S0","steps":[
+            {"state":"S0","transitions":[{"to":"S20","when":"X0"},{"to":"S30","when":"X1"}]},
+            {"state":"S20","actions":[{"out":"M20","logic":"X2","comment":"运行指示"}],"transitions":[{"to":"S30","when":"X3"}]},
+            {"state":"S30","transitions":[{"to":"S0","when":"X4"}]}
+        ]});
+        let planned = client.tool(15, "gx_sfc_preview", json!({"spec":spec}));
+        assert_eq!(planned["valid"], true, "{planned}");
+        assert_eq!(planned["steps"][1]["actionNotes"][0]["comment"], "运行指示");
+        assert!(planned["diagram"].as_str().unwrap().contains("运行指示"));
+        let sfc = client.tool(
+            3,
+            "gx_sfc_write",
+            json!({
+                "confirm":true,"path":out,"template_path":template,"installation_root":root,
+                "spec":spec
+            }),
+        );
+        assert_eq!(sfc["ok"], true, "{sfc}");
+        assert_eq!(sfc["nativeProjectCompile"]["errors"], 0);
+        assert_eq!(sfc["nativeBindingsReadback"], true);
+        assert_eq!(sfc["reviewNotes"]["S20"][0]["comment"], "运行指示");
+        let reopened = client.tool(4, "gx_sfc_read", json!({"path":out}));
+        assert_eq!(reopened["topologyVerified"], true, "{reopened}");
+        let block = reopened["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["scanBlock"] == false)
+            .unwrap();
+        let steps = block["steps"].as_array().unwrap();
+        for step in planned["steps"].as_array().unwrap() {
+            let readback = steps
+                .iter()
+                .find(|row| row["state"] == step["state"])
+                .unwrap();
+            assert_eq!(readback["il"], step["actionIl"], "{step}");
+            let outgoing: Vec<_> = block["transitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|link| link["source"] == readback["number"])
+                .collect();
+            let expected = step["transitions"].as_array().unwrap();
+            assert_eq!(outgoing.len(), expected.len());
+            for (actual, proposed) in outgoing.iter().zip(expected) {
+                let target = steps
+                    .iter()
+                    .find(|row| row["number"] == actual["target"])
+                    .unwrap();
+                assert_eq!(target["state"], proposed["to"]);
+                assert_eq!(actual["whenIl"], proposed["conditionIl"]);
+            }
+        }
+        let caps = client.tool(11, "gx_gxw_capabilities", json!({"path":out}));
+        let graphs: Vec<_> = caps["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["format"] == "native-sfc-graph")
+            .collect();
+        assert!(!graphs.is_empty(), "{caps}");
+        assert!(
+            graphs.iter().all(|p| p["readTool"] == "gx_sfc_read"
+                && p["topologyVerified"] == true
+                && p["previewTool"].is_null()),
+            "{caps}"
+        );
+    }
+    if let Some(q_dir) = std::env::var_os("GXW_REAL_Q_DIR") {
+        let path = std::path::PathBuf::from(&q_dir).join("ChangeMapping_Q_a.gxw");
+        let matches = client.tool(
+            5,
+            "gx_gxw_st_read",
+            json!({
+                "path":path,"query":"bInitialize","mode":"identifier","limit":1
+            }),
+        );
+        assert_eq!(matches["cpu"], "Q03UDV");
+        assert_eq!(matches["totalOccurrences"], 12, "{matches}");
+        let next = client.tool(6, "gx_gxw_st_read", json!({
+            "path":path,"query":"bInitialize","mode":"identifier","limit":1,"cursor":matches["nextCursor"]
+        }));
+        assert_eq!(next["ok"], true, "{next}");
+        assert_ne!(matches["matches"], next["matches"]);
+        for (id, name, cpu, known) in [
+            (12, "ChangeMapping_Q_a.gxw", "Q03UDV", 4),
+            (13, "MotionControl_JEC_FBs_Q_a.gxw", "Q06UDV", 1),
+        ] {
+            let path = std::path::PathBuf::from(&q_dir).join(name);
+            let before = std::fs::read(&path).unwrap();
+            let caps = client.tool(id, "gx_gxw_capabilities", json!({"path":path}));
+            assert_eq!(caps["cpu"], cpu, "{caps}");
+            let programs = caps["programs"].as_array().unwrap();
+            assert_eq!(
+                programs
+                    .iter()
+                    .filter(|p| p["format"] == "structured-text"
+                        && p["readStatus"] == "complete"
+                        && p["readTool"] == "gx_gxw_st_read")
+                    .count(),
+                known,
+                "{caps}"
+            );
+            assert!(
+                programs.iter().any(|p| p["readStatus"] == "unsupported"),
+                "{caps}"
+            );
+            assert!(
+                programs
+                    .iter()
+                    .all(|p| p["previewTool"].is_null() && p["save"].is_null())
+            );
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+    }
+
+    let before = std::fs::read(&out).unwrap();
+    let page = client.tool(7, "gx_gxw_patch_preview", json!({"path":out}));
+    let timer = page["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["il"] == "OUT T0 K5")
+        .unwrap();
+    let ops = json!([{"op":"replace","target_id":timer["id"],"il":"OUT T0 K20"}]);
+    let review = client.tool(
+        8,
+        "gx_gxw_patch_preview",
+        json!({"path":out,"operations":ops}),
+    );
+    assert_eq!(review["changes"][0]["removed"], "OUT T0 K5", "{review}");
+    let patched = tmp.path().join("审阅另存.gxw");
+    let saved = client.tool(
+        9,
+        "gx_gxw_patch_save",
+        json!({"path":out,"output_path":patched,
+        "source_sha256":review["sourceSha256"],"preview_id":review["previewId"],
+        "operations":ops,"confirm":true,"installation_root":root}),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(saved["compiledReadback"], true);
+    assert_eq!(saved["nativeProjectCompile"]["errors"], 0);
+    assert_eq!(saved["nativeProjectCompile"]["warnings"], 0);
+    assert_eq!(saved["nativeProjectCompile"]["reopenStatus"], "verified");
+    assert_eq!(std::fs::read(&out).unwrap(), before);
+    let reopened = client.tool(10, "gx_gxw_open", json!({"path":patched}));
+    let bodies = reopened["decodedPrograms"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2, "{reopened}");
+    assert!(
+        bodies.iter().any(|body| body["name"] == "MAIN.Program.pou"
+            && body["il"].as_str().unwrap().contains("到时提示")),
+        "{reopened}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .all(|p| p["il"].as_str().unwrap().contains("OUT T0 K20")),
+        "{reopened}"
+    );
+}

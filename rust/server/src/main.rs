@@ -1,0 +1,110 @@
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, service::RequestContext};
+use serde_json::{Value, json};
+
+mod schema;
+mod sse;
+mod tools;
+
+struct Server {
+    tools: Vec<Tool>,
+}
+
+impl Server {
+    fn new() -> std::io::Result<Self> {
+        let tools: Vec<Tool> = serde_json::from_str(include_str!("../contracts.json"))
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let mut names = std::collections::BTreeSet::new();
+        for tool in &tools {
+            if !names.insert(tool.name.as_ref()) || !crate::tools::supports(&tool.name) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("duplicate tool or missing implementation: {}", tool.name),
+                ));
+            }
+        }
+        Ok(Self { tools })
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("gxworks2", env!("CARGO_PKG_VERSION")))
+            .with_instructions(include_str!("../instructions.txt"))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tools.clone()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        let tool = self.get_tool(&request.name).ok_or_else(|| {
+            ErrorData::invalid_params(format!("Unknown tool: {}", request.name), None)
+        })?;
+        if let Err(issue) = schema::check(&Value::Object((*tool.input_schema).clone()), &args, "") {
+            return Err(ErrorData::invalid_params(
+                format!("{} 的参数 {} {}", tool.name, issue.field, issue.expected),
+                Some(json!({"field":issue.field,"expected":issue.expected})),
+            ));
+        }
+        let response = tokio::task::spawn_blocking(move || tools::call(&tool.name, &args))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let value = match response {
+            Ok(value) => value,
+            Err(message) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into());
+            }
+        };
+        let text = match value {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        let mut result = CallToolResult::success(vec![ContentBlock::text(text.clone())]);
+        result.structured_content = Some(json!({"result": text}));
+        Ok(result.into())
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let transport = std::env::var("GXWORKS2_MCP_TRANSPORT").unwrap_or_else(|_| "stdio".into());
+    match transport.as_str() {
+        "stdio" => Server::new()?
+            .serve(rmcp::transport::stdio())
+            .await?
+            .waiting()
+            .await
+            .map(|_| ())?,
+        "sse" | "streamable-http" => {
+            let default_port = if transport == "sse" { "8931" } else { "8000" };
+            let port = std::env::var("GXWORKS2_MCP_PORT")
+                .unwrap_or_else(|_| default_port.into())
+                .parse()?;
+            if transport == "sse" {
+                sse::run(port).await?;
+            } else {
+                sse::run_streamable(port).await?;
+            }
+        }
+        _ => return Err(format!("Unknown MCP transport: {transport}").into()),
+    }
+    Ok(())
+}

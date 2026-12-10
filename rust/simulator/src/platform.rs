@@ -1,0 +1,478 @@
+use crate::{session::Session, Backend, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, BOOL, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+        Threading::{
+            GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    },
+    UI::WindowsAndMessaging::{
+        EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+    },
+};
+const ENGINE: &str = "4b401141a67a36c97b53bfd181b54255e0d320fa774cec7f151df55970658711";
+const GD2: &str = "aa8769de20e66b567e6844f480483b774cff4ba1464805de28ad59330dbcc55d";
+const MANAGER: &str = "40cc359b6f6d7fdd05ddf89a2d31534244350fea8c882742feeebf01270a8e66";
+
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+fn utf16(b: &[u16]) -> String {
+    String::from_utf16_lossy(&b[..b.iter().position(|v| *v == 0).unwrap_or(b.len())])
+}
+fn pids(name: &str) -> Result<Vec<u32>> {
+    unsafe {
+        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if s == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let snap = Handle(s);
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of_val(&e) as u32;
+        let mut ok = Process32FirstW(snap.0, &mut e);
+        let mut out = vec![];
+        while ok != 0 {
+            if utf16(&e.szExeFile).eq_ignore_ascii_case(name) {
+                out.push(e.th32ProcessID)
+            }
+            ok = Process32NextW(snap.0, &mut e);
+        }
+        Ok(out)
+    }
+}
+fn image(pid: u32) -> Result<(Handle, PathBuf)> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, pid);
+        if h.is_null() {
+            return Err("无法确认本地进程映像".into());
+        }
+        let handle = Handle(h);
+        let mut buf = vec![0u16; 32768];
+        let mut n = buf.len() as u32;
+        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok((handle, PathBuf::from(utf16(&buf[..n as usize]))))
+    }
+}
+fn verified(path: &Path, expected: &str) -> Result<()> {
+    if format!(
+        "{:x}",
+        Sha256::digest(std::fs::read(path).map_err(|e| e.to_string())?)
+    ) != expected
+    {
+        return Err(format!("模拟器组件版本未核验: {}", path.display()));
+    }
+    Ok(())
+}
+pub struct Engine {
+    pub pid: u32,
+    handle: Handle,
+    pub path: PathBuf,
+}
+impl Engine {
+    pub fn bind_desktop(&self) -> Result<()> {
+        self.check()?;
+        let (_, expected) = frame()?;
+        if expected != self.path {
+            return Err("GX Works2 工程和虚拟 CPU 属于不同安装".into());
+        }
+        panel(self)?;
+        Ok(())
+    }
+    pub fn check(&self) -> Result<()> {
+        if unsafe { WaitForSingleObject(self.handle.0, 0) } != 258
+            || pids("FXSimRun2.exe")? != [self.pid]
+        {
+            return Err("虚拟 CPU 实例已改变".into());
+        }
+        Ok(())
+    }
+    pub fn detect() -> Result<Option<Self>> {
+        let ids = pids("FXSimRun2.exe")?;
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        if ids.len() != 1 {
+            return Err("需要唯一 FX Simulator2 实例".into());
+        }
+        let (h, path) = image(ids[0])?;
+        if !registered_engine(&path) {
+            return Err("虚拟 CPU 路径不属于已登记的 GX Works2 安装".into());
+        }
+        verified(&path, ENGINE)?;
+        if !path.ends_with(
+            Path::new("GX Simulator2")
+                .join("FXCPU")
+                .join("FXSimRun2.exe"),
+        ) {
+            return Err("虚拟 FX CPU 映像目录不符".into());
+        }
+        Ok(Some(Self {
+            pid: ids[0],
+            handle: h,
+            path,
+        }))
+    }
+    pub fn require() -> Result<Self> {
+        Self::detect()?.ok_or_else(|| "FX Simulator2 尚未运行".into())
+    }
+}
+fn registered_engine(actual: &Path) -> bool {
+    use winreg::{
+        enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY},
+        RegKey,
+    };
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok(actual) = actual.canonicalize() else {
+        return false;
+    };
+    for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+        let Ok(uninstall) = hklm.open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | view,
+        ) else {
+            continue;
+        };
+        for sub in uninstall.enum_keys().flatten() {
+            let Ok(k) = uninstall.open_subkey(sub) else {
+                continue;
+            };
+            if k.get_value::<String, _>("DisplayName").ok().as_deref() != Some("GX Works2") {
+                continue;
+            }
+            let Ok(root) = k.get_value::<String, _>("InstallLocation") else {
+                continue;
+            };
+            for dir in [PathBuf::from(&root), PathBuf::from(root).join("GPPW2")] {
+                if dir
+                    .join("GX Simulator2/FXCPU/FXSimRun2.exe")
+                    .canonicalize()
+                    .ok()
+                    .as_ref()
+                    == Some(&actual)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+#[derive(Clone)]
+struct Window {
+    h: HWND,
+    pid: u32,
+    kind: String,
+    title: String,
+    id: i32,
+    visible: bool,
+}
+unsafe extern "system" fn visit(h: HWND, p: LPARAM) -> BOOL {
+    let list = &mut *(p as *mut Vec<Window>);
+    let mut title = [0u16; 2048];
+    let mut class = [0u16; 256];
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, &mut pid);
+    GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32);
+    GetClassNameW(h, class.as_mut_ptr(), class.len() as i32);
+    list.push(Window {
+        h,
+        pid,
+        kind: utf16(&class),
+        title: utf16(&title),
+        id: GetDlgCtrlID(h),
+        visible: IsWindowVisible(h) != 0,
+    });
+    1
+}
+fn windows(parent: Option<HWND>) -> Vec<Window> {
+    let mut v = Vec::new();
+    unsafe {
+        let p = &mut v as *mut _ as isize;
+        if let Some(h) = parent {
+            EnumChildWindows(h, Some(visit), p);
+        } else {
+            use windows_sys::Win32::System::StationsAndDesktops::{
+                EnumDesktopWindows, GetThreadDesktop,
+            };
+            EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()), Some(visit), p);
+        }
+    }
+    v
+}
+fn message(w: &Window, msg: u32, wp: usize, lp: isize) -> Result<usize> {
+    if unsafe { IsWindow(w.h) } == 0 {
+        return Err("窗口已消失".into());
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(w.h, &mut pid) };
+    if pid != w.pid {
+        return Err("窗口所有者已改变".into());
+    }
+    let mut result = 0;
+    if unsafe { SendMessageTimeoutW(w.h, msg, wp, lp, SMTO_ABORTIFHUNG, 2500, &mut result) } == 0 {
+        return Err("模拟器控件无响应".into());
+    }
+    Ok(result)
+}
+fn command(w: &Window, id: usize) -> Result<()> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(w.h, &mut pid) };
+    if pid != w.pid || unsafe { PostMessageW(w.h, 0x111, id, 0) } == 0 {
+        return Err("无法发送到已核验的 GX 窗口".into());
+    }
+    Ok(())
+}
+fn frame() -> Result<(Window, PathBuf)> {
+    let ids = pids("GD2.exe")?;
+    let mut views: Vec<_> = windows(None)
+        .into_iter()
+        .filter(|w| w.visible && w.kind == "GXW2FrameWnd" && ids.contains(&w.pid))
+        .collect();
+    if views.len() != 1 {
+        return Err("当前桌面需要唯一已打开工程的 GX Works2".into());
+    }
+    let w = views.pop().unwrap();
+    if !w.title.to_lowercase().contains(".gxw") {
+        return Err("请先打开要仿真的 GXW 工程".into());
+    }
+    let (_, exe) = image(w.pid)?;
+    verified(&exe, GD2)?;
+    let engine = exe
+        .parent()
+        .ok_or("GX 安装路径无效")?
+        .join("GX Simulator2/FXCPU/FXSimRun2.exe");
+    verified(&engine, ENGINE)?;
+    Ok((w, engine))
+}
+fn panel(engine: &Engine) -> Result<Window> {
+    let manager = engine
+        .path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("模拟器安装路径无效")?
+        .join("Common/SimManager.exe");
+    let mut views = vec![];
+    for w in windows(None)
+        .into_iter()
+        .filter(|w| w.visible && w.title == "GX Simulator2")
+    {
+        if let Ok((_, p)) = image(w.pid) {
+            if p == manager {
+                verified(&p, MANAGER)?;
+                views.push(w)
+            }
+        }
+    }
+    if views.len() != 1 {
+        return Err("未找到与虚拟 CPU 对应的唯一面板".into());
+    }
+    Ok(views.remove(0))
+}
+fn switches(panel: &Window) -> Result<(Window, Window)> {
+    let buttons: Vec<_> = windows(Some(panel.h))
+        .into_iter()
+        .filter(|w| {
+            w.pid == panel.pid
+                && w.kind.eq_ignore_ascii_case("button")
+                && matches!(w.id, 1008 | 1009)
+        })
+        .collect();
+    if buttons.len() != 2 {
+        return Err("模拟器开关结构不匹配".into());
+    }
+    let stop = buttons
+        .iter()
+        .find(|w| w.id == 1008 && w.title == "STOP")
+        .ok_or("找不到 STOP 开关")?;
+    let run = buttons
+        .iter()
+        .find(|w| w.id == 1009 && w.title == "RUN")
+        .ok_or("找不到 RUN 开关")?;
+    Ok((stop.clone(), run.clone()))
+}
+fn switch(mode: &(Window, Window)) -> Result<&'static str> {
+    let stop = message(&mode.0, 0xf0, 0, 0)?;
+    let run = message(&mode.1, 0xf0, 0, 0)?;
+    Ok(match (stop, run) {
+        (1, 0) => "stop",
+        (0, 1) => "run",
+        _ => "unknown",
+    })
+}
+fn status_mx(mx: &mut Session) -> Result<Value> {
+    mx.ensure_instance()?;
+    let p = panel(mx.engine())?;
+    let mode = switch(&switches(&p)?)?;
+    let raw = mx.read("M8000")?;
+    if raw != 0 && raw != 1 {
+        return Err("M8000 位读回无效".into());
+    }
+    mx.ensure_instance()?;
+    Ok(
+        json!({"ok":true,"active":true,"pid":mx.pid(),"engine":mx.engine().path,"cpuSwitch":mode,"runState":if raw==1{"run"}else{"stop"},"engineSha256":ENGINE,"physicalPlc":false}),
+    )
+}
+pub fn status() -> Result<Value> {
+    match Engine::detect()? {
+        None => Ok(json!({"ok":true,"active":false,"physicalPlc":false})),
+        Some(engine) => status_mx(&mut Session::connect(engine, false)?),
+    }
+}
+pub fn control(action: &str) -> Result<Value> {
+    if !matches!(action, "run" | "stop") {
+        return Err("CPU操作仅支持run或stop".into());
+    }
+    let mut mx = Session::connect(Engine::require()?, false)?;
+    let before = status_mx(&mut mx)?;
+    if before["runState"] == action && before["cpuSwitch"] == action {
+        return Ok(before);
+    }
+    let p = panel(mx.engine())?;
+    let buttons = switches(&p)?;
+    let run = action == "run";
+    // Simulator2 radio controls and their owner only; never target a global input queue.
+    message(&buttons.0, 0xf1, (!run) as usize, 0)?;
+    message(&buttons.1, 0xf1, run as usize, 0)?;
+    let active = if run { &buttons.1 } else { &buttons.0 };
+    message(&p, 0x111, active.id as usize, active.h as isize)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        mx.ensure_instance()?;
+        let result = status_mx(&mut mx)?;
+        if result["cpuSwitch"] == action && result["runState"] == action {
+            return Ok(result);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("虚拟 CPU 模式切换未通过 M8000 核验".into())
+}
+fn dialogs(owner: u32) -> Vec<Window> {
+    windows(None)
+        .into_iter()
+        .filter(|w| w.visible && w.pid == owner && w.kind == "#32770")
+        .collect()
+}
+pub fn start() -> Result<Value> {
+    let (w, expected) = frame()?;
+    if !dialogs(w.pid).is_empty() {
+        return Err("GX Works2 有待处理对话框".into());
+    }
+    if let Some(e) = Engine::detect()? {
+        if e.path != expected {
+            return Err("虚拟 CPU 来自其他安装".into());
+        }
+        let mut seen = status_mx(&mut Session::connect(e, false)?)?;
+        seen["alreadyRunning"] = true.into();
+        return Ok(seen);
+    }
+    Session::preflight()?;
+    command(&w, 1677)?;
+    let start = Instant::now();
+    let mut collected = vec![];
+    let mut acknowledged = None;
+    while start.elapsed() < Duration::from_secs(30) {
+        for dlg in dialogs(w.pid) {
+            // A native conversion/transfer progress window can precede the
+            // final virtual transfer report. Observe only and wait for it to close.
+            if dlg.title == "进度状态" {
+                continue;
+            }
+            if dlg.title != "PLC写入" {
+                return Err(format!("仿真启动出现未知对话框：{}", dlg.title));
+            }
+            if acknowledged == Some(dlg.h) {
+                continue;
+            }
+            if let Some(log) = windows(Some(dlg.h))
+                .into_iter()
+                .find(|c| c.pid == w.pid && c.id == 3008)
+            {
+                let mut buf = [0u16; 8192];
+                let _ = message(&log, 0x000d, buf.len(), buf.as_mut_ptr() as isize)?;
+                let text = utf16(&buf);
+                if text.contains("错误") || text.contains("失败") {
+                    return Err(text);
+                }
+                if text.contains("PLC写入 : 结束") && text.contains("完成") {
+                    let Some(engine) = Engine::detect()? else {
+                        continue;
+                    };
+                    if engine.path != expected {
+                        return Err("传输报告对应的模拟器安装未核实".into());
+                    }
+                    collected.push(text);
+                    command(&dlg, 3001)?;
+                    acknowledged = Some(dlg.h);
+                }
+            }
+        }
+        if !collected.is_empty()
+            && dialogs(w.pid).is_empty()
+            && windows(Some(w.h))
+                .iter()
+                .any(|c| c.pid == w.pid && c.title.contains("[PRG]监视"))
+        {
+            if let Some(e) = Engine::detect()? {
+                if e.path != expected {
+                    return Err("仿真实例未匹配本次启动".into());
+                }
+                if panel(&e).is_ok() {
+                    let mut report = status_mx(&mut Session::connect(e, false)?)?;
+                    if report["runState"] == report["cpuSwitch"] {
+                        report["transferReports"] = json!(collected);
+                        report["transferConfirmed"] = true.into();
+                        report["projectWindow"] = w.title.into();
+                        return Ok(report);
+                    }
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(100))
+    }
+    Err("仿真启动未在限时内完成传输与状态核验".into())
+}
+pub fn stop() -> Result<Value> {
+    let Some(e) = Engine::detect()? else {
+        return Ok(json!({"ok":true,"active":false,"alreadyStopped":true,"physicalPlc":false}));
+    };
+    let (w, expected) = frame()?;
+    if e.path != expected || !dialogs(w.pid).is_empty() {
+        return Err("保留当前工程/对话框，无法确认仿真停止目标".into());
+    }
+    panel(&e)?;
+    if !windows(Some(w.h))
+        .iter()
+        .any(|c| c.pid == w.pid && c.title.contains("[PRG]监视"))
+    {
+        return Err("工程未处于仿真监视".into());
+    }
+    e.check()?;
+    command(&w, 1677)?;
+    if unsafe { WaitForSingleObject(e.handle.0, 20000) } != 0 {
+        return Err("虚拟 CPU 未在限时内退出".into());
+    }
+    if !pids("FXSimRun2.exe")?.is_empty() {
+        return Err("模拟器实例已改变".into());
+    }
+    Ok(json!({"ok":true,"active":false,"physicalPlc":false}))
+}

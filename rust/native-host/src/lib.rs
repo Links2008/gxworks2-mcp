@@ -1,0 +1,306 @@
+//! Local-only GXW authoring and verified 32-bit compiler handoff.
+mod diagnostics;
+mod project;
+mod review;
+mod runtime;
+mod sfc;
+mod token;
+use gx_author::{workspace, Instruction, Workspace};
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+use tempfile::{NamedTempFile, TempDir};
+
+pub type Result<T> = std::result::Result<T, String>;
+pub const TOOLS: &[&str] = &[
+    "gx_build_ladder",
+    "gx_write_project",
+    "gx_sfc_preview",
+    "gx_sfc_write",
+    "gx_gxw_capabilities",
+    "gx_gxw_patch_preview",
+    "gx_gxw_patch_save",
+];
+const TEMPLATE: &[u8] = include_bytes!("../../../src/gxworks2_mcp/data/fx3u-ladder.gxw");
+
+fn arg<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
+    match a.get(k) {
+        None => Ok(""),
+        Some(v) => v.as_str().ok_or_else(|| format!("{k} 必须是字符串")),
+    }
+}
+pub(crate) fn new_target(path: &str) -> Result<PathBuf> {
+    let p = Path::new(path);
+    if !p
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case("gxw"))
+    {
+        return Err("输出文件扩展名必须为 .gxw".into());
+    }
+    let p = std::path::absolute(p).map_err(|e| e.to_string())?;
+    if fs::symlink_metadata(&p).is_ok() || !p.parent().is_some_and(Path::is_dir) {
+        return Err("输出必须是已有目录中尚不存在的 .gxw 文件".into());
+    }
+    Ok(p)
+}
+pub(crate) fn publish(target: &Path, data: &[u8]) -> Result<()> {
+    let mut staging =
+        NamedTempFile::new_in(target.parent().ok_or("缺少输出目录")?).map_err(|e| e.to_string())?;
+    staging
+        .write_all(data)
+        .and_then(|_| staging.flush())
+        .map_err(|e| e.to_string())?;
+    if fs::read(staging.path()).map_err(|e| e.to_string())? != data {
+        return Err("发布副本与核验结果不一致".into());
+    }
+    staging
+        .persist_noclobber(target)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn ladder(
+    a: &Value,
+    program: &[Instruction],
+    cpu: &str,
+    compile: bool,
+    expected_template: Option<&str>,
+    report: &mut Value,
+) -> Result<Value> {
+    let started = Instant::now();
+    if compile {
+        *report = json!({"stage":"preflight","compileStatus":"not_run","checkStatus":"not_run","saveStatus":"not_run","reopenStatus":"not_run"});
+    }
+    let cpu = cpu.trim().to_ascii_uppercase();
+    if !matches!(cpu.as_str(), "FX3U" | "FX3UC" | "FX3U/FX3UC") {
+        return Err("原生写入目前支持 FX3U/FX3UC".into());
+    }
+    if compile
+        && program
+            .iter()
+            .any(|i| matches!(i.op.as_str(), "STL" | "RET"))
+    {
+        return Err("原生梯形图编译适用于普通梯形图".into());
+    }
+    let target = new_target(arg(a, "path")?)?;
+    let scratch = TempDir::new().map_err(|e| e.to_string())?;
+    let dir = scratch.path();
+    let reference = arg(a, "template_path")?;
+    let original = if reference.is_empty() {
+        TEMPLATE.to_vec()
+    } else {
+        fs::read(reference).map_err(|e| e.to_string())?
+    };
+    if expected_template.is_some_and(|hash| gxw_reader::project::sha(&original) != hash) {
+        return Err("原工程在预览核对后发生变化，请重新预览".into());
+    }
+    let template = dir.join("template.gxw");
+    fs::write(&template, &original).map_err(|e| e.to_string())?;
+    let input = dir.join("input.gxw");
+    let name = project::candidate(&template, &input, program, &cpu, arg(a, "block")?)?;
+    let input_bytes = fs::read(&input).map_err(|e| e.to_string())?;
+    let mut result = json!({"ok":true,"path":target,"block":name,"cpu":cpu,"instructions":program.len(),"sourceReadback":true,"requiresCompile":!compile,"computerUseCalls":0});
+    let data = if compile {
+        let installed = runtime::installation(arg(a, "installation_root")?)?;
+        let encoding = project::verify_single(&input)?;
+        report["stage"] = "compile".into();
+        let built = runtime::call(
+            &installed,
+            &json!({"projectDirectory":dir,"ladderMode":"compile"}),
+        )?;
+        if let Some(rec) = built.as_object() {
+            for (k, v) in rec {
+                if k != "ok" && k != "error" {
+                    report[k] = v.clone();
+                }
+            }
+        }
+        diagnostics::annotate(report, program, &encoding);
+        if built["ok"] != true {
+            return Err(built["error"].as_str().unwrap_or("原生编译失败").to_owned());
+        }
+        if built["compileStatus"] != "accepted"
+            || built["checkStatus"] != "accepted"
+            || built["saveStatus"] != "saved"
+        {
+            return Err("原生编译、检查或保存回执不完整".into());
+        }
+        report["stage"] = "readback".into();
+        let saved = dir.join("output.gxw");
+        let saved_bytes = fs::read(&saved).map_err(|e| e.to_string())?;
+        let (hdb, changed) = project::verify_saved(&input, &saved)?;
+        report["stage"] = "reopen".into();
+        report["reopenStatus"] = "failed".into();
+        let fresh = dir.join("reopen");
+        fs::create_dir(&fresh).map_err(|e| e.to_string())?;
+        fs::write(fresh.join("input.gxw"), &saved_bytes).map_err(|e| e.to_string())?;
+        let reopened = runtime::call(
+            &installed,
+            &json!({"projectDirectory":fresh,"ladderMode":"reopen"}),
+        )?;
+        if reopened["ok"] != true || reopened["opened"] != true {
+            return Err(reopened["error"]
+                .as_str()
+                .unwrap_or("原生进程没有成功重开")
+                .to_owned());
+        }
+        if fs::read(fresh.join("opened-hdb.bin")).map_err(|e| e.to_string())? != hdb {
+            return Err("原生重开工程数据与保存结果不一致".into());
+        }
+        if fs::read(&input).map_err(|e| e.to_string())? != input_bytes
+            || fs::read(&saved).map_err(|e| e.to_string())? != saved_bytes
+        {
+            return Err("验收期间候选或保存结果发生变化".into());
+        }
+        report["reopenTimingsMs"] = reopened["timingsMs"].clone();
+        if let Some(warning) = reopened.get("cleanupError") {
+            report["reopenCleanupError"] = warning.clone();
+        }
+        report["stage"] = "publish".into();
+        report["reopenStatus"] = "verified".into();
+        result["method"] = "native-gxw-ladder".into();
+        result["changedStreams"] = json!(changed);
+        result["compiledReadback"] = true.into();
+        result["nativeProcessCount"] = 2.into();
+        result["unrecognizedStreamsPreserved"] = true.into();
+        result["sha256"] = gxw_reader::project::sha(&saved_bytes).into();
+        saved_bytes
+    } else {
+        result["otherStreamsPreserved"] = true.into();
+        result["method"] = "direct-gxw-source".into();
+        input_bytes
+    };
+    if !reference.is_empty() && fs::read(reference).map_err(|e| e.to_string())? != original {
+        return Err("验收期间模板发生改变".into());
+    }
+    publish(&target, &data)?;
+    let duration = started.elapsed().as_secs_f64() * 1000.0;
+    result["writeMs"] = duration.into();
+    if compile {
+        report["stage"] = "complete".into();
+        report["totalMs"] = duration.into();
+        result["nativeProjectCompile"] = report.clone();
+    }
+    Ok(result)
+}
+fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
+    let dry_run = args["dry_run"] == true;
+    if !dry_run && args["confirm"] != true {
+        return Err("生成新的 .gxw 文件需要 confirm=true".into());
+    }
+    let cpu = arg(args, "cpu")?.trim().to_ascii_uppercase();
+    let rungs = match args.get("rungs") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_array().ok_or("rungs 必须为列表")?.as_slice()),
+    };
+    let (instructions, validation) =
+        gx_author::validate_ladder_input(arg(args, "il")?, rungs, &cpu)?;
+    if validation["ok"] != true {
+        return Ok(
+            json!({"ok":false,"stage":"validate","error":"梯形图校验失败","validation":validation}),
+        );
+    }
+    if !dry_run {
+        if arg(args, "path")?.is_empty() {
+            return Err("生成工程时必须指定新的 path".into());
+        }
+        return ladder(args, &instructions, &cpu, true, None, report);
+    }
+    if instructions
+        .iter()
+        .any(|i| matches!(i.op.as_str(), "STL" | "RET"))
+    {
+        return Err("原生梯形图预览适用于普通梯形图".into());
+    }
+    let reference = arg(args, "template_path")?;
+    let template = if reference.is_empty() {
+        TEMPLATE.to_vec()
+    } else {
+        fs::read(reference).map_err(|e| format!("读取梯形图模板失败：{e}"))?
+    };
+    project::ladder_preflight(reference, template, &instructions, &cpu)?;
+    let start = args["start"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let limit = args["limit"]
+        .as_u64()
+        .filter(|n| (1..=100).contains(n))
+        .unwrap_or(24) as usize;
+    let mut preview = gx_author::ladder_preview(&instructions, start, limit)?;
+    preview["ok"] = true.into();
+    preview["mode"] = "ladder_preview".into();
+    preview["cpu"] = cpu.into();
+    preview["validation"] = validation;
+    preview["nativeSourceVerified"] = true.into();
+    preview["requiresCompile"] = true.into();
+    Ok(preview)
+}
+
+fn run(tool: &str, a: &Value, report: &mut Value) -> Result<Value> {
+    match tool {
+        "gx_gxw_capabilities" => return review::capabilities(a),
+        "gx_gxw_patch_preview" => return review::preview(a),
+        "gx_sfc_preview" => return sfc::preview(a),
+        "gx_build_ladder" => return build_ladder(a, report),
+        _ => {}
+    }
+    if a["confirm"] != true {
+        return Err("生成新的 .gxw 文件需要 confirm=true".into());
+    }
+    if tool == "gx_gxw_patch_save" {
+        return review::save(a, report);
+    }
+    if tool == "gx_sfc_write" {
+        return sfc::write(a);
+    }
+    let home = env::var_os("GXWORKS2_MCP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".gxworks2-mcp")))
+        .ok_or("未配置 MCP 工作区")?;
+    let ws = Workspace::new(home);
+    let name = arg(a, "name")?;
+    let project = ws.project(name)?;
+    let _guard = ws.lock(name)?;
+    let (cpu, instructions) = workspace::read_program(&project)?;
+    let result = gx_author::checked_ladder(
+        &instructions
+            .iter()
+            .map(|i| i.body())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None,
+        &cpu,
+    )?;
+    if result.len() != instructions.len() {
+        return Err("工作区程序校验不一致".into());
+    }
+    ladder(
+        a,
+        &instructions,
+        &cpu,
+        a["compile_native"] == true,
+        None,
+        report,
+    )
+}
+pub fn call(tool: &str, args: &Value) -> Option<Result<Value>> {
+    if !TOOLS.contains(&tool) {
+        return None;
+    }
+    let mut report = Value::Null;
+    let start = Instant::now();
+    let result = run(tool, args, &mut report).unwrap_or_else(|error| {
+        let mut response = json!({"ok":false,"error":error});
+        if report.is_object() {
+            report["totalMs"] = (start.elapsed().as_secs_f64() * 1000.0).into();
+            response["nativeProjectCompile"] = report;
+        }
+        response
+    });
+    Some(Ok(result))
+}

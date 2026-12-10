@@ -1,0 +1,2519 @@
+[
+  {
+    "title": "编译并另存 FX 梯形图",
+    "description": "用完整 IL 或 rungs 编写 FX3U/FX3UC 梯形图。dry_run=true 预览回路与诊断；生成时指定新 path 并确认，原生编译、检查和重开。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "cpu": {
+          "title": "PLC 型号",
+          "description": "FX3U 或 FX3UC。",
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean", "default": false,
+          "description": "仅检查源码、模板和注释的编码并预览回路，省略输出路径。"
+        },
+        "il": {
+          "default": "",
+          "title": "完整指令表",
+          "description": "与 rungs 二选一。回路说明可放在输出指令行末，例如 OUT M20 // 启动许可。",
+          "type": "string"
+        },
+        "installation_root": {
+          "default": "",
+          "title": "Installation Root",
+          "type": "string"
+        },
+        "path": {
+          "title": "新工程路径",
+          "description": "生成模式必填，目标为尚不存在的 .gxw 文件。",
+          "type": "string"
+        },
+        "rungs": {
+          "description": "按扫描顺序提交所有回路。每项用 out 或 instruction 与 operands 描述输出，logic 表达触点条件，comment 说明用途。",
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object",
+                "properties": {
+                  "out": {"type": ["string", "null"], "description": "输出软元件，例如 M20 或 T0。"},
+                  "instruction": {"type": ["string", "null"], "description": "指令名称，例如 MOV。"},
+                  "operands": {"type": ["array", "null"], "items": {"type": "string"}},
+                  "logic": {"description": "触点或由 and、or、not、compare 组成的表达式。"},
+                  "preset": {"description": "定时器或计数器的设定值。"},
+                  "comment": {"type": ["string", "null"], "description": "回路的工艺用途。"}
+                }
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rungs"
+        },
+        "start": {"type": "integer", "minimum": 0, "default": 0, "description": "预览回路的起始序号，从 0 开始。"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 24, "description": "单页预览的回路数。"},
+        "template_path": {
+          "default": "",
+          "title": "Template Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cpu"
+      ],
+      "title": "gx_build_ladderArguments",
+      "type": "object"
+    },
+    "name": "gx_build_ladder",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_build_ladderOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "比较程序修改影响",
+    "description": "只读比较工作区两份程序，列出变动指令、关联软元件和建议复测范围。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "after_name": {
+          "title": "After Name",
+          "type": "string"
+        },
+        "before_name": {
+          "title": "Before Name",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "before_name",
+        "after_name"
+      ],
+      "title": "gx_change_impactArguments",
+      "type": "object"
+    },
+    "name": "gx_change_impact",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_change_impactOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "编译已导入的梯形图",
+    "description": "在已定位的 GX Works2 工程中编译 CSV 导入后的 MAIN。用 title_hint 核对窗口，再调用 gx_verify_import 验证读回。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "title_hint": {
+          "default": "",
+          "title": "Title Hint",
+          "type": "string"
+        }
+      },
+      "title": "gx_compile_csvArguments",
+      "type": "object"
+    },
+    "name": "gx_compile_csv",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_compile_csvOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "查询软元件地址规则",
+    "description": "解释三菱软元件的类型、进制和地址范围。指定 device 和连续点数 count，检查 X/Y 八进制边界。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "count": {
+          "default": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "device": {
+          "title": "Device",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device"
+      ],
+      "title": "gx_device_describeArguments",
+      "type": "object"
+    },
+    "name": "gx_device_describe",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_device_describeOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "查看程序软元件用量",
+    "description": "统计工作区程序使用的软元件及读写点，辅助 I/O 和内部地址分配。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_device_usageArguments",
+      "type": "object"
+    },
+    "name": "gx_device_usage",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_device_usageOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "排查输出为何不动作",
+    "description": "定位工作区程序的输出条件、锁存和多处写入。传 snapshot 使用给定值，省略时读取当前 FX 仿真。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "device": {
+          "title": "Device",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot"
+        }
+      },
+      "required": [
+        "name",
+        "device"
+      ],
+      "title": "gx_diagnose_outputArguments",
+      "type": "object"
+    },
+    "name": "gx_diagnose_output",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_diagnose_outputOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "读取 GXW 软元件注释",
+    "description": "离线读取已有 GXW 的软元件和标签注释。传入实际工程文件 path。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "gx_gxw_commentsArguments",
+      "type": "object"
+    },
+    "name": "gx_gxw_comments",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_gxw_commentsOutput",
+      "type": "object"
+    }
+  },
+  {
+    "name": "gx_gxw_capabilities",
+    "title": "检查 GXW 工程能力",
+    "description": "按 CPU、程序格式、读取覆盖和访问权限列出适用工具。省略 path 时返回已核验的能力清单。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "type": "object",
+      "properties": {"path": {"type": "string", "default": ""}}
+    },
+    "outputSchema": {
+      "type": "object", "required": ["result"],
+      "properties": {"result": {"type": "string"}}
+    }
+  },
+  {
+    "name": "gx_gxw_patch_preview",
+    "title": "审阅已有梯形图的差异",
+    "description": "读取 FX3U/FX3UC 单 MAIN 的指令 ID。传 operations 预览差异和校验，返回源 SHA-256 与 previewId。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": {"type": "string"},
+        "start": {"type": "integer", "minimum": 0, "default": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+        "operations": {
+          "type": ["array", "null"], "minItems": 1, "maxItems": 200,
+          "items": {"type": "object", "required": ["op", "target_id"], "properties": {
+            "op": {"enum": ["insert_before", "insert_after", "replace", "delete"]},
+            "target_id": {"type": "string"}, "il": {"type": "string"}
+          }}
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object", "required": ["result"],
+      "properties": {"result": {"type": "string"}}
+    }
+  },
+  {
+    "name": "gx_gxw_patch_save",
+    "title": "确认差异并另存梯形图",
+    "description": "提交原样 operations、source_sha256、preview_id 和 confirm=true，原生编译检查后写入新的 output_path。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
+    "inputSchema": {
+      "type": "object",
+      "required": ["path", "output_path", "operations", "source_sha256", "preview_id"],
+      "properties": {
+        "path": {"type": "string"}, "output_path": {"type": "string"},
+        "source_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "preview_id": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "confirm": {"type": "boolean", "default": false},
+        "installation_root": {"type": "string", "default": ""},
+        "operations": {
+          "type": "array", "minItems": 1, "maxItems": 200,
+          "items": {"type": "object", "required": ["op", "target_id"], "properties": {
+            "op": {"enum": ["insert_before", "insert_after", "replace", "delete"]},
+            "target_id": {"type": "string"}, "il": {"type": "string"}
+          }}
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object", "required": ["result"],
+      "properties": {"result": {"type": "string"}}
+    }
+  },
+  {
+    "title": "查看 GXW 工程目录",
+    "description": "离线枚举工程、程序块、参数和数据流，并报告各程序体的读取覆盖。SFC 图形详情交给 gx_sfc_read。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "gx_gxw_inventoryArguments",
+      "type": "object"
+    },
+    "name": "gx_gxw_inventory",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_gxw_inventoryOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "读取或导入 GXW 源码",
+    "description": "读取可解码的工程块及注释。读取后可用 import_into 和 program 把选定程序导入工作区，替换需指定 overwrite。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "cpu": {
+          "default": "",
+          "title": "Cpu",
+          "type": "string"
+        },
+        "import_into": {
+          "default": "",
+          "title": "Import Into",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": false,
+          "title": "Overwrite",
+          "type": "boolean"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "program": {
+          "default": "",
+          "title": "Program",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "gx_gxw_openArguments",
+      "type": "object"
+    },
+    "name": "gx_gxw_open",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_gxw_openOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "对比两份 GXW 的 ST",
+    "description": "比较 Q03UDV/Q06UDV 两版工程的 ST 块和源码行，标明受限或未知块。回传 nextCursor 继续同一查询。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "after_path": {
+          "title": "After Path",
+          "type": "string"
+        },
+        "before_path": {
+          "title": "Before Path",
+          "type": "string"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cursor"
+        },
+        "limit": {
+          "default": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "program": {
+          "default": "",
+          "title": "Program",
+          "type": "string"
+        },
+        "start": {
+          "default": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "before_path",
+        "after_path"
+      ],
+      "title": "gx_gxw_st_compareArguments",
+      "type": "object"
+    },
+    "name": "gx_gxw_st_compare",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_gxw_st_compareOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "读取与搜索 GXW 的 ST",
+    "description": "读取 Q03UDV/Q06UDV 已核验 ST 正文并按行分页。用 mode=identifier 精确定位标识符，回传 nextCursor 续读。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cursor"
+        },
+        "limit": {
+          "default": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "mode": {
+          "default": "literal",
+          "title": "Mode",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "program": {
+          "default": "",
+          "title": "Program",
+          "type": "string"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query"
+        },
+        "start": {
+          "default": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "gx_gxw_st_readArguments",
+      "type": "object"
+    },
+    "name": "gx_gxw_st_read",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_gxw_st_readOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "导出调试交接包",
+    "description": "为工作区工程创建交接 ZIP，并归档该会话匹配程序版本的验证证据。可指定新的输出路径。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_handover_exportArguments",
+      "type": "object"
+    },
+    "name": "gx_handover_export",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_handover_exportOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "核验调试交接包",
+    "description": "只读核对 ZIP 内容、程序版本和证据匹配。传 name 可同时与当前工作区程序核对。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "gx_handover_verifyArguments",
+      "type": "object"
+    },
+    "name": "gx_handover_verify",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_handover_verifyOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "将 CSV 导入 GX Works2",
+    "description": "通过 GX Works2 的 CSV 导入功能替换活动梯形图。核对 project、csv_path 和窗口，操作前确认。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "csv_path": {
+          "default": "",
+          "title": "Csv Path",
+          "type": "string"
+        },
+        "project": {
+          "default": "",
+          "title": "Project",
+          "type": "string"
+        },
+        "title_hint": {
+          "default": "",
+          "title": "Title Hint",
+          "type": "string"
+        }
+      },
+      "title": "gx_import_csvArguments",
+      "type": "object"
+    },
+    "name": "gx_import_csv",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_import_csvOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "检查梯形图常见问题",
+    "description": "只读检测工作区程序的重复输出、混合写入及其它可定位问题。查看原生诊断时使用编译回执。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_lint_programArguments",
+      "type": "object"
+    },
+    "name": "gx_lint_program",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_lint_programOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "在 GX Works2 打开工程",
+    "description": "通过本机 GX Works2 打开指定 GXW。仅需离线查看工程时用 gx_gxw_inventory。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "gx_open_projectArguments",
+      "type": "object"
+    },
+    "name": "gx_open_project",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_open_projectOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "查看旧版粘贴入口",
+    "description": "保留旧版梯形图粘贴入口。当前 GX Works2 1.620W 请使用原生编译或 CSV 导入。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "title_hint": {
+          "default": "",
+          "title": "Title Hint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_paste_ladderArguments",
+      "type": "object"
+    },
+    "name": "gx_paste_ladder",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_paste_ladderOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "追加或替换工作区回路",
+    "description": "在已保存程序中追加结构化 rungs。指定 replace=true 会替换现有程序。局部更改优先用 gx_program_patch。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "replace": {
+          "default": false,
+          "title": "Replace",
+          "type": "boolean"
+        },
+        "rungs": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Rungs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "rungs"
+      ],
+      "title": "gx_program_add_rungsArguments",
+      "type": "object"
+    },
+    "name": "gx_program_add_rungs",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_add_rungsOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "创建工作区程序",
+    "description": "按名称和 CPU 创建工作区程序，可输入 IL、rungs 或旧版 STL 规格。常规校验及 CSV 交付用 gx_program_prepare。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "cpu": {
+          "default": "Q",
+          "title": "Cpu",
+          "type": "string"
+        },
+        "il": {
+          "default": "",
+          "title": "Il",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": false,
+          "title": "Overwrite",
+          "type": "boolean"
+        },
+        "rungs": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rungs"
+        },
+        "sfc": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sfc"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_program_createArguments",
+      "type": "object"
+    },
+    "name": "gx_program_create",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_createOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "提取程序文本视图",
+    "description": "按 format 读取工作区程序的 IL、ASCII 梯形图或逻辑视图，供审阅与复制。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "format": {
+          "default": "il",
+          "title": "Format",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_program_exportArguments",
+      "type": "object"
+    },
+    "name": "gx_program_export",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_exportOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "导出梯形图 CSV",
+    "description": "用指定语言和 CPU 标签导出工作区程序的 GX Works2 CSV。按需要提供导出路径 path。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "cpu_label": {
+          "default": "",
+          "title": "Cpu Label",
+          "type": "string"
+        },
+        "locale": {
+          "default": "zh",
+          "title": "Locale",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_program_export_csvArguments",
+      "type": "object"
+    },
+    "name": "gx_program_export_csv",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_export_csvOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "读取 CSV 到工作区",
+    "description": "读取已有 GX Works2 CSV 并导入工作区程序。用 name 指定目标程序。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ],
+      "title": "gx_program_import_csvArguments",
+      "type": "object"
+    },
+    "name": "gx_program_import_csv",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_import_csvOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "按版本修改工作区回路",
+    "description": "用 gx_program_slice 返回的版本与指令 ID 提交增删改，一次校验并保存。可联动生成 CSV。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "expected_version": {
+          "title": "Expected Version",
+          "type": "string"
+        },
+        "export_csv": {
+          "default": true,
+          "title": "Export Csv",
+          "type": "boolean"
+        },
+        "locale": {
+          "default": "zh",
+          "title": "Locale",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "operations": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "expected_version",
+        "operations"
+      ],
+      "title": "gx_program_patchArguments",
+      "type": "object"
+    },
+    "name": "gx_program_patch",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_patchOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "编写并导出梯形图 CSV",
+    "description": "一次提交完整 IL 或 rungs，校验后保存到工作区并生成 CSV。preview=true 附上源码和回路视图。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "cpu": {
+          "title": "Cpu",
+          "type": "string"
+        },
+        "cpu_label": {
+          "default": "",
+          "title": "Cpu Label",
+          "type": "string"
+        },
+        "il": {
+          "default": "",
+          "title": "Il",
+          "type": "string"
+        },
+        "locale": {
+          "default": "zh",
+          "title": "Locale",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": false,
+          "title": "Overwrite",
+          "type": "boolean"
+        },
+        "preview": {
+          "default": false,
+          "title": "Preview",
+          "type": "boolean"
+        },
+        "rungs": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rungs"
+        }
+      },
+      "required": [
+        "name",
+        "cpu"
+      ],
+      "title": "gx_program_prepareArguments",
+      "type": "object"
+    },
+    "name": "gx_program_prepare",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_prepareOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "查看工作区程序",
+    "description": "按名称读取程序、回路图、逻辑视图及校验结果。include 选择所需内容。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "include": {
+          "default": "il,ascii,logic",
+          "title": "Include",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_program_readArguments",
+      "type": "object"
+    },
+    "name": "gx_program_read",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_readOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "替换工作区指令表",
+    "description": "使用完整 IL 替换指定工作区程序。已审阅的局部修改优先用版本化 gx_program_patch。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "il": {
+          "title": "Il",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "il"
+      ],
+      "title": "gx_program_replaceArguments",
+      "type": "object"
+    },
+    "name": "gx_program_replace",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_replaceOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "分页读取指令与版本",
+    "description": "返回工作区指令 ID、版本和分页位置，用于审阅及提交 gx_program_patch。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "start": {
+          "default": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_program_sliceArguments",
+      "type": "object"
+    },
+    "name": "gx_program_slice",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_sliceOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "校验工作区程序",
+    "description": "按工程 CPU 或显式指定的 CPU 校验指令与软元件。原生编译使用 gx_build_ladder 或 gx_write_project。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "cpu": {
+          "default": "",
+          "title": "Cpu",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_program_validateArguments",
+      "type": "object"
+    },
+    "name": "gx_program_validate",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_program_validateOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "列出工作区工程",
+    "description": "查看本地 MCP 工作区已保存的程序及 CPU。指定名称后可读取或维护。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {},
+      "title": "gx_project_listArguments",
+      "type": "object"
+    },
+    "name": "gx_project_list",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_project_listOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "保存活动 GX Works2 工程",
+    "description": "在 GX Works2 中保存已定位的活动工程。用 title_hint 确认目标窗口。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "title_hint": {
+          "default": "",
+          "title": "Title Hint",
+          "type": "string"
+        }
+      },
+      "title": "gx_save_projectArguments",
+      "type": "object"
+    },
+    "name": "gx_save_project",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_save_projectOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "预览 SFC 步骤与转移",
+    "description": "用 gx_sfc_write 的 spec 预览 FX3U/FX3UC 步骤、动作及分支优先级。旧版 table 仍可用于结构预览。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "spec": {
+          "title": "原生 SFC 规格",
+          "type": "object",
+          "required": ["steps"],
+          "additionalProperties": false,
+          "properties": {
+            "initial": {"type": "string", "description": "初始状态，与第一步一致，例如 S0。"},
+            "reset": {"description": "复位触点条件，原生生成时与首扫 M8002 并联。"},
+            "preamble": {"type": "array", "items": {"type": "object"}, "description": "连续扫描块的公共回路。"},
+            "steps": {
+              "type": "array", "minItems": 1, "maxItems": 64,
+              "items": {
+                "type": "object", "required": ["state", "transitions"], "additionalProperties": false,
+                "properties": {
+                  "state": {"type": "string", "description": "唯一的状态软元件编号。"},
+                  "actions": {"type": "array", "items": {"type": "object"}, "description": "本步骤的结构化回路。"},
+                  "transitions": {
+                    "type": "array", "minItems": 1, "maxItems": 2,
+                    "items": {
+                      "type": "object", "required": ["to", "when"], "additionalProperties": false,
+                      "properties": {
+                        "to": {"type": "string", "description": "已声明的目标状态。"},
+                        "when": {"description": "转移触点或逻辑表达式。选择转移按列表顺序排列。"}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "table": {
+          "additionalProperties": true,
+          "title": "旧版结构表",
+          "type": "object"
+        }
+      },
+      "anyOf": [{"required": ["spec"]}, {"required": ["table"]}],
+      "title": "gx_sfc_previewArguments",
+      "type": "object"
+    },
+    "name": "gx_sfc_preview",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_sfc_previewOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "读取原生 SFC 图形",
+    "description": "从 FX3U/FX3UC GXW 读取步骤、动作、转移和连接，返回拓扑核验结果。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "gx_sfc_readArguments",
+      "type": "object"
+    },
+    "name": "gx_sfc_read",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_sfc_readOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "编译并另存原生 SFC",
+    "description": "使用兼容的 FX3U/FX3UC 双块模板和 spec 生成新 GXW。确认后编译并读回图形与动作，动作说明随回执保存。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "installation_root": {
+          "default": "",
+          "title": "Installation Root",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "spec": {
+          "title": "原生 SFC 规格",
+          "type": "object",
+          "required": ["steps"],
+          "additionalProperties": false,
+          "properties": {
+            "initial": {"type": "string", "description": "初始状态，与第一步一致，例如 S0。"},
+            "reset": {"description": "复位触点条件，原生生成时与首扫 M8002 并联。"},
+            "preamble": {"type": "array", "items": {"type": "object"}, "description": "连续扫描块的公共回路。"},
+            "steps": {
+              "type": "array", "minItems": 1, "maxItems": 64,
+              "items": {
+                "type": "object", "required": ["state", "transitions"], "additionalProperties": false,
+                "properties": {
+                  "state": {"type": "string", "description": "唯一的状态软元件编号。"},
+                  "actions": {"type": "array", "items": {"type": "object"}, "description": "本步骤的结构化回路。"},
+                  "transitions": {
+                    "type": "array", "minItems": 1, "maxItems": 2,
+                    "items": {
+                      "type": "object", "required": ["to", "when"], "additionalProperties": false,
+                      "properties": {
+                        "to": {"type": "string", "description": "已声明的目标状态。"},
+                        "when": {"description": "转移触点或逻辑表达式。选择转移按列表顺序排列。"}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "template_path": {
+          "title": "Template Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "spec",
+        "path",
+        "template_path"
+      ],
+      "title": "gx_sfc_writeArguments",
+      "type": "object"
+    },
+    "name": "gx_sfc_write",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_sfc_writeOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "控制虚拟 CPU 运行状态",
+    "description": "在本地 GX Simulator2 执行 RUN 或 STOP。先读取状态并确认操作。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "gx_simulator_controlArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_control",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_controlOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "设置一批仿真输入",
+    "description": "确认后批量设置 GX Simulator2 的虚拟 X 输入 0/1，例如 X0、X10。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "values": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "title": "gx_simulator_inputsArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_inputs",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_inputsOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "模拟输入按下与松开",
+    "description": "对 GX Simulator2 的虚拟 X 输入执行一次指定时长的脉冲并读回。操作前确认。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "device": {
+          "title": "Device",
+          "type": "string"
+        },
+        "duration_ms": {
+          "default": 100,
+          "title": "Duration Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "device"
+      ],
+      "title": "gx_simulator_pressArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_press",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_pressOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "读取仿真软元件",
+    "description": "读取 GX Simulator2 的设备值。X/Y 用八进制，TN/CN 读取当前值，types 可指定 D 寄存器数值类型。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "devices": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Devices",
+          "type": "array"
+        },
+        "types": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Types"
+        }
+      },
+      "required": [
+        "devices"
+      ],
+      "title": "gx_simulator_readArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_read",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_readOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "启动独立 GX Simulator2",
+    "description": "确认后启动本地 FX 仿真会话。用 gx_simulator_status 查看会话和 CPU 状态。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        }
+      },
+      "title": "gx_simulator_startArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_start",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_startOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "查询仿真实例状态",
+    "description": "查看本地 GX Simulator2 是否可用、当前项目和虚拟 CPU 状态。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {},
+      "title": "gx_simulator_statusArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_status",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_statusOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "结束独立仿真会话",
+    "description": "确认后关闭 MCP 管理的 GX Simulator2 会话。仅要暂停虚拟 CPU 时用 gx_simulator_control。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        }
+      },
+      "title": "gx_simulator_stopArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_stop",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_stopOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "批量验证仿真工艺",
+    "description": "确认后按 steps 调整虚拟 X 并核对期望输出、保持时间和禁止组合。关联 project_name 可归档版本证据。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "forbid": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forbid"
+        },
+        "project_name": {
+          "default": "",
+          "title": "Project Name",
+          "type": "string"
+        },
+        "sample_ms": {
+          "default": 20,
+          "title": "Sample Ms",
+          "type": "integer"
+        },
+        "steps": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "title": "gx_simulator_verifyArguments",
+      "type": "object"
+    },
+    "name": "gx_simulator_verify",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_simulator_verifyOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "查看 PLC 工程指导",
+    "description": "列出地址规划、模式与报警审查、工艺场景验收三类项目指导。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {},
+      "title": "gx_skill_listArguments",
+      "type": "object"
+    },
+    "name": "gx_skill_list",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_skill_listOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "读取 PLC 工程指导",
+    "description": "按 gx_skill_list 给出的名称读取一项项目指导，适用于对应的 PLC 编写或验收任务。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_skill_readArguments",
+      "type": "object"
+    },
+    "name": "gx_skill_read",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_skill_readOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "追溯软元件逻辑来源",
+    "description": "从指定软元件沿工作区程序的触点、数据来源和写入追溯，限制追溯层数可用 max_depth。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "device": {
+          "title": "Device",
+          "type": "string"
+        },
+        "max_depth": {
+          "default": 4,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "device"
+      ],
+      "title": "gx_trace_deviceArguments",
+      "type": "object"
+    },
+    "name": "gx_trace_device",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_trace_deviceOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "核验 GX Works2 导入回读",
+    "description": "比较工作区源码与 GX Works2 回读的指令及可选注释。传 readback_path 可使用已导出的 CSV。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "compare_comments": {
+          "default": true,
+          "title": "Compare Comments",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "readback_path": {
+          "default": "",
+          "title": "Readback Path",
+          "type": "string"
+        },
+        "title_hint": {
+          "default": "",
+          "title": "Title Hint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_verify_importArguments",
+      "type": "object"
+    },
+    "name": "gx_verify_import",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_verify_importOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "定位软元件的读写位置",
+    "description": "在工作区程序中查找指定软元件，定位回路、指令和读写用途。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {
+        "device": {
+          "default": "",
+          "title": "Device",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_where_usedArguments",
+      "type": "object"
+    },
+    "name": "gx_where_used",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_where_usedOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "检查 GX Works2 与工作区",
+    "description": "查看本机 GX Works2 安装和活动窗口信息，以及 MCP 使用的工作区路径。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {},
+      "title": "gx_workspace_statusArguments",
+      "type": "object"
+    },
+    "name": "gx_workspace_status",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_workspace_statusOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "将工作区梯形图写入 GXW",
+    "description": "将已保存的 FX3U/FX3UC 程序写到新的 GXW。需要交付时设置 compile_native=true 进行原生检查和重开。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
+    "inputSchema": {
+      "properties": {
+        "block": {
+          "default": "",
+          "title": "Block",
+          "type": "string"
+        },
+        "compile_native": {
+          "default": false,
+          "title": "Compile Native",
+          "type": "boolean"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "installation_root": {
+          "default": "",
+          "title": "Installation Root",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "template_path": {
+          "default": "",
+          "title": "Template Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ],
+      "title": "gx_write_projectArguments",
+      "type": "object"
+    },
+    "name": "gx_write_project",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_write_projectOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "查找允许的 PLC 通信端口",
+    "description": "列出串口并按指定主机只读探测受允许的 MC 端口。报告真实响应和可识别的 CPU。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":true},
+    "inputSchema": {
+      "properties": {
+        "host": {
+          "default": "127.0.0.1",
+          "title": "Host",
+          "type": "string"
+        },
+        "timeout": {
+          "default": 1.0,
+          "title": "Timeout",
+          "type": "number"
+        }
+      },
+      "title": "plc_find_portsArguments",
+      "type": "object"
+    },
+    "name": "plc_find_ports",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "plc_find_portsOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "列出本机 PLC 串口",
+    "description": "读取 Windows 串口登记和设备信息，供确认物理线缆对应的 COM 口。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false},
+    "inputSchema": {
+      "properties": {},
+      "title": "plc_list_portsArguments",
+      "type": "object"
+    },
+    "name": "plc_list_ports",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "plc_list_portsOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "探测实体 PLC 的 MC 连接",
+    "description": "对服务端允许的主机、端口和传输执行只读通信测试并报告 CPU 响应。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":true},
+    "inputSchema": {
+      "properties": {
+        "host": {
+          "default": "127.0.0.1",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 5000,
+          "title": "Port",
+          "type": "integer"
+        },
+        "timeout": {
+          "default": 2.0,
+          "title": "Timeout",
+          "type": "number"
+        },
+        "transport": {
+          "default": "tcp",
+          "title": "Transport",
+          "type": "string"
+        }
+      },
+      "title": "plc_probeArguments",
+      "type": "object"
+    },
+    "name": "plc_probe",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "plc_probeOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "测试指定 COM 口的 FX PLC",
+    "description": "默认在后台通过指定串口读取 D8001，只有收到有效答复才报告连接成功。可显式选择 GX Works2 通信测试。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":true},
+    "inputSchema": {
+      "properties": {
+        "backend": {
+          "default": "headless",
+          "title": "Backend",
+          "type": "string"
+        },
+        "baud": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baud"
+        },
+        "port": {
+          "title": "Port",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "title": "plc_probe_serialArguments",
+      "type": "object"
+    },
+    "name": "plc_probe_serial",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "plc_probe_serialOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "只读实体 PLC 软元件",
+    "description": "从白名单内的 MC 端点批量读取指定软元件。指定 host、port、transport 和 devices。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":true},
+    "inputSchema": {
+      "properties": {
+        "devices": {
+          "title": "Devices",
+          "type": "string"
+        },
+        "host": {
+          "default": "127.0.0.1",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 5000,
+          "title": "Port",
+          "type": "integer"
+        },
+        "timeout": {
+          "default": 3.0,
+          "title": "Timeout",
+          "type": "number"
+        },
+        "transport": {
+          "default": "tcp",
+          "title": "Transport",
+          "type": "string"
+        }
+      },
+      "required": [
+        "devices"
+      ],
+      "title": "plc_readArguments",
+      "type": "object"
+    },
+    "name": "plc_read",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "plc_readOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "授权后远程启停实体 PLC",
+    "description": "对经授权的白名单端点执行 RUN 或 STOP。需要服务端启用、操作者一次性授权、allow_write 和 confirm。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":true,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "action": {
+          "default": "run",
+          "title": "Action",
+          "type": "string"
+        },
+        "allow_write": {
+          "default": false,
+          "title": "Allow Write",
+          "type": "boolean"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "host": {
+          "default": "127.0.0.1",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 5000,
+          "title": "Port",
+          "type": "integer"
+        },
+        "timeout": {
+          "default": 3.0,
+          "title": "Timeout",
+          "type": "number"
+        },
+        "transport": {
+          "default": "tcp",
+          "title": "Transport",
+          "type": "string"
+        }
+      },
+      "title": "plc_remote_controlArguments",
+      "type": "object"
+    },
+    "name": "plc_remote_control",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "plc_remote_controlOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "授权后写入实体 PLC",
+    "description": "向白名单内的 MC 端点写入指定软元件和数值。需要完全匹配的操作者一次性授权、allow_write 和 confirm。",
+    "annotations": {"readOnlyHint":false,"openWorldHint":true,"destructiveHint":true},
+    "inputSchema": {
+      "properties": {
+        "allow_write": {
+          "default": false,
+          "title": "Allow Write",
+          "type": "boolean"
+        },
+        "confirm": {
+          "default": false,
+          "title": "Confirm",
+          "type": "boolean"
+        },
+        "device": {
+          "title": "Device",
+          "type": "string"
+        },
+        "host": {
+          "default": "127.0.0.1",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 5000,
+          "title": "Port",
+          "type": "integer"
+        },
+        "timeout": {
+          "default": 3.0,
+          "title": "Timeout",
+          "type": "number"
+        },
+        "transport": {
+          "default": "tcp",
+          "title": "Transport",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "device",
+        "values"
+      ],
+      "title": "plc_writeArguments",
+      "type": "object"
+    },
+    "name": "plc_write",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "plc_writeOutput",
+      "type": "object"
+    }
+  }
+]

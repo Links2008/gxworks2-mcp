@@ -1,0 +1,416 @@
+use crate::{token, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use cfb::CompoundFile;
+use gx_author::Instruction;
+use gxw_reader::{
+    project::{Entry, Project},
+    tokens,
+};
+use md5::{Digest, Md5};
+use regex::bytes::{Captures, Regex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Cursor, Read, Write},
+    path::Path,
+    sync::LazyLock,
+};
+
+type Compound = CompoundFile<Cursor<Vec<u8>>>;
+pub fn stream(c: &mut Compound, name: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    c.open_stream(name)
+        .map_err(|e| e.to_string())?
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+pub(crate) fn streams(c: &mut Compound) -> Result<BTreeMap<String, Vec<u8>>> {
+    let paths: Vec<_> = c
+        .walk()
+        .filter(|e| e.is_stream())
+        .map(|e| e.path().to_owned())
+        .collect();
+    let mut out = BTreeMap::new();
+    for path in paths {
+        let key = path.to_string_lossy().replace('\\', "/");
+        let name = key.trim_start_matches('/');
+        out.insert(name.to_string(), stream(c, name)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn editable(p: &mut Project) -> Result<BTreeSet<String>> {
+    let readable = p.permissions()?;
+    let mut rights = BTreeMap::new();
+    for row in gxw_reader::project::rows(
+        &mut p.outer,
+        "dataprotection.xml",
+        "DSPROJECTDATAPROTECTION",
+    )? {
+        let Some(id) = row.get("iProjectdataID") else {
+            continue;
+        };
+        if row.get("bScrapFlag").map(String::as_str) == Some("true") {
+            continue;
+        }
+        let allowed = readable.contains(id)
+            && ["bDataEdit", "bDataSave", "bWritePermission"]
+                .iter()
+                .all(|flag| row.get(*flag).map(String::as_str) == Some("true"));
+        *rights.entry(id.clone()).or_insert(true) &= allowed;
+    }
+    Ok(rights
+        .into_iter()
+        .filter_map(|(id, yes)| yes.then_some(id))
+        .collect())
+}
+fn replace(c: &mut Compound, name: &str, bytes: &[u8]) -> Result<()> {
+    let mut s = c.open_stream(name).map_err(|e| e.to_string())?;
+    s.set_len(0).map_err(|e| e.to_string())?;
+    s.write_all(bytes)
+        .and_then(|_| s.flush())
+        .map_err(|e| e.to_string())
+}
+fn history(raw: &[u8], id: &str, old: &[u8], new: &[u8]) -> Result<Vec<u8>> {
+    static ROW: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<D_History\b[^>]*>.*?</D_History>").unwrap());
+    static ID: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<iProjectdataID>(\d+)</iProjectdataID>").unwrap());
+    static SIZE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<iFileSize>\d+</iFileSize>").unwrap());
+    let mut matched = 0;
+    let old_md5 = format!("<szMD5val>{}</szMD5val>", STANDARD.encode(Md5::digest(old)));
+    let new_md5 = format!("<szMD5val>{}</szMD5val>", STANDARD.encode(Md5::digest(new)));
+    let out = ROW.replace_all(raw, |r: &Captures| {
+        let item = r.get(0).unwrap().as_bytes();
+        if !ID.captures(item).is_some_and(|m| &m[1] == id.as_bytes()) {
+            return item.to_vec();
+        }
+        matched += 1;
+        if SIZE.find_iter(item).count() != 1 {
+            matched += 2;
+            return item.to_vec();
+        }
+        let record = SIZE.replace(
+            item,
+            format!("<iFileSize>{}</iFileSize>", new.len()).as_bytes(),
+        );
+        // Replace only the checksum of the exact previous stream.
+        let mut out = Vec::new();
+        let mut remaining = record.as_ref();
+        while let Some(index) = remaining
+            .windows(old_md5.len())
+            .position(|w| w == old_md5.as_bytes())
+        {
+            out.extend_from_slice(&remaining[..index]);
+            out.extend_from_slice(new_md5.as_bytes());
+            remaining = &remaining[index + old_md5.len()..];
+        }
+        out.extend_from_slice(remaining);
+        out
+    });
+    if matched != 1 {
+        return Err("目标历史行或文件长度记录不唯一".into());
+    }
+    Ok(out.into_owned())
+}
+fn word(raw: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        raw.get(offset..offset + 4)
+            .ok_or("工程流截断")?
+            .try_into()
+            .unwrap(),
+    ))
+}
+fn open(path: &Path) -> Result<Project> {
+    Project::open(path.to_str().ok_or("工程路径编码无效")?)
+}
+pub fn normalized(il: &str) -> Result<Vec<String>> {
+    Ok(gx_author::parse_il(il)?
+        .into_iter()
+        .map(|i| i.body())
+        .collect())
+}
+fn verified(decoded: serde_json::Value) -> Result<Vec<String>> {
+    if decoded["decoded"] != true || decoded["coverage"].as_f64() != Some(1.0) {
+        return Err(format!("未能完整解码原生程序: {}", decoded["stopReason"]));
+    }
+    normalized(decoded["il"].as_str().ok_or("缺少指令读回")?)
+}
+struct LadderSource {
+    entry: Entry,
+    body: Vec<u8>,
+    history: Vec<u8>,
+}
+
+fn prepare_ladder(
+    p: &mut Project,
+    program: &[Instruction],
+    cpu: &str,
+    block: &str,
+) -> Result<LadderSource> {
+    if p.cpu != "FX3U/FX3UC" || p.entries.iter().any(|v| v.kind() == "password" && !v.scrap) {
+        return Err("需要未受保护的 FX3U/FX3UC 源码模板".into());
+    }
+    let options: Vec<_> = p
+        .entries
+        .iter()
+        .filter(|e| {
+            !e.scrap && e.name.ends_with(".Program.pou") && (block.is_empty() || e.name == block)
+        })
+        .cloned()
+        .collect();
+    if options.len() != 1 {
+        return Err("请指定唯一的 .Program.pou 程序块".into());
+    }
+    let selected = options.into_iter().next().unwrap();
+    if !editable(p)?.contains(&selected.id) {
+        return Err("原生源码访问权限未确认".into());
+    }
+    let old = p.payload(&selected)?;
+    if old.len() < 103
+        || old[54] != 1
+        || word(&old, 55)? as usize != old.len() - 83
+        || word(&old, 59)? as usize != old.len() - 83
+    {
+        return Err("模板不符合简单梯形图源码格式".into());
+    }
+    let mut new = old[..79].to_vec();
+    new.extend(token::encode(program, &p.encoding)?);
+    new.extend_from_slice(&old[old.len() - 24..]);
+    let len = u32::try_from(new.len() - 83)
+        .map_err(|_| "源码过大")?
+        .to_le_bytes();
+    new[55..59].copy_from_slice(&len);
+    new[59..63].copy_from_slice(&len);
+    new[50..54].fill(0);
+    let decoded = tokens::pou(&new, cpu, &p.encoding);
+    if decoded["decoded"] != true || decoded["coverage"] != 1.0 {
+        return Err("无法完整读回准备写入的梯形图指令".into());
+    }
+    let readback = gx_author::parse_il(decoded["il"].as_str().ok_or("缺少指令读回")?)?;
+    if readback
+        .iter()
+        .map(Instruction::body)
+        .ne(program.iter().map(Instruction::body))
+    {
+        return Err("二进制源码与输入指令不一致".into());
+    }
+    if let Some(index) = readback
+        .iter()
+        .zip(program)
+        .position(|(actual, expected)| actual.note != expected.note)
+    {
+        return Err(format!(
+            "第 {} 条指令的注释未能读回，请将回路说明附在 OUT、SET 或 RST 等已支持的输出指令行",
+            index + 1
+        ));
+    }
+    let changed_history = history(
+        &stream(&mut p.outer, "history.xml")?,
+        &selected.id,
+        &old,
+        &new,
+    )?;
+    Ok(LadderSource {
+        entry: selected,
+        body: new,
+        history: changed_history,
+    })
+}
+
+pub(crate) fn ladder_preflight(
+    path: &str,
+    raw: Vec<u8>,
+    program: &[Instruction],
+    cpu: &str,
+) -> Result<()> {
+    let mut project = Project::from_bytes(path, raw)?;
+    single_main(&project)?;
+    prepare_ladder(&mut project, program, cpu, "MAIN.Program.pou")?;
+    Ok(())
+}
+
+pub fn candidate(
+    template: &Path,
+    candidate: &Path,
+    program: &[Instruction],
+    cpu: &str,
+    block: &str,
+) -> Result<String> {
+    let mut p = open(template)?;
+    let LadderSource {
+        entry: selected,
+        body: new,
+        history: changed_history,
+    } = prepare_ladder(&mut p, program, cpu, block)?;
+    let mut before_inner = streams(&mut p.inner)?;
+    let mut before_outer = streams(&mut p.outer)?;
+    replace(&mut p.inner, &selected.id, &new)?;
+    let inner = p.inner.into_inner().into_inner();
+    replace(&mut p.outer, "_hdb", &inner)?;
+    replace(&mut p.outer, "history.xml", &changed_history)?;
+    fs::write(candidate, p.outer.into_inner().into_inner()).map_err(|e| e.to_string())?;
+    before_inner.insert(selected.id.clone(), new);
+    before_outer.insert("_hdb".into(), inner);
+    before_outer.insert("history.xml".into(), changed_history);
+    verify_streams(candidate, &before_inner, &before_outer)?;
+    Ok(selected.name.clone())
+}
+
+fn verify_streams(
+    candidate: &Path,
+    inner: &BTreeMap<String, Vec<u8>>,
+    outer: &BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    let mut reread = open(candidate)?;
+    if &streams(&mut reread.inner)? != inner || &streams(&mut reread.outer)? != outer {
+        return Err("封装读回包含非目标内容变化".into());
+    }
+    Ok(())
+}
+fn single_main(p: &Project) -> Result<()> {
+    let mut names: Vec<_> = p
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && matches!(e.kind(), "program" | "pou"))
+        .map(|e| e.name.as_str())
+        .collect();
+    names.sort();
+    if p.cpu != "FX3U/FX3UC" || names != ["MAIN.Program.pou", "MAIN.res"] {
+        return Err("需要 FX3U/FX3UC 单 MAIN 工程".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn reviewable_ladder(project: &mut Project) -> Result<String> {
+    single_main(project)?;
+    let rights = editable(project)?;
+    let mut main = project
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && matches!(e.name.as_str(), "MAIN.Program.pou" | "MAIN.res"));
+    if !main.all(|e| rights.contains(&e.id) && project.inner.is_stream(&e.id)) {
+        return Err("MAIN 源码或编译结果的访问权限受限，或数据流缺失".into());
+    }
+    let entry = project
+        .entries
+        .iter()
+        .find(|e| !e.scrap && e.name == "MAIN.Program.pou")
+        .cloned()
+        .ok_or("缺少 MAIN 源码")?;
+    if project
+        .entries
+        .iter()
+        .any(|e| !e.scrap && e.name == "MAIN.res" && e.id == entry.id)
+    {
+        return Err("MAIN 源码与编译结果指向同一数据流".into());
+    }
+    let raw = project.payload(&entry)?;
+    let decoded = tokens::pou(&raw, &project.cpu, &project.encoding);
+    if decoded["framing"] != "simple-token-frame"
+        || decoded["decoded"] != true
+        || decoded["coverage"] != 1.0
+    {
+        return Err("MAIN 源码未完整识别为已验证的简单梯形图".into());
+    }
+    let il = decoded["il"].as_str().ok_or("缺少 MAIN 指令正文")?;
+    let program = gx_author::parse_il(il)?;
+    if program
+        .iter()
+        .any(|i| matches!(i.op.as_str(), "STL" | "RET"))
+        || token::encode(&program, &project.encoding)? != raw[79..raw.len() - 24]
+    {
+        return Err("MAIN 源码超出普通梯形图的无损编码范围".into());
+    }
+    history(
+        &stream(&mut project.outer, "history.xml")?,
+        &entry.id,
+        &raw,
+        &raw,
+    )?;
+    Ok(il.into())
+}
+
+pub fn verify_single(path: &Path) -> Result<String> {
+    let project = open(path)?;
+    single_main(&project)?;
+    Ok(project.encoding)
+}
+pub fn verify_saved(candidate: &Path, saved: &Path) -> Result<(Vec<u8>, Vec<String>)> {
+    let mut a = open(candidate)?;
+    let mut b = open(saved)?;
+    single_main(&a)?;
+    single_main(&b)?;
+    let ids = |p: &Project| -> BTreeMap<String, String> {
+        p.entries
+            .iter()
+            .filter(|e| p.inner.is_stream(&e.id))
+            .map(|e| (e.id.clone(), e.name.clone()))
+            .collect()
+    };
+    let am = ids(&a);
+    let bm = ids(&b);
+    if am.keys().ne(bm.keys()) {
+        return Err("原生保存更改了工程对象清单".into());
+    }
+    for (k, name) in &am {
+        if &bm[k] != name
+            && bm[k]
+                != match name.as_str() {
+                    "UserLibrary.col" => "UserLibraryCollection.col",
+                    "MELSECFunction.lif" => "MELSEC.lif",
+                    "IECFunction.lif" => "IEC.lif",
+                    _ => name,
+                }
+        {
+            return Err("原生保存改变了对象与数据流的对应关系".into());
+        }
+    }
+    let old = streams(&mut a.inner)?;
+    let new = streams(&mut b.inner)?;
+    if old.keys().ne(new.keys()) {
+        return Err("原生保存改变了数据流清单".into());
+    }
+    let mut changed = BTreeSet::new();
+    for (k, bytes) in &old {
+        if bytes != &new[k] {
+            let name = am.get(k).unwrap_or(k);
+            if !matches!(
+                name.as_str(),
+                "MAIN.res"
+                    | "Param.lup"
+                    | "SystemLabel.sld"
+                    | "DeviceAssignment.dat"
+                    | "ProgramAnalysis.dat"
+                    | "DebugInformation.dat"
+                    | "ESCompiler.stg"
+            ) {
+                return Err(format!("未知数据流改变：{name}"));
+            }
+            changed.insert(name.clone());
+        }
+    }
+    let source = bm
+        .iter()
+        .find(|(_, v)| v.as_str() == "MAIN.Program.pou")
+        .ok_or("缺少 MAIN 源")?
+        .0;
+    let binary = bm
+        .iter()
+        .find(|(_, v)| v.as_str() == "MAIN.res")
+        .ok_or("缺少 MAIN.res")?
+        .0;
+    let src = tokens::pou(&new[source], &b.cpu, &b.encoding);
+    if src["framing"] != "simple-token-frame"
+        || verified(src)? != verified(tokens::main_res(&new[binary], &b.cpu, &b.encoding))?
+    {
+        return Err("保存后的 MAIN.res 与源码不一致".into());
+    }
+    Ok((stream(&mut b.outer, "_hdb")?, changed.into_iter().collect()))
+}
+
+#[cfg(test)]
+#[path = "project_tests.rs"]
+mod tests;

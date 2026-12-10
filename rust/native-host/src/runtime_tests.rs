@@ -1,0 +1,77 @@
+use super::*;
+#[test]
+fn cleanup_does_not_follow_an_unowned_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let kept = temp.path().join("keep");
+    fs::create_dir(&kept).unwrap();
+    fs::write(
+        temp.path().join("native-temp-path.txt"),
+        kept.to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(cleanup_worker(temp.path(), std::process::id()).is_err());
+    assert!(kept.is_dir());
+}
+
+#[test]
+fn distinguishes_missing_owned_cache_from_missing_or_wrong_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("DZTempData");
+    let workspace = root.path().join("request");
+    fs::create_dir(&workspace).unwrap();
+    let pid = 51777;
+    let actual = base.join(pid.to_string());
+    cleanup_record(&workspace, pid, &base, &actual).unwrap();
+    assert!(cleanup_record(&workspace, pid, &base, &root.path().join(pid.to_string())).is_err());
+    fs::create_dir_all(&actual).unwrap();
+    let marker = actual.join("gxworks2-mcp-owner.txt");
+    assert!(cleanup_record(&workspace, pid, &base, &actual)
+        .unwrap_err()
+        .contains("归属"));
+    fs::write(&marker, root.path().to_str().unwrap()).unwrap();
+    assert!(cleanup_record(&workspace, pid, &base, &actual).is_err() && actual.is_dir());
+    fs::write(&marker, format!("\u{feff}{}\r\n", workspace.display())).unwrap();
+    let recorded = format!("\u{feff}{}\r\n", actual.display());
+    cleanup_record(&workspace, pid, &base, Path::new(marker_value(&recorded))).unwrap();
+    assert!(!actual.exists());
+}
+
+#[test]
+fn missing_executable_is_contextual_and_primary_failure_survives_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let absent = tmp.path().join("absent.exe");
+    let error = checked_bridge(absent, "GXWORKS2_NATIVE_BRIDGE").unwrap_err();
+    assert!(error.contains("absent.exe") && error.contains("GXWORKS2_NATIVE_BRIDGE"));
+    let failed = serde_json::json!({"ok":false,"error":"compiler error","stage":"check"});
+    let r = finish(Ok(failed), Err("cleanup error".into())).unwrap();
+    assert_eq!(r["stage"], "check");
+    assert_eq!(r["error"], "compiler error");
+    assert_eq!(r["cleanupError"], "cleanup error");
+    let error = finish(Err("process timeout".into()), Err("unowned".into())).unwrap_err();
+    assert!(error.contains("process timeout") && error.contains("unowned"));
+    let good = finish(
+        Ok(serde_json::json!({"ok":true,"stage":"save","saveStatus":"saved"})),
+        Err("keep unowned directory".into()),
+    )
+    .unwrap();
+    assert_eq!(good["ok"], true);
+    assert_eq!(good["saveStatus"], "saved");
+    assert_eq!(good["cleanupError"], "keep unowned directory");
+}
+
+#[test]
+fn vendor_removes_directory_shortly_after_owner_file() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("DZTempData");
+    let pid = 51778;
+    let native = base.join(pid.to_string());
+    fs::create_dir_all(&native).unwrap();
+    let pending = native.clone();
+    let finalizer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(75));
+        fs::remove_dir(pending).unwrap()
+    });
+    cleanup_record(root.path(), pid, &base, &native).unwrap();
+    finalizer.join().unwrap();
+    assert!(!native.exists());
+}

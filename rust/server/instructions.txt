@@ -1,0 +1,15 @@
+先确定 PLC 型号、语言、输入输出、互锁和复位条件。需要地址规划、模式审查或工艺验收时，先用 gx_skill_list 和 gx_skill_read 读取对应工程指导。
+
+FX3U/FX3UC 梯形图一次提交完整 il 或 rungs 给 gx_build_ladder。dry_run=true 可以检查编码、注释和串联触点数，按 start 与 limit 查看回路。确认后沿用同一输入，指定新 path 并生成。FX2N/FX3G 的基础校验和 CSV 使用 gx_program_prepare。结构化数据指令使用 instruction 与 operands。比较条件使用 compare，位宽为 16 或 32。
+
+原生 SFC 用 gx_sfc_preview(spec) 核对步骤、动作、转移条件和分支顺序。确认后将同一份 spec 与兼容模板交给 gx_sfc_write。动作说明随预览和回执保留。已有 SFC 用 gx_sfc_read 核验实际图形和拓扑。
+
+维护已有 GXW 先用 gx_gxw_capabilities。简单 FX 单 MAIN 先用 gx_gxw_patch_preview 获取指令 ID 和差异，再将原样操作、源 SHA-256 和 previewId 传给 gx_gxw_patch_save。审阅或源版本过期时重新预览。工作区局部编辑使用 gx_program_slice 与 gx_program_patch。Q03UDV/Q06UDV 的 ST 用 gx_gxw_st_read 和 gx_gxw_st_compare，续页回传 nextCursor。
+
+用 gx_change_impact 查待复测的静态影响。用 gx_diagnose_output 查输出条件和写入位置，可传快照或读取现有 FX 仿真。用 gx_handover_export 归档匹配当前版本的证据，用 gx_handover_verify 核对工程与 ZIP。
+
+仿真先读 gx_simulator_status。经确认的 gx_simulator_* 操作只向虚拟 X 写 0/1。X/Y 用八进制，T/C 是触点，TN/CN 是当前值，D 可指定整数类型。gx_simulator_verify 可检查保持时长、最早响应和禁止组合。需要归档验证时提供 project_name，验收结论以实际采样为准。
+
+实体 FX 串口先用 plc_list_ports 核对设备。对用户指定 COM 用 plc_probe_serial 后台读 D8001，收到有效响应才报告连接。实体 MC 通信只访问服务端允许的端点。写入和启停须先告知用户精确目标及参数，再取得服务外的一次性人工授权和显式确认。远程启停还须由服务端启用。连接真实 PLC 前取得授权。
+
+仅在用户要求走 GX Works2 界面时使用 CSV 导入。gx_import_csv 会替换目标梯形图，先核对工程并取得确认，然后编译、读回和保存。

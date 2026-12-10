@@ -1,0 +1,34 @@
+{
+  "ChangeMapping_Q_a": {
+    "gx_gxw_comments": "d31dab52cd7f8237295997c4f030f531b25e9d5f782a5a678a853a18cd92533a",
+    "gx_gxw_inventory": "4f34c98b1ad56e8b12e09261df1ec6242ca774c96422e982b09ac7551f86d076",
+    "gx_gxw_open": "c4115b63044b53edfe3fbf4476c7f415e76727014152644c1ff01663da769d41",
+    "gx_gxw_st_compare": "7e94ff664868be7adeb88201d218922c0d07c357f17465d347d358ca987a3e46",
+    "gx_gxw_st_read": "cb216f141dc8cddf71ce1967aa57d8110f1a8c13b6e8bda67c57e8239096caf1",
+    "gx_sfc_read": "355a7b024ce3e7f8c6485a3f585fab16f8f8235897032d5a086d51cc2e00fcfa"
+  },
+  "MotionControl_JEC_FBs_Q_a": {
+    "gx_gxw_comments": "11fdb8d30387c455a6d8a1fe60e464d2264c04d74215ea7b4560901f4612d03b",
+    "gx_gxw_inventory": "575f17a9d08c1c15ace27af79c66b6026c04e06f3dd78d224d3f7dcbad1f0d59",
+    "gx_gxw_open": "6a97ca05681c1550d3b5dab8209c420798dec1b523c6d0fa502ddf8044aea45c",
+    "gx_gxw_st_compare": "643cb8021ac77fcb3b1079f76c216031d29e1712e49f64d20d58533a3d789aec",
+    "gx_gxw_st_read": "8a394d07d4a67a4440a8b0f4551acd526686b92aa8014edb7bd557a6cfe1c4e1",
+    "gx_sfc_read": "355a7b024ce3e7f8c6485a3f585fab16f8f8235897032d5a086d51cc2e00fcfa"
+  },
+  "fx": {
+    "gx_gxw_comments": "c016341b8b5b3cd001a30d4a9e023166b6424a21f0788581e48efa252bdda813",
+    "gx_gxw_inventory": "b54f03b420d5a7e1f3d910150ae90939964207e4bb90c2e05cf2c0a86338d424",
+    "gx_gxw_open": "9d7e868d2978696794e2b5101f351e72d6568c6d0264c02344341e9d0d45001d",
+    "gx_gxw_st_compare": "41644e28e056ae3a2a35a897ba6adfbfb4a9bda98070f0822f9ee2c8f1297616",
+    "gx_gxw_st_read": "41644e28e056ae3a2a35a897ba6adfbfb4a9bda98070f0822f9ee2c8f1297616",
+    "gx_sfc_read": "8c18896be6056f82d95a2e7466b579ea9f2618d2c31903462077676f8fc7ff54"
+  },
+  "sfc": {
+    "gx_gxw_comments": "9a69d59a0dea250916db4dd00dcaaed2d9c9ba3dabadd8717d401203620440a2",
+    "gx_gxw_inventory": "89721a778b85bf3f3152c2cc1d4c779c926c69034826e0a719f130e2b1f4df4e",
+    "gx_gxw_open": "64f3340dd76cdedf0aa651477a3ef737170d8711b59bc279cb55b6a64396b2fd",
+    "gx_gxw_st_compare": "41644e28e056ae3a2a35a897ba6adfbfb4a9bda98070f0822f9ee2c8f1297616",
+    "gx_gxw_st_read": "41644e28e056ae3a2a35a897ba6adfbfb4a9bda98070f0822f9ee2c8f1297616",
+    "gx_sfc_read": "342708ea8354eaf9504c9648cbdce9dceca12405aace3c5f7562a09b18d836a3"
+  }
+}
