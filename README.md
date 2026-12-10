@@ -3,7 +3,7 @@
 为三菱 GX Works2 提供梯形图和 SFC 编写、原生 `.gxw` 读写、模拟器验收和工程交接的 MCP 服务器。
 
 [![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![Rust 0.1.3](https://img.shields.io/badge/Rust-0.1.3-CE422B?logo=rust)](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.3)
 [![Windows native](https://img.shields.io/badge/Native-Windows-0078D4)](#支持范围)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-7C3AED)](#接入-ai-客户端)
 [![GX Works2 verified](https://img.shields.io/badge/GX_Works2-1.620_verified-00875A)](docs/原生SFC_1620验证.md)
@@ -13,14 +13,21 @@
 
 核心链路已在 **Windows + GX Works2 1.620 + FX3U/FX3UC** 的限定环境验证。AI 负责理解工艺和编写逻辑，MCP 负责确定性操作、检查与证据留存。第三方独立项目，与三菱电机无隶属关系。
 
-[快速开始](#快速开始) · [实体 PLC 访问](#实体-plc-访问) · [工具导航](#工具导航) · [验证与开发](#验证与开发) · [版本发布页](https://github.com/Links2008/gxworks2-mcp/releases)
+[Rust 0.1.3 下载](#rust-013) · [Codex 接入](#codex-接入) · [实体 PLC 访问](#实体-plc-访问) · [工具导航](#工具导航) · [验证与开发](#验证与开发) · [版本发布页](https://github.com/Links2008/gxworks2-mcp/releases)
 
-## v0.2.0 升级说明
+## Rust 0.1.3
 
-- 51 个 MCP 工具均明确声明 `readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint`。更新后重新安装依赖并重连客户端，以刷新工具清单。
-- `gx_workspace_status` 新增 MCP 版本与实体 PLC 配置诊断。重连后可以先调用它，核对服务版本和访问配置。
-- 实体 PLC 连接改由服务端白名单控制。写入和远控还需要一次性人工授权，远控默认关闭。需要使用实体设备时，按[实体 PLC 访问](#实体-plc-访问)配置。
-- `gx_gxw_open` 可以检查 `.gxw`，也可以用 `import_into` 将完整解码的程序导入工作区。导入会生成 `program.il`、原始程序数据与清单。更新已有项目须显式传入 `overwrite=true`。
+**[下载 Windows x64 便携包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.1.3/GXWorks2-MCP-Rust-0.1.3-Windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.3)
+
+Rust 便携版解压即可通过 Windows EXE 运行，无需 Python 或 Cargo。原生编译与仿真需要本机兼容的 GX Works2。[Rust 版运行与打包说明](rust/README.md)
+
+### 0.1.3 升级点
+
+- **工具增至 58 个。** 使用简洁的中文标题和说明，参数报错可定位到具体字段。
+- **梯形图从预览直达原生交付。** `gx_build_ladder` 可预览回路与注释，确认后沿用同一份 IL 或回路完成编译、检查、另存和独立重开。
+- **SFC 预览和生成共用 `spec`。** 核对每步动作、转移条件和分支优先级后，可直接提交原生编译。
+- **已有 GXW 工程可按版本维护。** FX3U/FX3UC 单 MAIN 支持差异审阅后另存。Q03UDV/Q06UDV 的 ST 支持标识符定位和行级比较。
+- **后台只读串口探测。** `plc_probe_serial` 可对指定 COM 口探测 FX PLC 响应。
 
 [完整更新记录](CHANGELOG.md)
 
@@ -43,9 +50,29 @@
 - 一次提交完整逻辑，保持 MCP 会话；批量准备与批量验收减少逐条调用。
 - 原生 SFC 写入自带编译和读回；工程未变且哈希一致时可复用已有原生结果。
 - 回归、后台仿真和打包核对已有统一入口，失败会停止并保留阶段诊断。
-- 同输入基准中，普通梯形图源码写入中位耗时 **466 → 167 ms**，STL 顺控 **439 → 163 ms**。这是文件写入函数的历史实测，不包含模型编写或 GX 编译时间。[测量方法](docs/第二轮优化验证.md)
 
 ## 快速开始
+
+### Codex 接入
+
+将上方 ZIP 完整解压到同一目录，例如 `C:/Apps/GXWorks2-MCP`。编辑 Codex 的 `~/.codex/config.toml`，将示例路径换成本机实际路径。
+
+```toml
+[mcp_servers.gxworks2]
+command = "C:/Apps/GXWorks2-MCP/gxworks2-mcp.exe"
+args = []
+
+[mcp_servers.gxworks2.env]
+GXWORKS2_MCP_TRANSPORT = "stdio"
+GXWORKS2_MCP_HOME = "C:/PLC/mcp-workspace"
+# GXWORKS2_INSTALL_ROOT = "C:/PLC/GXWorks2"
+```
+
+已有 `gxworks2` 配置时，更新同一配置段的启动路径和参数，沿用原工作区目录。使用自定义 GX Works2 安装位置时，由 `GXWORKS2_INSTALL_ROOT` 指定实际安装根目录。
+
+运行 `codex mcp get gxworks2` 检查启动路径，再在新启动的 Codex 聊天中用 `gx_workspace_status` 核对安装与工作区。[Codex MCP 配置说明](https://developers.openai.com/codex/mcp)
+
+### Python 源码运行
 
 需要 Python 3.10+ 和 MCP Python SDK 1.7.0+。原生工程写入、原生编译和模拟器功能需要 Windows。原生 SFC 编译和仿真需要兼容版本的 GX Works2。
 
@@ -60,7 +87,7 @@ py -m venv .venv
 
 ### 接入 AI 客户端
 
-支持标准 **stdio MCP** 接入，客户端在本地启动 Python 服务，并发现、调用 PLC 工具。不同智能体沿用各自的 MCP 配置方式：
+支持标准 **stdio MCP** 接入。Rust 便携版启动 `gxworks2-mcp.exe`，Python 源码版启动相应模块。各客户端按自身格式配置启动命令和环境变量。
 
 | 智能体 / 客户端 | 接入方式 | 官方说明 |
 |---|---|---|
@@ -69,11 +96,11 @@ py -m venv .venv
 | **WorkBuddy** | MCP 配置入口；用户级 `~/.workbuddy/mcp.json` 或项目级 `.workbuddy/mcp.json` | [WorkBuddy MCP](https://www.workbuddy.ai/docs/zh/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/MCP-Guide) |
 | **DeepSeek Harness（DSH）** | `@deepseek-ai/dsh-mcp-client` 插件，设置 `transport: stdio` 及服务启动命令 | [DSH MCP Client](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) |
 | **Cursor** | 项目级 `.cursor/mcp.json` 或用户级 `~/.cursor/mcp.json` | [Cursor MCP](https://cursor.com/docs/mcp) |
-| **其他支持 stdio MCP 的智能体** | 配置 Python 可执行文件、模块参数与环境变量 | 以客户端自身的 MCP 文档为准 |
+| **其他支持 stdio MCP 的智能体** | 配置启动命令、参数与环境变量 | 以客户端自身的 MCP 文档为准 |
 
 以上为基于官方 MCP 能力的接入支持，核对日期为 **2026-10-23**。本项目已验证标准 stdio 握手、工具发现/调用及 DSH 同方式启动；尚未逐一完成所有客户端的完整工艺验收。原生写入、编译与模拟器功能仍要求服务运行在符合[支持范围](#支持范围)的 Windows 环境。
 
-下面的 JSON 适用于采用 `mcpServers` 结构的客户端；**Codex 使用 TOML，DSH 插件使用其配置格式**。将示例路径替换为本机实际路径：
+下面是 `mcpServers` 结构客户端的 Python 示例。使用 Rust 便携包时，`command` 指向实际 EXE，`args` 设为 `[]`。Codex 的 TOML 见上方步骤，DSH 按插件格式配置。
 
 ```json
 {
@@ -211,9 +238,9 @@ gx_handover_verify(path="C:/plc/资料包.zip", name="motor")
 
 ## 验证与开发
 
-v0.2.0 通过真实 stdio 核对全部 51 个工具的注解。实体 PLC 的权限校验、并发消费与重放拒绝使用测试替身覆盖。原生编译与模拟器的完整验收见 [2026-10-23 验收记录](docs/公开版验收.md)。
+Rust 0.1.3 通过 **91 项源码回归和 10 项解压包复测**，6 项用例按环境条件跳过。实体 PLC 的 MC 接口验证使用本机回环，实体串口仍待接线验收。[Rust 测试覆盖](rust/tests-coverage.md)
 
-完整自动流程（全量回归 + 后台仿真 + 打包核对）本机实测 **66.644 秒**，不包含新功能编写时间。后台验收未切换桌面，前后前台窗口句柄一致，模拟器已退出。徽章是带日期的本机验收快照，不是持续集成状态。[结果与复现边界](docs/公开版验收.md)
+### Python 源码测试
 
 ```powershell
 ./.venv/Scripts/python.exe -m pip install -e ".[dev]"
@@ -227,14 +254,14 @@ v0.2.0 通过真实 stdio 核对全部 51 个工具的注解。实体 PLC 的权
 py -X utf8 -m tools.run_verification <工程绝对路径> <原生核验JSON绝对路径> <新输出目录> --package
 ```
 
-源码包含 Python 服务、C# 原生适配源码、测试、工艺示例及文档。GX Works2 安装程序和专有 DLL 不随仓库分发。
+源码包含 Rust 服务及编译和仿真工作进程，也包含 Python 服务、C# 原生适配源码、测试、工艺示例及文档。GX Works2 安装程序和专有 DLL 不随仓库分发。
 
 ## 支持范围
 
 | 能力 | 当前边界 |
 |---|---|
-| 离线编写与分析 | Python；主要验证 FX3U/FX3UC，部分 Q/L 解析和 MC 能力按各工具说明 |
-| 梯形图原生源码写入 | Windows + pywin32；简单梯形图/支持的 STL，生成后仍可能需要 GX 编译 |
+| 离线编写与分析 | Windows Rust 便携版或 Python 源码版。主要验证 FX3U/FX3UC，部分 Q/L 解析和 MC 能力按各工具说明 |
+| 梯形图原生输出 | Windows。Rust 版支持 FX3U/FX3UC 单 MAIN 普通梯形图的原生编译和重开；源码写入按工具回执核对编译要求 |
 | 原生 SFC 编译 | GX Works2 **1.620.0.1 / FX 14.67**，库哈希匹配且使用兼容双块模板 |
 | GX Simulator2 | 已核验中文 1.620 的 FX 引擎；按可执行文件 SHA256 限定版本 |
 | SFC 图形 | 顺序、双路选择、显式跳转；暂不支持并行分支和任意模板布局 |
@@ -242,7 +269,7 @@ py -X utf8 -m tools.run_verification <工程绝对路径> <原生核验JSON绝�
 | 不动作诊断 | FX3U/FX3UC 的 Y/M 输出；布尔条件和支持的 16/32 位有符号整数比较 |
 | 实体 PLC | 独立 MC 协议通路，地址由服务端白名单限定。写入与远控要求一次性人工授权。 |
 
-X/Y 使用 FX 八进制规则；取不到的值不补零。交付包不含原生 GXW 全工程，SHA256 校验不等于签字认证；现场信息和验收结论保留待填。
+FX 工程与仿真的 X/Y 使用八进制规则，MC 工具按各自设备地址定义处理。取不到的值不补零。交付包不含原生 GXW 全工程，SHA256 校验不等于签字认证；现场信息和验收结论保留待填。
 
 ## 文档与源码
 
