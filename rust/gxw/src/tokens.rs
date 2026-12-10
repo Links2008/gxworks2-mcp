@@ -1,0 +1,399 @@
+use crate::project::word;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+type Table = HashMap<Vec<u8>, (String, usize)>;
+fn tables() -> &'static (Table, Table) {
+    static TABLES: OnceLock<(Table, Table)> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        fn add(t: &mut Table, v: &Value) {
+            for (s, pair) in v.as_object().unwrap() {
+                let bytes = (0..s.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                    .collect::<Vec<_>>();
+                t.insert(
+                    bytes,
+                    (
+                        pair[0].as_str().unwrap().to_owned(),
+                        pair[1].as_u64().unwrap() as usize,
+                    ),
+                );
+            }
+        }
+        let mut q = Table::new();
+        let mut fx = Table::new();
+        add(
+            &mut q,
+            &serde_json::from_str(include_str!("q_opcodes.json")).unwrap(),
+        );
+        let data: Value = serde_json::from_str(include_str!(
+            "../../../src/gxworks2_mcp/data/fx3u_step_widths.json"
+        ))
+        .unwrap();
+        add(&mut fx, &data["opcodes"]);
+        add(&mut fx, &data["supplemental_encodings"]);
+        fx.insert(vec![4, 0x21, 3, 4], ("OUT".to_owned(), 2));
+        fx.insert(vec![4, 0x20, 2, 4], ("OUT".to_owned(), 1));
+        fx.insert(vec![5, 0x63, 0x11, 0x1d, 5], ("DDRVA".to_owned(), 4));
+        (q, fx)
+    })
+}
+fn device(code: u8) -> Option<(&'static str, bool)> {
+    Some(match code {
+        0x9c => ("X", true),
+        0x9d => ("Y", true),
+        0xa0 => ("B", true),
+        0xb4 => ("W", true),
+        0xa1 => ("SB", true),
+        0xb5 => ("SW", true),
+        0xb0 => ("ZR", true),
+        0x90 => ("M", false),
+        0x92 => ("L", false),
+        0x94 => ("F", false),
+        0x98 => ("S", false),
+        0xa8 => ("D", false),
+        0xaf => ("R", false),
+        0xc2 => ("TN", false),
+        0xc5 => ("CN", false),
+        0xc1 => ("TS", false),
+        0xc0 => ("TC", false),
+        0xc4 => ("CS", false),
+        0xc3 => ("CC", false),
+        0xc7 => ("STS", false),
+        0xc6 => ("STC", false),
+        0xc8 => ("STN", false),
+        _ => return None,
+    })
+}
+fn operand(stream: &[u8], cpu: &str) -> Option<(String, usize)> {
+    let n = *stream.first()? as usize;
+    let raw = stream.get(..n)?;
+    if n < 4 || raw[n - 1] as usize != n {
+        return None;
+    }
+    let fx = cpu.starts_with("FX3U");
+    let code = raw[1];
+    let data = &raw[2..n - 1];
+    let num = data
+        .iter()
+        .take(4)
+        .enumerate()
+        .fold(0u32, |v, (i, b)| v | ((*b as u32) << (8 * i)));
+    if fx && code == 0xe9 && n <= 7 {
+        return Some((
+            format!(
+                "K{}",
+                if n == 7 {
+                    num as i32 as i64
+                } else {
+                    num as i64
+                }
+            ),
+            n,
+        ));
+    }
+    if fx && n == 4 && num <= 7 {
+        if code == 0xcc {
+            return Some((format!("Z{num}"), n));
+        }
+        if code == 0xf0 && stream.get(n + 1) == Some(&0xa8) {
+            let (base, len) = operand(&stream[n..], cpu)?;
+            return Some((format!("{base}Z{num}"), n + len));
+        }
+    }
+    let text = if (4..=5).contains(&n) {
+        if let Some((mut name, hex)) = device(code) {
+            if cpu.starts_with("FX") && matches!(name, "X" | "Y") {
+                return Some((format!("{name}{num:o}"), n));
+            }
+            if cpu.starts_with("FX") {
+                name = match name {
+                    "TN" => "T",
+                    "CN" => "C",
+                    _ => name,
+                }
+            }
+            if hex {
+                format!("{name}{num:X}")
+            } else {
+                format!("{name}{num}")
+            }
+        } else if code == 0xe8 {
+            format!(
+                "K{}",
+                if n == 5 {
+                    num as i16 as i64
+                } else {
+                    num as i64
+                }
+            )
+        } else if code == 0xea && n == 5 {
+            format!("H{num:04X}")
+        } else {
+            return None;
+        }
+    } else if fx && n == 7 && code == 0xe8 {
+        format!("K{}", num as i32)
+    } else if fx && n == 7 && code == 0xea {
+        format!("H{num:08X}")
+    } else {
+        return None;
+    };
+    Some((text, n))
+}
+fn decode_comment(raw: &[u8], encoding: &str) -> Option<String> {
+    let encoding = if encoding.is_empty() {
+        "utf-8"
+    } else {
+        encoding
+    };
+    let e = match encoding {
+        "cp932" => encoding_rs::SHIFT_JIS,
+        "cp949" => encoding_rs::EUC_KR,
+        "cp1252" => encoding_rs::WINDOWS_1252,
+        other => encoding_rs::Encoding::for_label(other.as_bytes())?,
+    };
+    e.decode_without_bom_handling_and_without_replacement(raw)
+        .map(|s| s.into_owned())
+}
+#[derive(Clone, Default)]
+pub struct Inst {
+    pub name: String,
+    pub operands: Vec<String>,
+    pub comment: String,
+}
+impl Inst {
+    pub fn il(&self) -> String {
+        let mut s = self.name.clone();
+        for op in &self.operands {
+            s.push(' ');
+            s.push_str(op)
+        }
+        if !self.comment.is_empty() {
+            s.push_str("  // ");
+            s.push_str(&self.comment)
+        }
+        s
+    }
+}
+fn il(insts: &[Inst]) -> String {
+    insts.iter().map(Inst::il).collect::<Vec<_>>().join("\n")
+}
+fn devices(insts: &[Inst]) -> Vec<String> {
+    static PAT: OnceLock<regex::Regex> = OnceLock::new();
+    let re = PAT.get_or_init(|| regex::Regex::new(r"^[a-zA-Z]{1,3}\d+(?:\.\d)?$").unwrap());
+    let mut found = std::collections::HashSet::new();
+    insts
+        .iter()
+        .flat_map(|i| &i.operands)
+        .filter(|s| re.is_match(s) && found.insert(s.as_str()))
+        .cloned()
+        .collect()
+}
+pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Option<String>) {
+    let table = if cpu.starts_with("FX3U") {
+        &tables().1
+    } else {
+        &tables().0
+    };
+    let mut out: Vec<Inst> = vec![];
+    let mut pos = 0;
+    while pos < stream.len() {
+        let n = stream[pos] as usize;
+        let record = stream.get(pos..).and_then(|s| s.get(..n));
+        if let Some((name, arity)) = record.and_then(|r| table.get(r)) {
+            pos += n;
+            let mut operands = Vec::with_capacity(*arity);
+            for _ in 0..*arity {
+                if let Some((op, count)) = operand(&stream[pos..], cpu) {
+                    operands.push(op);
+                    pos += count
+                } else {
+                    return (
+                        out,
+                        pos,
+                        Some(format!("{name} operand unreadable at {pos:#x}")),
+                    );
+                }
+            }
+            out.push(Inst {
+                name: name.clone(),
+                operands,
+                comment: String::new(),
+            });
+            continue;
+        }
+        if let Some(r) = record.filter(|r| {
+            r.len() >= 5
+                && r[1] == 0x82
+                && r[2] as usize + 4 == n
+                && r[2] <= 60
+                && r[n - 1] as usize == n
+        }) {
+            let Some(text) = decode_comment(&r[3..n - 1], encoding) else {
+                return (
+                    out,
+                    pos,
+                    Some("comment cannot be decoded with the project code page".into()),
+                );
+            };
+            if let Some(last) = out.last_mut().filter(|i| {
+                i.name.starts_with("OUT")
+                    || matches!(i.name.as_str(), "SET" | "RST" | "PLS" | "PLF")
+            }) {
+                last.comment = text
+            }
+            pos += n;
+            continue;
+        }
+        let bytes = stream[pos..]
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return (
+            out,
+            pos,
+            Some(format!("unknown record at {pos:#x} (bytes {bytes})")),
+        );
+    }
+    let stop = (!out
+        .iter()
+        .any(|i| matches!(i.name.as_str(), "END" | "FEND")))
+    .then(|| "stream ended without END/FEND".to_owned());
+    (out, pos, stop)
+}
+pub fn decode_tokens(stream: &[u8], cpu: &str, encoding: &str) -> Value {
+    let (instructions, consumed, stop) = tokens(stream, cpu, encoding);
+    if let Some(s) = stop {
+        json!({"decoded":false,"consumedBytes":consumed,"coverage":(consumed as f64*1000./stream.len().max(1) as f64).round()/1000.,"stopReason":s,"partialIl":il(&instructions)})
+    } else {
+        json!({"decoded":true,"coverage":1.0,"consumedBytes":consumed,"il":il(&instructions),"devices":devices(&instructions)})
+    }
+}
+pub fn main_res(raw: &[u8], cpu: &str, enc: &str) -> Value {
+    let Ok(n) = word(raw, 54) else {
+        return json!({"decoded":false,"coverage":0.0,"error":"body too short for a MAIN.res program"});
+    };
+    match raw
+        .get(58..)
+        .and_then(|s| s.get(..n))
+        .filter(|s| !s.is_empty())
+    {
+        Some(stream) => decode_tokens(stream, cpu, enc),
+        None => {
+            json!({"decoded":false,"coverage":0.0,"error":format!("program length {n} out of bounds")})
+        }
+    }
+}
+pub fn records(raw: &[u8]) -> Vec<(usize, usize, &[u8])> {
+    let mut out = vec![];
+    let mut pos = 0;
+    while let Some(header) = raw.get(pos..).and_then(|b| b.get(..28)) {
+        if header[..4] == [1, 0, 0, 0]
+            && header[4..8] == header[8..12]
+            && header[12..28] == [1, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]
+        {
+            let n = word(header, 4).unwrap();
+            if n > 0 {
+                let data = &raw[pos + 28..];
+                let length = n.min(data.len());
+                out.push((pos, n, &data[..length]));
+                pos += 28 + length;
+                continue;
+            }
+        }
+        pos += 1;
+    }
+    out
+}
+fn strip_trailer(body: &[u8]) -> &[u8] {
+    for pos in 0..body.len().saturating_sub(8) {
+        if body[pos..].starts_with(&[1, 0, 0, 0]) {
+            for skip in [4, 8] {
+                if let Some(t) = body
+                    .get(pos + skip..)
+                    .and_then(|x| x.strip_prefix(&[33, 0, 0, 0]))
+                {
+                    if !t.is_empty()
+                        && t.len() % 2 == 0
+                        && t.chunks_exact(2)
+                            .all(|w| (32..127).contains(&w[0]) && w[1] == 0)
+                    {
+                        return &body[..pos];
+                    }
+                }
+            }
+        }
+    }
+    body
+}
+pub fn pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
+    if raw.len() >= 103
+        && raw[54] == 1
+        && word(raw, 55) == Ok(raw.len() - 83)
+        && word(raw, 59) == Ok(raw.len() - 83)
+        && matches!(raw[63], 0 | 1)
+        && raw[64..79] == [0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]
+    {
+        let mut v = decode_tokens(&raw[79..raw.len() - 24], cpu, enc);
+        v["framing"] = json!("simple-token-frame");
+        return v;
+    }
+    let recs = records(raw);
+    let mut all = vec![];
+    let mut partial = vec![];
+    let mut failures = vec![];
+    let mut networks = 0;
+    let mut skipped = 0;
+    for (ix, (offset, size, body)) in recs.iter().enumerate() {
+        if body.len() != *size {
+            failures.push(json!({"networkIndex":ix,"recordOffset":offset,"stopReason":"network record payload truncated","declaredBytes":size,"availableBytes":body.len()}));
+            continue;
+        }
+        let s = strip_trailer(body);
+        if s.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        let (mut inst, count, error) = tokens(s, cpu, enc);
+        if let Some(err) = error.filter(|s| s != "stream ended without END/FEND") {
+            if failures.is_empty() && !inst.is_empty() {
+                partial.push(il(&inst))
+            }
+            failures.push(json!({"networkIndex":ix,"recordOffset":offset,"stopReason":err,"consumedBytes":count,"tokenBytes":s.len(),"partialIl":il(&inst)}));
+            continue;
+        }
+        networks += 1;
+        inst.retain(|i| i.name != "END");
+        if failures.is_empty() && !inst.is_empty() {
+            partial.push(il(&inst))
+        }
+        all.extend(inst);
+    }
+    if let Some(f) = failures.first() {
+        return json!({"decoded":false,"coverage":((1000.*networks as f64/(networks+failures.len()) as f64).round()/1000.).min(0.999),
+        "framing":"network-records","networks":networks,"skippedNetworks":skipped,"failedNetworks":failures,"partialIl":partial.join("\n"),
+        "stopReason":format!("network {} at {:#x}: {}",f["networkIndex"],f["recordOffset"].as_u64().unwrap(),f["stopReason"].as_str().unwrap())});
+    }
+    if all.is_empty() {
+        if recs.is_empty() {
+            let v = decode_tokens(raw, cpu, enc);
+            if v["decoded"] == true {
+                return json!({"decoded":true,"coverage":1.0,"framing":"continuous-token-stream","il":v["il"],"devices":v["devices"]});
+            }
+        }
+        return json!({"decoded":false,"coverage":0.0,"stopReason":"no network record and no continuous token stream decoded"});
+    }
+    all.push(Inst {
+        name: "END".into(),
+        ..Default::default()
+    });
+    if word(raw, 54) == Ok(240) {
+        return json!({"decoded":false,"coverage":0.0,"framing":"network-records","partialIl":il(&all),"stopReason":"请用 gx_sfc_read 完整读取原生 SFC 图形及步骤绑定；此处仅预览子网络","incompleteNetworks":[]});
+    }
+    json!({"decoded":true,"coverage":1.0,"framing":"network-records","networks":networks,"skippedNetworks":skipped,"il":il(&all),"devices":devices(&all)})
+}

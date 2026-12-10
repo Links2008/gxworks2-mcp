@@ -1,0 +1,261 @@
+LDI X2
+ANI M500
+ANI M101
+ANI M8002
+OUT M30  // 步骤安全许可
+LD M30
+ANI X1
+ANI X10
+OUT M33  // 步骤推进许可
+LD M33
+AND M0
+OUT M31  // 加工计时许可
+LD X3
+AND X6
+OUT M32  // 工件钻头均就绪
+LD M201
+LD M31
+ANI X4
+ANB
+OUT T250 K20  // 夹紧并监控2秒超时
+LD M202
+LD M31
+AND X4
+ANB
+OUT T251 K3  // 夹紧后延时0.3秒
+LD M203
+LD M31
+ANI X5
+ANB
+OUT T252 K30  // 下钻并监控3秒超时
+LD M204
+AND M31
+OUT T253 K8  // 下限停留0.8秒
+LD M206
+AND M31
+OUT T254 K3  // 松开0.3秒
+LD M200
+LD M31
+AND M32
+ANB
+OUT M220  // 转入夹紧并监控2秒超时
+LD M201
+LD M31
+AND X4
+ANB
+OUT M221  // 转入夹紧后延时0.3秒
+LD M202
+LD M31
+AND X4
+AND T251
+ANB
+OUT M222  // 转入下钻并监控3秒超时
+LD M203
+LD M31
+AND X5
+ANB
+OUT M223  // 转入下限停留0.8秒
+LD M204
+LD M31
+AND T253
+ANB
+OUT M224  // 转入上行至原点
+LD M205
+LD M31
+AND X6
+ANB
+OUT M225  // 转入松开0.3秒
+LD M206
+LD M31
+AND T254
+ANB
+OUT M226  // 转入周期完成/等待工件离开
+LD M207
+LD M33
+ANI X3
+ANB
+OUT M227  // 转入待机/等待工件
+LD M220
+RST M200  // 结束当前步骤
+LD M220
+SET M201  // 夹紧并监控2秒超时
+LD M221
+RST M201  // 结束当前步骤
+LD M221
+SET M202  // 夹紧后延时0.3秒
+LD M222
+RST M202  // 结束当前步骤
+LD M222
+SET M203  // 下钻并监控3秒超时
+LD M223
+RST M203  // 结束当前步骤
+LD M223
+SET M204  // 下限停留0.8秒
+LD M224
+RST M204  // 结束当前步骤
+LD M224
+SET M205  // 上行至原点
+LD M225
+RST M205  // 结束当前步骤
+LD M225
+SET M206  // 松开0.3秒
+LD M226
+RST M206  // 结束当前步骤
+LD M226
+SET M207  // 周期完成/等待工件离开
+LD M227
+RST M207  // 结束当前步骤
+LD M227
+SET M200  // 待机/等待工件
+LD M8002
+OR M101
+OUT M34  // 首次扫描或报警复位
+LD M34
+RST M200  // 复位清除步骤
+LD M34
+RST M201  // 复位清除步骤
+LD M34
+RST M202  // 复位清除步骤
+LD M34
+RST M203  // 复位清除步骤
+LD M34
+RST M204  // 复位清除步骤
+LD M34
+RST M205  // 复位清除步骤
+LD M34
+RST M206  // 复位清除步骤
+LD M34
+RST M207  // 复位清除步骤
+LD M34
+SET M200  // 复位回到待机
+LDI X1
+ANI X2
+ANI X10
+ANI M500
+OUT M40  // 启动按钮许可
+LD M500
+ANI X2
+ANI M8002
+OUT M41  // 报警复位许可
+LD X0
+ANI M10
+AND M40
+ANI M8002
+OUT M100  // 启动上升沿
+LD X10
+ANI M11
+AND M41
+OUT M101  // 复位上升沿
+LD M501
+LD M201
+AND T250
+ANI X4
+ORB
+ANI M101
+OUT M501  // 夹紧超时锁存
+LD M502
+LD M203
+AND T252
+ANI X5
+ORB
+ANI M101
+OUT M502  // 下钻超时锁存
+LD M503
+OR X2
+ANI M101
+OUT M503  // 急停报警锁存
+LD M501
+OR M502
+OR M503
+LD M500
+ANI M101
+ORB
+OUT M500  // 总报警锁存
+LDI M500
+ANI X2
+ANI M101
+ANI M8002
+OUT M42  // 输出安全许可
+LD M42
+ANI X1
+ANI X10
+OUT M43  // 运行保持许可
+LD M0
+OR M100
+AND M43
+LDI M207
+OR X7
+ANB
+OUT M0  // 运行保持与暂停
+LD M8002
+OR M101
+OR M500
+ORI M201
+RST T250  // 清零保持型定时器
+LD M8002
+OR M101
+OR M500
+ORI M202
+LD M0
+AND M202
+ANI X4
+ORB
+RST T251  // 清零保持型定时器
+LD M8002
+OR M101
+OR M500
+ORI M203
+RST T252  // 清零保持型定时器
+LD M8002
+OR M101
+OR M500
+ORI M204
+RST T253  // 清零保持型定时器
+LD M8002
+OR M101
+OR M500
+ORI M206
+RST T254  // 清零保持型定时器
+LD M42
+AND M0
+ANI X1
+ANI X10
+OUT M21  // 运动输出许可
+LD M201
+OR M202
+OR M203
+OR M204
+OR M205
+OUT M22  // 需要保持夹紧
+LD X3
+AND X4
+ANI X5
+ANI M205
+OUT M23  // 下钻工艺联锁
+LDI X6
+ANI M203
+OUT M24  // 上行工艺联锁
+LD M42
+AND M22
+ANI M206
+OUT Y0  // 夹紧电磁阀
+LD M21
+AND M203
+AND M23
+OUT Y1  // 钻头下行
+LD M21
+AND M205
+AND M24
+OUT Y2  // 钻头上行
+LD M21
+AND M206
+ANI M22
+OUT Y3  // 松开
+LD M500
+OR X2
+OUT Y4  // 报警锁机
+LD X0
+OUT M10  // 启动按钮记忆
+LD X10
+OUT M11  // 复位按钮记忆
+END

@@ -1,0 +1,150 @@
+{
+  "initial": "S0",
+  "preamble": [
+    {
+      "out": "M1000",
+      "logic": {
+        "rise": "X0"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "state": "S0",
+      "actions": [],
+      "transitions": [
+        {
+          "to": "S20",
+          "when": {
+            "and": [
+              "M1000",
+              {
+                "not": "X1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "state": "S20",
+      "actions": [
+        {
+          "out": "Y0"
+        },
+        {
+          "out": "T0",
+          "preset": "K10"
+        }
+      ],
+      "transitions": [
+        {
+          "to": "S0",
+          "when": "X1"
+        },
+        {
+          "to": "S21",
+          "when": {
+            "and": [
+              "T0",
+              {
+                "not": "X1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "state": "S21",
+      "actions": [
+        {
+          "out": "Y0"
+        },
+        {
+          "out": "Y1"
+        },
+        {
+          "out": "T1",
+          "preset": "K10"
+        }
+      ],
+      "transitions": [
+        {
+          "to": "S31",
+          "when": "X1"
+        },
+        {
+          "to": "S22",
+          "when": {
+            "and": [
+              "T1",
+              {
+                "not": "X1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "state": "S22",
+      "actions": [
+        {
+          "out": "Y0"
+        },
+        {
+          "out": "Y1"
+        },
+        {
+          "out": "Y2"
+        }
+      ],
+      "transitions": [
+        {
+          "to": "S30",
+          "when": "X1"
+        }
+      ]
+    },
+    {
+      "state": "S30",
+      "actions": [
+        {
+          "out": "Y0"
+        },
+        {
+          "out": "Y1"
+        },
+        {
+          "out": "T2",
+          "preset": "K10"
+        }
+      ],
+      "transitions": [
+        {
+          "to": "S31",
+          "when": "T2"
+        }
+      ]
+    },
+    {
+      "state": "S31",
+      "actions": [
+        {
+          "out": "Y0"
+        },
+        {
+          "out": "T3",
+          "preset": "K10"
+        }
+      ],
+      "transitions": [
+        {
+          "to": "S0",
+          "when": "T3"
+        }
+      ]
+    }
+  ]
+}

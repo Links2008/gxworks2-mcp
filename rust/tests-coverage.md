@@ -1,0 +1,41 @@
+# Rust 行为回归对照
+
+本清单以本次迁移开始时工作区的 48 个 `tests/test_*.py` 文件为对照。两个文件为可执行 stdio 冒烟，其余文件包含 pytest 测试或参数化场景。一个 Rust 测试可执行多组输入，下表按具体断言对应。发布流程先运行 Rust 测试，再从中文和空格目录中的解压包验证服务、编译桥、工作区操作和 HTTP 传输。
+
+## 原生编译、保存与读回
+
+本机使用 32 位 release Rust 助手和 GX Works2 1.620.0.1。原生集成用例需要 `GXWORKS2_LADDER_NATIVE_TEST_ROOT`、`GXWORKS2_NATIVE_BRIDGE` 及兼容的 `GXWORKS2_SFC_TEST_TEMPLATE`。设置环境后运行 `cargo test --release --manifest-path rust/native-host/Cargo.toml -- --include-ignored --test-threads=1`。单元/集成测试均用 Rust 执行，时序模型只覆盖示例指令和扫描周期。
+
+发布环境额外覆盖两种实际故障条件。第一种是在独立工作目录清除安装根和 x86 CommonFiles 环境变量，本机注册表发现、编译和冷重开均通过。第二种是厂商先回收 owner 文件再移除 PID 目录：Rust 只观察已确认范围内的 PID，最多等待 750ms，持续存在的无标记目录保留并报告清理问题。原生诊断、保存及冷重开有各自独立回执。共享构建目录下的 `compile_save_reopen_over_stdio` 已用真实 stdio 复验。
+
+| 原基线 | Rust 测试位置 | 核实的断言与边界 |
+|---|---|---|
+| test_ladder_native_compile | native-host/tests/ladder.rs、workspace_write.rs；native-host/src/project_tests.rs | 拒绝未确认与已存在目标、陈旧 MAIN.res、真正的编译/检查/保存/独立进程重开、两种 MAIN 流指令读回、重复线圈及不合法首条 AND 拒交。 |
+| test_native_diagnostics | native-host/src/diagnostics_tests.rs；native-host/tests/ladder.rs | MOV 后的跨步定位、错误参数或未知步宽返回 unresolved、GB18030 线圈注释偏移、真实重复线圈的两处精确 IL 编号。 |
+| test_native_gxw | native-host/src/project_tests.rs；gxw/tests/public.rs | 普通/状态/定时/有符号数编码回读、中文注释、模板内容核对、扇区跨界增长和缩小、无效容器/非目标改动拒绝。旧参数化操作数交叉引用、子网络解码分别属于 author 与 gxw；当前映射仅覆盖其已列出的场景。 |
+| test_native_sfc | native-host/src/sfc_tests.rs、project_tests.rs、runtime_tests.rs；native-host/tests/sfc.rs | 初始 SET 的 S 状态专用编码、六步布局及转移优先级、分支和跳转、断连拒绝、字段/非法回路/输入深度限额、确认和临时目录归属；JSON 无法表达对象自循环，Rust 测试使用超过允许深度的有限结构。 |
+| test_sfc_readback_sequence | native-host/tests/native_sequence.rs | 从真实保存后的双块 SFC 解码条件与动作，覆盖顺启逆停、启动途中两个停止时刻、同扫启动/停止、按住启动、初始旧状态和重新按下、停止时重启；另测重复线圈拒交与再以已保存工程为模板。 |
+| test_cpu_delivery | author/tests/workflow.rs；native-host/tests/ladder.rs | FX2N/FX3G 基本地址、已有文件保护、FX3U 最短无界面编译通路。机型别名矩阵、全部越界组合与 rungs/IL 两种输入需要分别保留验收记录。 |
+
+## 其他模块与已发现的测试入口
+
+此部分是迁移审计清单。映射指向现有 Rust 测试所验证的相关行为；列为待补的 Python 断言仍需逐项迁移或给出等价证据。
+
+| 原模块 | Rust 对照入口 | 当前覆盖及待补 |
+|---|---|---|
+| test_toolkit、test_control_rungs、test_nested_blocks、test_fx3u_workflow | author/tests/workflow.rs、legacy_contract.rs；server/src/tools/device.rs、mc.rs | LD/AND/OR/分支、ASCII、边沿、定时器等参考工程快照；需核对逐指令非法组合、16 进制/八进制和 MC 每个固定帧。 |
+| test_csv_integrity、test_verification | author/tests/workflow.rs；desktop/tests/offline.rs、isolated.rs | UTF-16 CSV 往返、操作数次序、提供的 CSV 与原生新导出来源区分。独立桌面实测 MAIN 由 1 步导入为 3 步，重新导出逐指令 3/3 一致，保存后的 MAIN.res 读回一致。陈旧导出和所有异常形状仍需逐项对照。 |
+| test_prepare、test_store_integrity、test_source_integrity | author/tests/workflow.rs、legacy_contract.rs | 创建/保存/读回及失败前置；损坏元数据、丢失源码、外部并发修改、多个写入失败阶段尚需单列用例。 |
+| test_workflow_tools、test_patching、test_patch_cleanup、test_mcp_edit_workflow | author/tests/workflow.rs；server/tests/stdio.rs | stdio 真实走通准备、版本补丁、过期版本拒绝、回读、32 位诊断和交接版本核验。进程竞争、回滚失败及已提交后清理故障仍待逐项迁移。 |
+| test_general_capabilities、test_change_impact、test_diagnostics、test_numeric_diagnostics、test_followup_reliability | author/tests/workflow.rs、legacy_contract.rs；simulator/tests/contracts.rs | 比较器、双字、数据写入影响传播及代表性读回有对照；全部未知值、时窗、进程/子进程清理和组合逻辑矩阵需补证。 |
+| test_handover、test_handover_verify | author/tests/workflow.rs、handover_integrity.rs；server/tests/stdio.rs | 工作区版本匹配、ZIP 截断和 CRC、重复或越界成员、重算摘要后的版本或证据不一致。畸形 ZIP 的体积上限在成员解压前检查。 |
+| test_diff_performance | gxw/src/diff.rs；gxw/tests/st_pages.rs、public.rs | 相距较远的重复行修改、插入和删除的全局行号与分页，以及 14,641 组 ST 差异对照。旧 IL 差异性能和大程序回归仍需单独对照。 |
+| test_gxw_reader、test_pou_safety | gxw/tests/public.rs | 真实模板目录、源码/编译流、导入及入口拒绝；未知编码/截断、部分覆盖绝不进位到完整等旧反例需逐条比对。 |
+| test_structured_st、test_sfc_reading_feedback、test_sfc_binary | gxw/tests/st_pages.rs、public.rs；native-host/tests/sfc.rs | 实际 Q 样本、游标版本、行列、双块 SFC 绑定及新文件读回；SFC 截断、拓扑不明和读权限等反例需补齐独立用例。 |
+| test_sfc、test_sequence | author/tests/workflow.rs；native-host/tests/sequence_scan.rs、native_sequence.rs | 普通梯形图与 Rust 生成的 STL 逐扫描比较，700 扫描中的六次输出变化都吻合且差异在 20ms 内；包括顺启逆停、启动途中两种停止时机、冲突请求、保持启动与提早重启。原生 SFC 另作真正保存读回。SFC 预览其余字段仍按旧断言补证。 |
+| test_drilling、test_drilling_ladder、test_handling_sfc、test_handling_ladder | native-host/tests/machine_scenarios.rs 与 fixtures | 已从原例程固化输入，Rust 实际生成并读回普通梯形图 POU 及经过 GX Works2 原生编译的双块 SFC。钻孔的六步暂停与计时冻结、超时、复位、工件离站、节拍；搬运的十步闭环、B 台占位等待、遮挡、释放延时、急停、限位冲突、复位及各扫描输出互锁均通过。梯形图四串联触点与注释独立检查通过。 |
+| test_finish_handling、test_handling_simulator_runner、test_verification_pipeline | desktop/tests/isolated.rs；simulator/tests/contracts.rs；package/src/main.rs | 隔离运行、模拟参数预检和包校验有相应测试；原机械手证据与 SHA 绑定、失败收尾、时序冻结及工艺全流程需专门迁移。 |
+| test_fx_serial、test_serial_probe、test_ports | server/src/tools/serial.rs、device.rs、mc.rs、approval.rs；server/tests/stdio.rs | 后台固定读帧和校验，验证无响应回退、拒绝或忙时停止、无效参数不打开设备。实际 localhost 替身验证读写、启停状态读回、拒绝配置与一次性授权，两个线程不能重复消耗同一授权。真实串口和设备暂停等待现场验收。 |
+| test_skill_library | server/src/tools.rs；server/tests/stdio.rs | 固定技能白名单、未知名称拒绝，独立 stdio 读取后复算 SHA-256。 |
+| test_simulator、test_simulator_stdio | simulator/tests/contracts.rs、isolated.rs | 可控替身覆盖数值解码、脉冲、预检和约束。独立桌面使用实装 FX Simulator2 及 x86 Rust 进程完成启动与传输，X0 切换驱动 M32、X1 按键保持及释放读回，验证允许/禁止的时序组合及版本绑定归档。省略诊断快照时从同一虚拟实例取数，读回 STOP 状态后正常退出。默认路径无需 MX Component。 |
+| test_stdio_e2e | server/tests/stdio.rs、sse.rs；native-host/tests/ladder.rs、sfc.rs | 55 个 MCP 工具发现及参数结构、stdio、SSE、Streamable HTTP。解压后的 EXE 实际完成工作区修改、原生编译与读回、Q 系列 ST 分页及回环授权。HTTP 测试包含异源请求拒绝。 |

@@ -1,0 +1,481 @@
+use crate::{
+    il::{action, counts, Ins},
+    logic::build,
+};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::LazyLock,
+};
+
+pub fn family(cpu: &str) -> Option<&'static str> {
+    let key = cpu.to_uppercase().replace(' ', "");
+    match key.as_str() {
+        "FX2N" | "FX2N-48MT-ESS/UL" => Some("FX2N"),
+        "FX3G" | "FX3G-40MT/ES" => Some("FX3G"),
+        _ => ["FX3U", "FX5U", "Q", "L"]
+            .into_iter()
+            .find(|f| key.starts_with(f)),
+    }
+}
+fn limit(cpu: &str, f: &str) -> Option<u64> {
+    Some(match (cpu, f) {
+        ("FX2N", "X" | "Y") => 184,
+        ("FX3G", "X" | "Y") => 128,
+        ("FX3U", "X" | "Y") => 248,
+        ("FX2N", "M") => 3072,
+        ("FX3G" | "FX3U", "M") => 7680,
+        ("FX2N", "S") => 1000,
+        ("FX3G" | "FX3U", "S") => 4096,
+        ("FX2N" | "FX3G" | "FX3U", "D") => 8000,
+        ("FX2N", "T") => 256,
+        ("FX3G", "T") => 320,
+        ("FX3U", "T") => 512,
+        ("FX2N" | "FX3G" | "FX3U", "C") => 256,
+        ("FX2N" | "FX3G", "V" | "Z") => 8,
+        ("FX3G", "R") => 24000,
+        ("FX3U", "R") => 32768,
+        ("Q" | "L" | "FX5U", "X" | "Y" | "M" | "L" | "R" | "S" | "B" | "W") => {
+            if f == "R" {
+                32768
+            } else {
+                8192
+            }
+        }
+        ("Q" | "L" | "FX5U", "D") => 12288,
+        ("Q" | "L" | "FX5U", "T") => 2048,
+        ("Q" | "L" | "FX5U", "C") => 1024,
+        ("Q" | "L", "ZR") => 65536,
+        _ => return None,
+    })
+}
+static ADDR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(STN|STS|STC|TN|TS|TC|CS|CN|CC|SM|SD|SB|SW|DX|DY|ZR|X|Y|M|L|F|V|B|S|D|W|R|Z|T|C)([0-9A-F]+)(?:\.([0-9A-F]))?$").unwrap()
+});
+pub fn address(s: &str) -> Option<(String, u64, Option<String>)> {
+    let a = ADDR.captures(s)?;
+    let f = a[1].to_ascii_uppercase();
+    let radix = if matches!(
+        f.as_str(),
+        "X" | "Y" | "B" | "W" | "SB" | "SW" | "DX" | "DY" | "ZR"
+    ) {
+        16
+    } else {
+        10
+    };
+    let n = u64::from_str_radix(&a[2], radix).ok()?;
+    Some((
+        match f.as_str() {
+            "T" => "TN".into(),
+            "C" => "CN".into(),
+            _ => f,
+        },
+        n,
+        a.get(3).map(|m| m.as_str().to_uppercase()),
+    ))
+}
+pub fn canonical(s: &str) -> Option<String> {
+    let (f, n, bit) = address(s)?;
+    let idx = if matches!(
+        f.as_str(),
+        "X" | "Y" | "B" | "W" | "SB" | "SW" | "DX" | "DY" | "ZR"
+    ) {
+        format!("{n:X}")
+    } else {
+        n.to_string()
+    };
+    Some(format!(
+        "{f}{idx}{}",
+        bit.map(|v| format!(".{v}")).unwrap_or_default()
+    ))
+}
+fn issue(
+    issues: &mut Vec<Value>,
+    sev: &str,
+    code: &str,
+    msg: impl Into<String>,
+    line: Option<usize>,
+    dev: Option<&str>,
+) {
+    issues.push(json!({"severity":sev,"code":code,"message":msg.into(),"line":line,"step":null,"device":dev}))
+}
+pub fn validate(p: &[Ins], cpu: &str) -> Value {
+    let mut v = Vec::new();
+    let ends: Vec<_> = p
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.op == "END")
+        .map(|(i, _)| i + 1)
+        .collect();
+    if p.is_empty() {
+        issue(
+            &mut v,
+            "error",
+            "EMPTY",
+            "program contains no instructions",
+            None,
+            None,
+        )
+    } else if ends.is_empty() {
+        issue(
+            &mut v,
+            "error",
+            "MISSING_END",
+            "program has no END instruction; GX Works2 needs END (or FEND for a sub-program)",
+            None,
+            None,
+        )
+    } else if ends.len() > 1 {
+        issue(
+            &mut v,
+            "warning",
+            "MULTIPLE_END",
+            format!(
+                "program contains {} END instructions; the first one ends the scan",
+                ends.len()
+            ),
+            None,
+            None,
+        )
+    } else if ends[0] != p.len() {
+        issue(
+            &mut v,
+            "warning",
+            "CODE_AFTER_END",
+            format!(
+                "{} instruction(s) follow END and never execute; move them before END",
+                p.len() - ends[0]
+            ),
+            Some(ends[0]),
+            None,
+        )
+    }
+    let labels: HashSet<_> = p
+        .iter()
+        .filter_map(|x| x.label.as_ref().map(|l| l.to_uppercase()))
+        .collect();
+    let mut loops = 0;
+    let mut mcs = 0;
+    let mut writers: BTreeMap<String, Vec<(&str, Option<&str>, usize)>> = BTreeMap::new();
+    let mut state = None;
+    let profile = family(cpu);
+    let mut steps = HashSet::new();
+    let mut timers: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
+    for (i, ins) in p.iter().enumerate() {
+        let line = Some(i + 1);
+        match ins.op.as_str() {
+            "CJ" | "CJP" | "JMP" | "SCJ" | "CALL" | "CALLP" => {
+                let t = &ins.args[0];
+                if !t.bytes().all(|c| c.is_ascii_digit()) && !labels.contains(&t.to_uppercase()) {
+                    issue(
+                        &mut v,
+                        "warning",
+                        "LABEL_NOT_FOUND",
+                        format!("{} jumps to '{t}' but no line defines that label", ins.op),
+                        line,
+                        None,
+                    )
+                }
+            }
+            "FOR" => loops += 1,
+            "NEXT" if loops == 0 => issue(
+                &mut v,
+                "error",
+                "UNBALANCED_NEXT",
+                "NEXT without a matching FOR",
+                line,
+                None,
+            ),
+            "NEXT" => loops -= 1,
+            "MC" | "MCB" => mcs += 1,
+            "MCR" | "MCRB" if mcs == 0 => issue(
+                &mut v,
+                "error",
+                "UNBALANCED_MCR",
+                "MCR without a matching MC",
+                line,
+                None,
+            ),
+            "MCR" | "MCRB" => mcs -= 1,
+            "STL" => {
+                state = Some(ins.args[0].as_str());
+                if !steps.insert(ins.args[0].as_str()) {
+                    issue(
+                        &mut v,
+                        "warning",
+                        "STL_STATE_DUPLICATE",
+                        "同一状态在本程序中出现多个 STL 定义",
+                        None,
+                        Some(&ins.args[0]),
+                    )
+                }
+            }
+            "RET" | "FEND" | "END" => state = None,
+            _ => {}
+        }
+        if ins.coil() && !ins.args.is_empty() {
+            let d = canonical(&ins.args[0]).unwrap_or_else(|| ins.args[0].to_uppercase());
+            if d.starts_with("TN") && ins.op == "OUT" {
+                if let Some(s) = state {
+                    timers.entry(s).or_default().insert(d.clone());
+                }
+            }
+            writers.entry(d).or_default().push((&ins.op, state, i + 1))
+        }
+        if let Some((arity, _, _)) = action(&ins.op) {
+            if ins.args.len() != arity {
+                issue(
+                    &mut v,
+                    "error",
+                    "MISSING_OPERAND",
+                    "数据指令操作数数量错误",
+                    line,
+                    None,
+                )
+            }
+        }
+        if matches!(ins.op.as_str(), "DMOV" | "DADD" | "DSUB" | "DMUL" | "DDIV") {
+            if let Some(dest) = ins.args.last() {
+                if address(dest).is_some_and(|(f, _, bit)| {
+                    bit.is_some()
+                        || matches!(
+                            f.as_str(),
+                            "X" | "Y"
+                                | "M"
+                                | "L"
+                                | "SM"
+                                | "B"
+                                | "S"
+                                | "V"
+                                | "F"
+                                | "TS"
+                                | "TC"
+                                | "CS"
+                                | "CC"
+                        )
+                }) {
+                    issue(
+                        &mut v,
+                        "error",
+                        "BAD_DESTINATION",
+                        format!(
+                            "32-bit instruction {} cannot target bit device {dest}",
+                            ins.op
+                        ),
+                        line,
+                        None,
+                    )
+                }
+            }
+        }
+        let Some(profile) = profile else { continue };
+        for a in &ins.args {
+            let Some((f, mut n, _)) = address(a) else {
+                continue;
+            };
+            let f = match f.as_str() {
+                "TN" | "TS" | "TC" => "T",
+                "CN" | "CS" | "CC" => "C",
+                f => f,
+            };
+            if matches!(profile, "FX2N" | "FX3G" | "FX3U") {
+                if matches!(f, "X" | "Y") {
+                    let Ok(ix) = u64::from_str_radix(&a[1..], 8) else {
+                        issue(
+                            &mut v,
+                            "error",
+                            "FX_OCTAL_ADDRESS",
+                            format!("{cpu} 的 X/Y 地址必须为八进制：{a}"),
+                            line,
+                            None,
+                        );
+                        continue;
+                    };
+                    n = ix
+                }
+                if matches!(f, "M" | "D")
+                    && (8000..=if profile == "FX2N" { 8255 } else { 8511 }).contains(&n)
+                {
+                    continue;
+                }
+            }
+            let strict = matches!(profile, "FX2N" | "FX3G");
+            match limit(profile, f) {
+                Some(max) if n >= max => issue(
+                    &mut v,
+                    if strict { "error" } else { "warning" },
+                    "DEVICE_OUT_OF_RANGE",
+                    format!("{a} exceeds the {f} range of {cpu}"),
+                    line,
+                    Some(a),
+                ),
+                None if strict => issue(
+                    &mut v,
+                    "error",
+                    "UNSUPPORTED_DEVICE",
+                    format!("{cpu} 的基础编程配置不支持 {a}"),
+                    line,
+                    Some(a),
+                ),
+                _ => {}
+            }
+        }
+    }
+    if loops > 0 {
+        issue(
+            &mut v,
+            "error",
+            "UNBALANCED_FOR",
+            format!("{loops} FOR loop(s) without NEXT"),
+            None,
+            None,
+        )
+    }
+    if mcs > 0 {
+        issue(
+            &mut v,
+            "error",
+            "UNBALANCED_MC",
+            format!("{mcs} MC block(s) without MCR"),
+            None,
+            None,
+        )
+    }
+    match build(p, cpu.to_uppercase().starts_with("FX")) {
+        Err(e) => issue(&mut v, "error", "LOGIC_STRUCTURE", e, None, None),
+        Ok(rs) => {
+            for r in rs {
+                if r.ins.op == "UNUSED" {
+                    issue(
+                        &mut v,
+                        "error",
+                        "DANGLING_LOGIC",
+                        "logic is never consumed by an output; add OUT/ANB/ORB or remove it",
+                        None,
+                        None,
+                    )
+                }
+            }
+        }
+    }
+    let mut ordered_writers: Vec<_> = writers.into_iter().collect();
+    ordered_writers.sort_by_key(|(_, sites)| sites[0].2);
+    for (device, sites) in ordered_writers {
+        let ops: HashSet<_> = sites.iter().map(|s| s.0).collect();
+        if sites.len() > 1 {
+            let gated = sites.iter().all(|s| s.0 == "OUT" && s.1.is_some())
+                && sites.iter().map(|s| s.1).collect::<HashSet<_>>().len() == sites.len();
+            let (sev, code, msg) = if cpu.starts_with("FX")
+                && device.starts_with('S')
+                && ops.iter().all(|o| matches!(*o, "SET" | "RST" | "OUT"))
+            {
+                (
+                    "info",
+                    "WRITE_STATE_CONTROL",
+                    "步骤初始化、转移或复位；需结合状态流分析",
+                )
+            } else if ops.iter().all(|o| matches!(*o, "SET" | "RST")) {
+                (
+                    "info",
+                    "WRITE_LATCH",
+                    "置位/复位写入：同时满足时按执行顺序决定最终状态",
+                )
+            } else if (device.starts_with("TN") || device.starts_with("CN"))
+                && ops.iter().all(|o| matches!(*o, "RST" | "OUT"))
+                && (sites.iter().filter(|s| s.0 == "OUT").count() <= 1 || gated)
+            {
+                (
+                    "info",
+                    "WRITE_TIMER_COUNTER_RESET",
+                    "定时器/计数器驱动与复位；需核对复位条件",
+                )
+            } else if gated {
+                (
+                    "info",
+                    "WRITE_STL_STATE_OUTPUT",
+                    "不同 STL 状态复用输出；未证明并发路径或输出互锁",
+                )
+            } else {
+                (
+                    "warning",
+                    "DOUBLE_COIL",
+                    "同一输出存在多处驱动，需核对扫描顺序及覆盖关系",
+                )
+            };
+            issue(&mut v, sev, code, msg, Some(sites[0].2), Some(&device))
+        }
+        if device.starts_with(['M', 'Y']) && ops.contains("SET") && !ops.contains("RST") {
+            issue(
+                &mut v,
+                "info",
+                "LATCH_RESET_NOT_FOUND",
+                "本程序内未找到显式 RST；请核对保持及外部复位约定",
+                None,
+                Some(&device),
+            )
+        }
+        if cpu.starts_with("FX") && device.starts_with('S') {
+            for (op, st, l) in &sites {
+                if let Some(src) = *st {
+                    if matches!(*op, "OUT" | "SET") {
+                        if !steps.contains(device.as_str()) {
+                            issue(
+                                &mut v,
+                                "warning",
+                                "STL_TARGET_UNDEFINED",
+                                "本程序未定义该转移目标；如为跨程序状态需另行核对",
+                                Some(*l),
+                                Some(&device),
+                            )
+                        }
+                        if let (Some(a), Some(b)) = (timers.get(src), timers.get(device.as_str())) {
+                            for t in a.intersection(b) {
+                                issue(
+                                    &mut v,
+                                    "warning",
+                                    "STL_TIMER_REUSE",
+                                    format!(
+                                        "{src} → {device} 相邻步骤复用定时器，转移时可能不清零"
+                                    ),
+                                    Some(*l),
+                                    Some(t),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if p.len() > 4000 {
+        issue(
+            &mut v,
+            "info",
+            "LARGE_PROGRAM",
+            format!(
+                "program has {} instructions; consider splitting into sub-programs",
+                p.len()
+            ),
+            None,
+            None,
+        )
+    }
+    if v.is_empty() {
+        issue(
+            &mut v,
+            "info",
+            "OK",
+            format!(
+                "program passed all checks ({} instructions, {} distinct mnemonics)",
+                p.len(),
+                counts(p).as_object().unwrap().len()
+            ),
+            None,
+            None,
+        )
+    }
+    let errors = v.iter().filter(|e| e["severity"] == "error").count();
+    let warnings = v.iter().filter(|e| e["severity"] == "warning").count();
+    json!({"ok":errors==0,"errors":errors,"warnings":warnings,"issues":v})
+}

@@ -1,0 +1,672 @@
+mod analysis;
+pub mod csvio;
+mod diagnose;
+mod edits;
+mod handover;
+mod il;
+mod logic;
+mod sfc;
+mod validate;
+pub mod workspace;
+pub use edits::InstructionIndex;
+pub use il::compile as rung_instructions;
+pub use il::parse as parse_il;
+pub use il::Ins as Instruction;
+use serde_json::{json, Value};
+pub use sfc::compile as compile_stl;
+use std::{collections::BTreeMap, path::PathBuf};
+pub use validate::validate as validate_instructions;
+pub use workspace::Workspace;
+pub fn logic_instructions(condition: &Value) -> Result<Vec<Instruction>, String> {
+    let mut output = Vec::new();
+    il::emit("LD", condition, &mut output, 0)?;
+    Ok(output)
+}
+type Res<T> = Result<T, String>;
+
+/// Parse exactly one authoring form, then reject any model/logic validation errors.
+pub fn checked_ladder(
+    il: &str,
+    rungs: Option<&[Value]>,
+    cpu: &str,
+) -> Result<Vec<Instruction>, String> {
+    let (program, validation) = validate_ladder_input(il, rungs, cpu)?;
+    if validation["ok"] != true {
+        return Err(format!("程序校验失败：{validation}"));
+    }
+    Ok(program)
+}
+
+pub fn validate_ladder_input(
+    il: &str,
+    rungs: Option<&[Value]>,
+    cpu: &str,
+) -> Res<(Vec<Instruction>, Value)> {
+    if !matches!(
+        cpu.trim().to_ascii_uppercase().as_str(),
+        "FX3U" | "FX3UC" | "FX3U/FX3UC"
+    ) {
+        return Err("原生编译支持 FX3U/FX3UC".into());
+    }
+    let has_il = !il.trim().is_empty();
+    let has_rungs = rungs.is_some_and(|items| !items.is_empty());
+    if has_il == has_rungs {
+        return Err("pass exactly one non-empty il or rungs input".into());
+    }
+    let p = if has_il {
+        il::parse(il)?
+    } else {
+        il::compile(rungs.unwrap())?
+    };
+    let validation = validate::validate(&p, cpu);
+    Ok((p, validation))
+}
+
+pub fn ladder_preview(program: &[Instruction], start: usize, limit: usize) -> Res<Value> {
+    let rungs = logic::build(program, true)?;
+    let contacts: Vec<_> = rungs
+        .iter()
+        .map(|rung| rung.node.as_ref().map_or(0, logic::Node::series_contacts))
+        .collect();
+    let total = rungs.len();
+    let start = start.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let (diagram, _, mut page) = logic::views(&rungs[start..end]);
+    for (offset, row) in page.iter_mut().enumerate() {
+        let index = start + offset;
+        row["number"] = json!(index + 1);
+        row["output"] = json!(rungs[index].ins.body());
+        row["seriesContacts"] = json!(contacts[index]);
+    }
+    Ok(
+        json!({"summary":{"instructions":program.len(),"rungs":total,"devices":il::devices(program).len(),
+        "annotatedRungs":rungs.iter().filter(|rung| rung.ins.note.is_some()).count(),
+        "maxSeriesContacts":contacts.iter().copied().max().unwrap_or(0),
+        "longRungs":contacts.iter().filter(|&&count| count > 4).count()},
+        "range":[start, end],"nextStart":(end < total).then_some(end),"rungs":page,"diagram":diagram}),
+    )
+}
+
+pub const TOOLS: &[&str] = &[
+    "gx_sfc_preview",
+    "gx_program_prepare",
+    "gx_program_create",
+    "gx_program_add_rungs",
+    "gx_program_replace",
+    "gx_program_read",
+    "gx_program_validate",
+    "gx_program_export",
+    "gx_program_import_csv",
+    "gx_program_export_csv",
+    "gx_project_list",
+    "gx_device_usage",
+    "gx_where_used",
+    "gx_trace_device",
+    "gx_lint_program",
+    "gx_diagnose_output",
+    "gx_change_impact",
+    "gx_handover_export",
+    "gx_handover_verify",
+    "gx_program_slice",
+    "gx_program_patch",
+];
+fn text<'a>(v: &'a Value, k: &str, default: &'a str) -> Res<&'a str> {
+    v.get(k)
+        .map(|x| x.as_str().ok_or_else(|| format!("{k} must be a string")))
+        .unwrap_or(Ok(default))
+}
+fn boolean(v: &Value, k: &str, default: bool) -> Res<bool> {
+    v.get(k)
+        .map(|x| x.as_bool().ok_or_else(|| format!("{k} must be a boolean")))
+        .unwrap_or(Ok(default))
+}
+pub fn call(name: &str, args: &Value) -> Option<Res<Value>> {
+    if !TOOLS.contains(&name) {
+        return None;
+    }
+    match current_workspace() {
+        Ok(ws) => ws.call(name, args),
+        Err(e) => Some(Err(e)),
+    }
+}
+pub fn current_workspace() -> Result<Workspace, String> {
+    let root = std::env::var_os("GXWORKS2_MCP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|h| PathBuf::from(h).join(".gxworks2-mcp"))
+        });
+    root.map(Workspace::new)
+        .ok_or_else(|| "workspace not configured".into())
+}
+impl Workspace {
+    pub fn program_version(&self, name: &str) -> Res<(String, String)> {
+        use sha2::{Digest, Sha256};
+        let _lock = self.lock(name)?;
+        let (cpu, p) = workspace::read_program(&self.project(name)?)?;
+        if p.is_empty() {
+            return Err("程序源文件为空，不能绑定仿真验证版本".into());
+        }
+        Ok((cpu, format!("{:x}", Sha256::digest(il::render(&p)))))
+    }
+    pub fn record_simulation(
+        &self,
+        name: &str,
+        cpu: &str,
+        version: &str,
+        result: &mut Value,
+    ) -> Res<()> {
+        let stable = match self.program_version(name) {
+            Ok((current, hash)) => current == cpu && version == hash,
+            Err(e) => {
+                result["archiveEvidenceId"] = Value::Null;
+                result["archiveWarning"] = format!("验证后无法核对版本：{e}").into();
+                return Ok(());
+            }
+        };
+        let id = handover::remember(
+            &self.project(name)?,
+            cpu,
+            version,
+            "simulator_verify",
+            "current",
+            &json!({"result":result,"workspaceStable":stable,"programMatchVerified":false}),
+        );
+        result["archiveEvidenceId"] = json!(id);
+        Ok(())
+    }
+    pub fn diagnose_live(
+        &self,
+        args: &Value,
+        sample: impl FnOnce(&[String]) -> Res<Value>,
+    ) -> Res<Value> {
+        let name = text(args, "name", "")?;
+        let root = self.project(name)?;
+        let _lock = self.lock(name)?;
+        let (cpu, p) = workspace::read_program(&root)?;
+        let rs = logic::build(&p, true)?;
+        let sites = usage(&p, false);
+        let comments = workspace::device_comments(&root)?;
+        let mut req = args.clone();
+        req["snapshot"] = json!({});
+        let first = diagnose::diagnose(name, &cpu, &p, &rs, &sites, &comments, &req)?;
+        let devices: Vec<String> =
+            serde_json::from_value(first["requiredDevices"].clone()).map_err(|e| e.to_string())?;
+        let mut sampled = sample(&devices)?;
+        if sampled["ok"] != true {
+            return Err(sampled["error"]
+                .as_str()
+                .unwrap_or("模拟器采样失败")
+                .to_owned());
+        }
+        req["snapshot"] = sampled
+            .as_object_mut()
+            .and_then(|o| o.remove("values"))
+            .ok_or("模拟器缺少采样值")?;
+        let mut result = diagnose::diagnose(name, &cpu, &p, &rs, &sites, &comments, &req)?;
+        sampled["sampledAt"] = chrono::Utc::now().to_rfc3339().into();
+        sampled["atomic"] = false.into();
+        result["sampling"] = sampled;
+        if let Some(hash) = result["programSha256"].as_str() {
+            handover::remember(&root, &cpu, hash, "diagnostic", "current", &result);
+        }
+        Ok(result)
+    }
+    pub fn call(&self, name: &str, args: &Value) -> Option<Res<Value>> {
+        TOOLS.contains(&name).then(||Ok(self.dispatch(name,args).unwrap_or_else(|e|{
+            match name{
+                "gx_program_patch"=>json!({"applied":false,"error":e}),
+                "gx_handover_verify"=>json!({"ok":false,"error":e,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false}),
+                "gx_handover_export"=>json!({"ok":false,"error":e,"programModified":false,"physicalPlc":false}),
+                "gx_diagnose_output"|"gx_change_impact"=>json!({"ok":false,"error":e,"readOnly":true,"physicalPlc":false}),
+                _=>json!({"error":e}),
+            }
+        })))
+    }
+    fn dispatch(&self, tool: &str, a: &Value) -> Res<Value> {
+        if tool == "gx_project_list" {
+            return self.projects();
+        }
+        if tool == "gx_handover_verify" {
+            return handover::verify(self, text(a, "path", "")?, text(a, "name", "")?);
+        }
+        if tool == "gx_change_impact" {
+            return analysis::impact(self, a);
+        }
+        if tool == "gx_sfc_preview" {
+            return Ok(sfc::preview(&a["table"])
+                .unwrap_or_else(|e| json!({"valid":false,"runnable":false,"error":e})));
+        }
+        let name = text(a, "name", "")?;
+        let root = self.project(name)?;
+        let _lock = self.lock(name)?;
+        if matches!(tool, "gx_program_prepare" | "gx_program_create") {
+            let prepare = tool == "gx_program_prepare";
+            let cpu = text(a, "cpu", if prepare { "" } else { "Q" })?;
+            let title = text(a, "title", name)?;
+            let overwrite = boolean(a, "overwrite", false)?;
+            let il = text(a, "il", "")?;
+            let rungs = a
+                .get("rungs")
+                .filter(|r| !r.is_null())
+                .map(|r| r.as_array().ok_or("rungs must be a list"))
+                .transpose()?;
+            let has_sfc = !a["sfc"].is_null();
+            let has_il = !il.trim().is_empty();
+            let has_rungs = rungs.is_some_and(|v| !v.is_empty());
+            if usize::from(has_il) + usize::from(has_rungs) + usize::from(has_sfc) > 1
+                || prepare && !has_il && !has_rungs
+            {
+                return Err("pass exactly one non-empty il or rungs input".into());
+            }
+            if prepare && validate::family(cpu).is_none() {
+                return Err(
+                    "unsupported CPU family; specify Q, L, FX2N, FX3G, FX3U or FX5U".into(),
+                );
+            }
+            let p = if has_sfc {
+                sfc::compile(&a["sfc"], cpu)?
+            } else if has_rungs {
+                il::compile(rungs.unwrap())?
+            } else {
+                il::parse(il)?
+            };
+            let valid = validate::validate(&p, cpu);
+            if has_sfc && valid["ok"] != true {
+                return Ok(json!({"error":"SFC 校验失败","validation":valid}));
+            }
+            if prepare && valid["ok"] != true {
+                return Ok(json!({"prepared":false,"validation":valid}));
+            }
+            let exists = root.exists();
+            if exists && !overwrite {
+                return Err(
+                    "project already exists; pass overwrite=true to replace its program".into(),
+                );
+            }
+            if exists && prepare {
+                workspace::read_program(&root)?;
+            }
+            let (mut files, report, meta) = workspace::staged_program(
+                &root,
+                name,
+                cpu,
+                if title.is_empty() { name } else { title },
+                &p,
+            )?;
+            if prepare {
+                let label = text(a, "cpu_label", "")?;
+                let data = csvio::encode(
+                    &p,
+                    name,
+                    if label.is_empty() { cpu } else { label },
+                    text(a, "locale", "zh")?,
+                )?;
+                let csv = format!("{name}.csv");
+                files.push((csv.clone(), data));
+                workspace::install(&root, &files, !exists, false)?;
+                let mut out = json!({"prepared":true,"project":name,"cpu":cpu,"instructions":p.len(),"devices":il::devices(&p).len(),"validation":valid,"csv":root.join(csv),"encoding":"utf-16-le","imported":false});
+                if boolean(a, "preview", false)? {
+                    out["il"] = il::render(&p).into();
+                    out["ascii"] = meta["ascii"].clone()
+                }
+                return Ok(out);
+            }
+            workspace::install(&root, &files, !exists, exists)?;
+            return Ok(json!({"project":report,"il":il::render(&p),"ascii":meta["ascii"]}));
+        }
+        let (cpu, p) = workspace::read_program(&root)?;
+        if matches!(tool, "gx_program_slice" | "gx_program_patch") {
+            return edits::edit(tool, &root, name, &cpu, a);
+        }
+        if tool == "gx_program_validate" {
+            let c = text(a, "cpu", "")?;
+            let c = if c.is_empty() { &cpu } else { c };
+            let mut v = validate::validate(&p, c);
+            v["cpu"] = json!(c);
+            v["project"] = json!(name);
+            v["instructions"] = json!(p.len());
+            return Ok(v);
+        }
+        if tool == "gx_program_export_csv" {
+            let path = text(a, "path", "")?;
+            let target = if path.is_empty() {
+                root.join(format!("{name}.csv"))
+            } else {
+                PathBuf::from(path)
+            };
+            let locale = text(a, "locale", "zh")?;
+            let label = text(a, "cpu_label", "")?;
+            let data = csvio::encode(
+                &p,
+                name,
+                if label.is_empty() { &cpu } else { label },
+                locale,
+            )?;
+            workspace::atomic_write(&target, &data)?;
+            return Ok(
+                json!({"written":target,"rows":3+p.iter().map(|x|x.args.len().max(1)).sum::<usize>(),"instructions":p.len(),"encoding":"utf-16-le","locale":locale,"note":"this file matches the template GX Works2 imports via Edit > Read from CSV file; pass its path to gx_import_csv for the automated hand-off"}),
+            );
+        }
+        if matches!(
+            tool,
+            "gx_program_import_csv" | "gx_program_add_rungs" | "gx_program_replace"
+        ) {
+            let (mut data, newp) = match tool {
+                "gx_program_import_csv" => {
+                    let (pp, n, b) = csvio::read(std::path::Path::new(text(a, "path", "")?))?;
+                    (json!({"rows":n,"banner":b}), pp)
+                }
+                "gx_program_add_rungs" => {
+                    let rs = a["rungs"].as_array().ok_or("rungs must be a list")?;
+                    let mut original = if boolean(a, "replace", false)? {
+                        vec![]
+                    } else {
+                        p.clone()
+                    };
+                    if original.last().is_some_and(|v| v.op == "END") {
+                        original.pop();
+                    }
+                    original.extend(il::compile(rs)?);
+                    (json!({"added":rs.len()}), original)
+                }
+                _ => {
+                    let pp = il::parse(text(a, "il", "")?)?;
+                    let diff = diff(&p, &pp);
+                    (json!({"diff":diff}), pp)
+                }
+            };
+            let (files, report, meta) = workspace::staged_program(&root, name, &cpu, name, &newp)?;
+            workspace::install(&root, &files, false, false)?;
+            data["project"] = report;
+            data["ascii"] = meta["ascii"].clone();
+            data["validation"] = meta["validation"].clone();
+            if tool != "gx_program_replace" {
+                data["il"] = il::render(&newp).into()
+            }
+            return Ok(data);
+        }
+        let rungs = logic::build(&p, false)?;
+        let (ascii, logic, blocks) = logic::views(&rungs);
+        if tool == "gx_program_read" {
+            let include = text(a, "include", "il,ascii,logic")?
+                .split(',')
+                .map(str::trim)
+                .collect::<Vec<_>>();
+            let mut v = json!({"project":name,"cpu":cpu,"instructions":p.len(),"instructionCount":il::counts(&p),"devices":il::devices(&p),"validation":validate::validate(&p,&cpu)});
+            for (k, x) in [
+                ("il", json!(il::render(&p))),
+                ("ascii", json!(ascii)),
+                ("logic", json!(logic)),
+                ("rungs", json!(blocks)),
+            ] {
+                if include.contains(&k) {
+                    v[k] = x
+                }
+            }
+            if include.contains(&"sfc") || p.iter().any(|i| i.op == "STL") {
+                v["sfc"] = sfc_view(&p, &rungs)
+            }
+            return Ok(v);
+        }
+        if tool == "gx_program_export" {
+            return Ok(
+                match text(a, "format", "il")?
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "il" | "txt" | "list" => il::render(&p).into(),
+                    "ascii" | "ladder" => ascii.into(),
+                    "logic" => logic.into(),
+                    "json" => {
+                        json!({"project":name,"cpu":cpu,"il":il::render(&p),"rungs":blocks,"devices":il::devices(&p),"validation":validate::validate(&p,&cpu)})
+                    }
+                    f => format!("unknown format '{f}'; use il, ascii, logic or json").into(),
+                },
+            );
+        }
+        let sites = usage(&p, tool == "gx_device_usage");
+        if tool == "gx_lint_program" {
+            return Ok(analysis::lint(name, &p, &sites));
+        }
+        if tool == "gx_trace_device" {
+            return analysis::trace(name, &p, &rungs, &sites, a);
+        }
+        if tool == "gx_handover_export" {
+            return handover::export(&root, name, &cpu, &p, &rungs, &sites, text(a, "path", "")?);
+        }
+        if tool == "gx_diagnose_output" {
+            let result = diagnose::diagnose(
+                name,
+                &cpu,
+                &p,
+                &rungs,
+                &sites,
+                &workspace::device_comments(&root)?,
+                a,
+            )?;
+            if let Some(version) = result["programSha256"].as_str() {
+                handover::remember(&root, &cpu, version, "diagnostic", "current", &result);
+            }
+            return Ok(result);
+        }
+        if tool == "gx_device_usage" {
+            return Ok(json!(sites));
+        }
+        let device = text(a, "device", "")?;
+        if device.is_empty() {
+            Ok(json!({"project":name,"usage":sites}))
+        } else {
+            let key = validate::canonical(device).ok_or("invalid device")?;
+            Ok(json!({"device":key,"sites":sites.get(&key).cloned().unwrap_or_default()}))
+        }
+    }
+}
+fn action_info(op: &str) -> (&str, Option<(usize, usize, usize)>) {
+    let base = op
+        .strip_suffix('P')
+        .filter(|s| il::action(s).is_some())
+        .unwrap_or(op);
+    (base, il::action(base))
+}
+fn usage(p: &[il::Ins], basic: bool) -> BTreeMap<String, Vec<Value>> {
+    let mut sites: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for (i, item) in p.iter().enumerate() {
+        for (j, op) in item.args.iter().enumerate() {
+            if let Some(key) = validate::canonical(op) {
+                if basic {
+                    sites
+                        .entry(key)
+                        .or_default()
+                        .push(json!({"index":i,"mnemonic":item.op,"instruction":item.body()}))
+                } else {
+                    let (base, meta) = action_info(&item.op);
+                    let kind = direction(base, j, item.args.len());
+                    let mut width = 1;
+                    if let Some((f, _, _)) = validate::address(op) {
+                        if matches!(f.as_str(), "D" | "R" | "ZR" | "W") {
+                            if let Some((_, bits, size)) = meta {
+                                width = if j + 1 == item.args.len() {
+                                    size
+                                } else {
+                                    bits / 16
+                                }
+                            } else if ["LDD", "ANDD", "ORD"]
+                                .iter()
+                                .any(|p| item.op.starts_with(p))
+                            {
+                                width = 2
+                            }
+                        } else if matches!(base, "CMP" | "DCMP" | "ZCP") && j + 1 == item.args.len()
+                        {
+                            width = 3
+                        }
+                    }
+                    for offset in 0..width {
+                        let mut site = json!({"rung":i,"kind":kind,"instruction":item.body(),"comment":item.note});
+                        let actual = if offset == 0 {
+                            key.clone()
+                        } else {
+                            site["implicit"] = true.into();
+                            site["baseDevice"] = key.clone().into();
+                            offset_name(op, offset).unwrap_or_else(|| key.clone())
+                        };
+                        sites.entry(actual).or_default().push(site)
+                    }
+                }
+            }
+        }
+    }
+    sites
+}
+fn direction(op: &str, j: usize, n: usize) -> &'static str {
+    match op {
+        "OUT" | "SET" | "RST" | "PLS" | "PLF" if j == 0 => "W",
+        "INC" | "DEC" | "DINC" | "DDEC" => "RW",
+        "FMOV" | "BMOV" if j == 1 => "W",
+        op if (il::action(op).is_some() || op == "ZCP") && j + 1 == n => "W",
+        _ => "R",
+    }
+}
+fn offset_name(op: &str, offset: usize) -> Option<String> {
+    let (f, n, b) = validate::address(op)?;
+    let n = n.checked_add(offset as u64)?;
+    let s = if matches!(f.as_str(), "X" | "Y" | "B" | "W" | "ZR") {
+        format!("{n:X}")
+    } else {
+        n.to_string()
+    };
+    Some(format!(
+        "{f}{s}{}",
+        b.map(|b| format!(".{b}")).unwrap_or_default()
+    ))
+}
+fn sfc_view(p: &[il::Ins], rs: &[logic::Rung]) -> Value {
+    let mut steps: Vec<Value> = Vec::new();
+    let mut current = false;
+    for (i, ins) in p.iter().enumerate() {
+        match ins.op.as_str() {
+            "STL" => {
+                steps.push(json!({"state":ins.args[0],"actions":[],"transitions":[]}));
+                current = true
+            }
+            "RET" => current = false,
+            _ if current && ins.coil() => {
+                let when = rs
+                    .iter()
+                    .find(|r| r.steps.1 == i)
+                    .and_then(|r| r.node.as_ref())
+                    .map(|n| n.display(false));
+                let s = steps.last_mut().unwrap();
+                if matches!(ins.op.as_str(), "SET" | "OUT")
+                    && ins.args[0].to_uppercase().starts_with('S')
+                {
+                    s["transitions"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"to":ins.args[0],"when":when}))
+                } else {
+                    s["actions"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"instruction":ins.body(),"when":when}))
+                }
+            }
+            _ => {}
+        }
+    }
+    json!({"representation":"FX3U STL/RET","steps":steps})
+}
+fn diff(p: &[il::Ins], q: &[il::Ins]) -> Value {
+    let lines = |p: &[il::Ins]| {
+        p.iter()
+            .map(|x| {
+                format!(
+                    "{}{}",
+                    x.label
+                        .as_ref()
+                        .map(|l| format!("{l}: "))
+                        .unwrap_or_default(),
+                    x.body()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let (left, right) = (lines(p), lines(q));
+    let common = left.len().min(right.len());
+    let mut s = 0;
+    while s < common && left[s] == right[s] {
+        s += 1
+    }
+    let (mut e, mut f) = (left.len(), right.len());
+    while e > s && f > s && left[e - 1] == right[f - 1] {
+        e -= 1;
+        f -= 1
+    }
+    let mut ranges = Vec::new();
+    let mut occurrences: std::collections::HashMap<&str, Vec<usize>> =
+        std::collections::HashMap::new();
+    for j in s..f {
+        occurrences.entry(right[j].as_str()).or_default().push(j);
+    }
+    let mut queue = vec![(s, e, s, f)];
+    while let Some((ai, ae, bi, be)) = queue.pop() {
+        let mut best = (ai, bi, 0usize);
+        let mut previous = std::collections::HashMap::<usize, usize>::new();
+        for i in ai..ae {
+            let mut next = std::collections::HashMap::new();
+            if let Some(indices) = occurrences.get(left[i].as_str()) {
+                for &j in &indices[indices.partition_point(|v| *v < bi)..] {
+                    if j >= be {
+                        break;
+                    }
+                    let n = 1 + j
+                        .checked_sub(1)
+                        .and_then(|k| previous.get(&k).copied())
+                        .unwrap_or(0);
+                    next.insert(j, n);
+                    if n > best.2 {
+                        best = (i + 1 - n, j + 1 - n, n)
+                    }
+                }
+            }
+            previous = next;
+        }
+        let (i, j, n) = best;
+        if n == 0 {
+            continue;
+        }
+        ranges.push(best);
+        if ai < i && bi < j {
+            queue.push((ai, i, bi, j))
+        }
+        if i + n < ae && j + n < be {
+            queue.push((i + n, ae, j + n, be))
+        }
+    }
+    ranges.sort_unstable();
+    ranges.push((e, f, 0));
+    let (mut i, mut j) = (s, s);
+    let mut removed = vec![];
+    let mut added = vec![];
+    let mut changes = vec![];
+    for (a, b, n) in ranges {
+        if i < a || j < b {
+            let op = if i == a {
+                "insert"
+            } else if j == b {
+                "delete"
+            } else {
+                "replace"
+            };
+            changes.push(json!({"operation":op,"beforeRange":[i,a],"afterRange":[j,b],"removed":left[i..a],"added":right[j..b]}));
+            removed.extend_from_slice(&left[i..a]);
+            added.extend_from_slice(&right[j..b]);
+        }
+        i = a + n;
+        j = b + n;
+    }
+    json!({"before":p.len(),"after":q.len(),"removed":removed,"added":added,"changes":changes})
+}
