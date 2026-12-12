@@ -101,7 +101,7 @@ X/Y/B/W/SB/SW/DX/DY/ZR 十六进制寻址，其余十进制。
 | MC/SLMP 写程序文件（1820/1827/1829/182A，QPG/PRG） | 指令存在，但 QPG 是未公开编译二进制；官方原文禁止外部编辑程序文件（要改用 Engineering tool），且 CPU 必须 STOP |
 | FTP 搬程序文件 | 能搬字节；写入后 CPU 是否认可 **未证实** |
 | MX Component / MELSOFT CLI | 只能读写软元件 / 无 CLI |
-| 读写 .gxw | **读取已部分实现**：外层 OLE2 + 内嵌 _hdb OLE2 已由 gxw.py（纯 Python/olefile）解析，diffgram 的 iID==内层流号，MAIN.res/POU/tsk/qcd 全部定位；FX 结构化 POU 锁定 28 字节记录头，锚点能精确显示“一次已知编辑只改第一个记录 size 113→92”。**指令语法仍在逆向**（re-evidence/README.md，配 REA），故 programBodiesDecoded 如实为 0；**写入未解锁**，唯一成熟库 gxwlib 明确只读 |
+| 读写 .gxw | 2026-10-19 已核对外层复合容器、内嵌 _hdb 及程序流清单。当前 Rust 读取与写入范围见 [GXW 格式与测试样本](GXW格式与测试样本.md)。 |
 | 粘贴 IL 进梯形图 | 1.620W 实测无效 |
 | **CSV → 编辑「从CSV文件读取」（UIA invoke）** | **实测成立**：2步→7步、梯形图真实绘制、F4 编译无报错；UIA expand()/invoke() 无需鼠标、无需前台焦点 |
 
@@ -116,7 +116,7 @@ X/Y/B/W/SB/SW/DX/DY/ZR 十六进制寻址，其余十进制。
 - 0406/1406 复数块批量读写（字段结构已知，见 RESEARCH.md B8b）；
 - 在线监视（monitor 0801）、时序图；
 - ST / SFC / FBD 生成（这些才是 GX Works2 的原生语言）；
-- .gxw 指令正文语法逆向 + 写回（容器/清单/记录锚点已完成，见 re-evidence/）；
+- .gxw 指令正文读取与写回（当时已核对容器、清单和记录锚点，当前覆盖见 [测试样本说明](GXW格式与测试样本.md)）；
 - 梯形图反编译成逻辑树（目前只有 IL → 逻辑树单向）。
 
 ## 9. 2026-10-20 闭环达成（本轮）
