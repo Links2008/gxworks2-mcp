@@ -182,6 +182,96 @@ fn structure(name: &str, data: &[u8]) -> Value {
     json!({"name":name,"available":true,"size":data.len(),"sha256":&sha(data)[..16],"recordAnchors":sizes.len(),
         "anchorSizes":sizes.into_iter().take(12).collect::<Vec<_>>(),"decodedInstructions":0})
 }
+
+fn file_program(p: &Project, name: &str) -> Result<Option<Entry>> {
+    let eligible: Vec<_> = p.entries.iter().filter(|entry| is_program(entry)).collect();
+    let has_source = eligible.iter().any(|entry| entry.kind() == "pou");
+    let mut selected = eligible.into_iter().filter(|entry| {
+        if name.is_empty() {
+            !has_source || entry.kind() == "pou"
+        } else {
+            entry.name == name
+        }
+    });
+    match (selected.next(), selected.next()) {
+        (Some(entry), None) => Ok(Some(entry.clone())),
+        _ if name.is_empty() => Ok(None),
+        _ => Err(format!("程序块 {name} 缺失或不唯一")),
+    }
+}
+
+fn program_payload(p: &mut Project, entry: &Entry) -> Result<Vec<u8>> {
+    if !p.permissions()?.contains(&entry.id) {
+        return Err("程序的读取权限受限或未确认".into());
+    }
+    p.payload(entry)
+}
+
+pub fn read_file_program(args: &Value) -> Result<Value> {
+    let path = crate::required(args, "path")?;
+    let mut p = Project::open(path)?;
+    let name = crate::string(args, "program", "")?;
+    let query = args.get("query").is_some() || args.get("cursor").is_some() || args.get("mode").is_some();
+    let selected = file_program(&p, name)?;
+    if selected.is_none() {
+        let programs = program_capabilities(&mut p);
+        if query && programs.iter().any(|row| row["format"] == "structured-text") {
+            return st::read(args);
+        }
+        if !query && programs.iter().any(|row| row["format"] == "native-sfc-graph") {
+            return sfc::read_project(path);
+        }
+        return Ok(json!({"ok":!query,"path":path,"cpu":p.cpu,"sourceSha256":p.fingerprint,
+            "requiresProgram":true,"programs":programs}));
+    }
+    let entry = selected.unwrap();
+    let raw = program_payload(&mut p, &entry)?;
+    if entry.kind() == "pou" && ST_CPUS.contains(&p.cpu.as_str()) && st::decode(&raw).is_ok() {
+        return st::read(args);
+    }
+    if query {
+        return Err("搜索和游标仅适用于 ST 源码".into());
+    }
+    let mut body = decode(&p, &entry, &raw)?;
+    if body["recommendedTool"] == "gx_sfc_read" {
+        body["recommendedTool"] = json!("gx_project_read");
+    }
+    if let Some(il) = body["il"].as_str() {
+        let (start, limit) = crate::page_settings(args)?;
+        let total = il.lines().count();
+        let page: Vec<_> = il.lines().skip(start).take(limit).collect();
+        let rendered = page.join("\n");
+        let next = (start.saturating_add(page.len()) < total).then_some(start + page.len());
+        body["il"] = json!(rendered);
+        body["totalLines"] = json!(total);
+        body["nextStart"] = json!(next);
+    }
+    Ok(json!({"ok":true,"path":path,"program":entry.name,"cpu":p.cpu,
+        "sourceSha256":p.fingerprint,"body":body}))
+}
+
+pub struct LadderSource {
+    pub block: String,
+    pub cpu: String,
+    pub sha256: String,
+    pub instructions: Vec<gx_author::Instruction>,
+    pub comments: BTreeMap<String, String>,
+}
+
+pub fn ladder_source(path: &str, block: &str) -> Result<LadderSource> {
+    let mut p = Project::open(path)?;
+    let entry = file_program(&p, block)?.ok_or("请选择完整的梯形图程序块名称")?;
+    let raw = program_payload(&mut p, &entry)?;
+    let body = decode(&p, &entry, &raw)?;
+    let il = body["il"].as_str()
+        .filter(|_| body["decoded"] == true && body["coverage"] == 1.0)
+        .ok_or("工具需要完整解码的梯形图或指令表")?;
+    let comments = p.comments()["comments"].as_object().into_iter().flatten()
+        .filter_map(|(name, label)| label.as_str().map(|label| (name.to_owned(), label.to_owned())))
+        .collect();
+    Ok(LadderSource { block: entry.name, cpu: p.cpu, sha256: p.fingerprint,
+        instructions: gx_author::parse_il(il)?, comments })
+}
 pub fn read(name: &str, args: &Value) -> Result<Value> {
     let path = crate::required(args, "path")?;
     let mut p = Project::open(path)?;

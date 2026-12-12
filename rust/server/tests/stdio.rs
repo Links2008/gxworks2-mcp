@@ -33,8 +33,15 @@ impl Client {
         serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     }
     fn start_with(settings: &[(&str, &str)]) -> Self {
+        Self::spawn(Some("legacy"), settings)
+    }
+    fn spawn(profile: Option<&str>, settings: &[(&str, &str)]) -> Self {
         let workspace = tempfile::tempdir().unwrap();
-        let mut child = support::mcp_command()
+        let mut command = support::mcp_command();
+        if let Some(profile) = profile {
+            command.env("GXWORKS2_MCP_TOOL_PROFILE", profile);
+        }
+        let mut child = command
             .current_dir(workspace.path())
             .env("GXWORKS2_MCP_HOME", workspace.path())
             .envs(settings.iter().copied())
@@ -83,6 +90,119 @@ impl Drop for Client {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn default_core_catalog_is_compact_and_hides_legacy_calls() {
+    let mut client = Client::spawn(None, &[]);
+    let init = client.request(
+        0,
+        "initialize",
+        json!({"protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"gx-core-profile-test","version":"1"}}),
+    );
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let listing = client.request(1, "tools/list", json!({}));
+    let tools = listing["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 20);
+    assert!(serde_json::to_vec(&listing).unwrap().len() <= 22_500);
+    assert!(init["result"]["instructions"].as_str().unwrap().len() <= 1_100);
+    for name in ["gx_project_read", "gx_gxw_patch", "gx_simulator_session"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+    }
+    for (id, name) in [
+        (2, "gx_import_csv"),
+        (3, "gx_program_create"),
+        (4, "plc_write"),
+    ] {
+        assert!(tools.iter().all(|tool| tool["name"] != name), "{name}");
+        let refused = client.request(id, "tools/call", json!({"name":name,"arguments":{}}));
+        assert_eq!(refused["error"]["code"], -32602);
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Unknown tool")
+        );
+    }
+}
+
+#[test]
+fn core_file_tools_share_a_source_without_a_workspace_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("源工程.gxw");
+    let archive = dir.path().join("交接.zip");
+    let raw = include_bytes!("../../../src/gxworks2_mcp/data/fx3u-ladder.gxw");
+    std::fs::write(&source, raw).unwrap();
+    let mut client = Client::spawn(
+        None,
+        &[("GXWORKS2_INSTALL_ROOT", dir.path().to_str().unwrap())],
+    );
+    client.initialize();
+    let status = client.tool(1, "gx_workspace_status", json!({}));
+    assert_eq!(status["toolProfile"], "core");
+    assert_eq!(status["offline"]["read"], true);
+    assert_eq!(status["nativeCompile"]["ready"], false);
+    let capabilities = client.tool(2, "gx_gxw_capabilities", json!({"path":source}));
+    let program = capabilities["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "MAIN.Program.pou")
+        .unwrap();
+    assert_eq!(program["readTool"], "gx_project_read");
+    assert_eq!(program["save"]["tool"], "gx_gxw_patch");
+    let read = client.tool(3, "gx_project_read", json!({"path":source}));
+    assert_eq!(read["body"]["il"], "END", "{read}");
+    let sha = &read["sourceSha256"];
+    assert_eq!(sha, &capabilities["sourceSha256"]);
+    let index = client.tool(4, "gx_gxw_patch", json!({"path":source}));
+    assert_eq!(index["dryRun"], true);
+    let edit = json!([{"op":"insert_before","target_id":index["instructions"][0]["id"],
+        "il":"LD X0\nOUT M20"}]);
+    let preview = client.tool(5, "gx_gxw_patch", json!({"path":source,"operations":edit}));
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(preview["changes"][0]["added"], "LD X0\nOUT M20");
+    let draft = client.tool(
+        6,
+        "gx_sfc_write",
+        json!({"spec":{"initial":"S0","steps":[
+            {"state":"S0","transitions":[{"to":"S20","when":"X0"}]},
+            {"state":"S20","transitions":[{"to":"S0","when":"X1"}]}
+        ]}}),
+    );
+    assert_eq!(draft["dryRun"], true);
+    assert!(draft["diagram"].as_str().unwrap().contains("flowchart TD"));
+    let diagnosis = client.tool(
+        7,
+        "gx_diagnose_output",
+        json!({"path":source,"device":"M20","snapshot":{"M20":0}}),
+    );
+    assert_eq!(diagnosis["ok"], true, "{diagnosis}");
+    assert_eq!(&diagnosis["sourceSha256"], sha);
+    let impact = client.tool(
+        8,
+        "gx_change_impact",
+        json!({"before_path":source,"after_path":source}),
+    );
+    assert_eq!(impact["ok"], true, "{impact}");
+    assert_eq!(&impact["beforeSourceSha256"], sha);
+    assert_eq!(&impact["afterSourceSha256"], sha);
+    let saved = client.tool(
+        9,
+        "gx_handover_export",
+        json!({"path":source,"output_path":archive}),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    let verified = client.tool(
+        10,
+        "gx_handover_verify",
+        json!({"path":archive,"source_path":source}),
+    );
+    assert_eq!(verified["integrityVerified"], true, "{verified}");
+    assert_eq!(verified["sourceMatch"], true, "{verified}");
+    assert_eq!(&verified["sourceGxw"]["sha256"], sha);
+    assert_eq!(std::fs::read(&source).unwrap(), raw);
 }
 
 #[test]
@@ -577,6 +697,42 @@ fn compile_save_reopen_over_stdio() {
     );
     assert_eq!(refused["ok"], false);
 
+    let mut core = Client::spawn(None, &[]);
+    core.initialize();
+    let core_patch = tmp.path().join("核心梯形图另存.gxw");
+    let index = core.tool(1, "gx_gxw_patch", json!({"path":out}));
+    let ending = index["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["il"] == "END")
+        .unwrap();
+    let operations = json!([{"op":"insert_before","target_id":ending["id"],"il":"LD X2\nOUT M2"}]);
+    let draft = core.tool(
+        2,
+        "gx_gxw_patch",
+        json!({"path":out,"operations":operations}),
+    );
+    assert_eq!(draft["ok"], true, "{draft}");
+    assert!(!core_patch.exists());
+    let patch = core.tool(
+        3,
+        "gx_gxw_patch",
+        json!({
+            "path":out,"operations":operations,"source_sha256":draft["sourceSha256"],
+            "preview_id":draft["previewId"],"output_path":core_patch,"installation_root":root,
+            "dry_run":false,"confirm":true
+        }),
+    );
+    assert_eq!(patch["ok"], true, "{patch}");
+    let read = core.tool(4, "gx_project_read", json!({"path":core_patch}));
+    assert!(
+        read["body"]["il"]
+            .as_str()
+            .unwrap()
+            .contains("LD X2\nOUT M2")
+    );
+
     if let Ok(template) = std::env::var("GXWORKS2_SFC_TEST_TEMPLATE") {
         let out = tmp.path().join("顺序流程.gxw");
         let readiness = client.tool(
@@ -827,14 +983,23 @@ fn compile_save_reopen_over_stdio() {
 
         let jump_file = tmp.path().join("定向修改跳转.gxw");
         let before_jump = std::fs::read(&condition_file).unwrap();
-        let saved = client.tool(
-            23,
-            "gx_sfc_write",
-            json!({"confirm":true,"path":jump_file,
-            "template_path":condition_file,"installation_root":root,"transition_edit":{
-                "block":"Block.Program.pou","transition_number":3,"to":"S20"
-            }}),
-        );
+        let mut request = json!({"template_path":condition_file,"transition_edit":{
+            "block":"Block.Program.pou","transition_number":3,"to":"S20"
+        }});
+        let draft = core.tool(5, "gx_sfc_write", request.clone());
+        assert_eq!(draft["transitionTargetAfter"], "S20", "{draft}");
+        assert_eq!(draft["nativeProcessCount"], 0);
+        assert!(!jump_file.exists());
+        request["dry_run"] = json!(false);
+        request["confirm"] = json!(true);
+        request["path"] = json!(jump_file);
+        request["installation_root"] = json!(root);
+        request["source_sha256"] = json!("0".repeat(64));
+        let stale = core.tool(6, "gx_sfc_write", request.clone());
+        assert_eq!(stale["ok"], false, "{stale}");
+        assert!(!jump_file.exists());
+        request["source_sha256"] = draft["sourceSha256"].clone();
+        let saved = core.tool(7, "gx_sfc_write", request);
         assert_eq!(saved["ok"], true, "{saved}");
         assert_eq!(saved["editedTransitionNumber"], 3);
         assert_eq!(saved["transitionTargetBefore"], "S0");
@@ -950,6 +1115,14 @@ fn compile_save_reopen_over_stdio() {
         );
         assert_eq!(matches["cpu"], "Q03UDV");
         assert_eq!(matches["totalOccurrences"], 12, "{matches}");
+        let core_st = core.tool(
+            8,
+            "gx_project_read",
+            json!({
+                "path":path,"query":"bInitialize","mode":"identifier","limit":1
+            }),
+        );
+        assert_eq!(core_st["totalOccurrences"], 12, "{core_st}");
         let next = client.tool(6, "gx_gxw_st_read", json!({
             "path":path,"query":"bInitialize","mode":"identifier","limit":1,"cursor":matches["nextCursor"]
         }));

@@ -20,6 +20,8 @@
 
 默认传输为 stdio。旧版 SSE 客户端可设置 `GXWORKS2_MCP_TRANSPORT=sse`，连接 `http://127.0.0.1:8931/sse`。Streamable HTTP 使用 `GXWORKS2_MCP_TRANSPORT=streamable-http` 和 `http://127.0.0.1:8000/mcp`。两种 HTTP 模式均限本机，端口可通过 `GXWORKS2_MCP_PORT` 配置。
 
+当前开发包默认加载 `core` 档位的 20 个工具。用 `gx_workspace_status` 查看本机原生编译及模拟器能力，工程维护使用 `gx_project_read`、`gx_gxw_patch` 和 `gx_sfc_write`。兼容档位通过 `GXWORKS2_MCP_TOOL_PROFILE=legacy` 启用，提供 0.1.4 的 58 个工具，包括下文的工作区、独立预览、CSV 与界面入口。改档位后需重连 MCP。
+
 ## 工程与通信
 
 - 用 `gx_gxw_capabilities` 查看支持的 CPU 和格式，传 `path` 检查实际工程的可读块、访问限制和可用操作。

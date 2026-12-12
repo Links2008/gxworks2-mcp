@@ -106,6 +106,17 @@ pub fn check_mx() -> Result<Value> {
         Err("MX Component 需要 Windows".into())
     }
 }
+pub fn installation_status(root: Option<&str>) -> Value {
+    #[cfg(windows)]
+    {
+        platform::installation_status(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        json!({"engineVerified":false,"mxRegistered32Bit":false,"suggestion":"GX Simulator2 需要 Windows"})
+    }
+}
 fn transport(tool: &str, args: &Value) -> Result<Value> {
     let helper = if let Some(configured) = std::env::var_os("GXWORKS2_SIMULATOR_WORKER") {
         let path = std::path::PathBuf::from(configured);

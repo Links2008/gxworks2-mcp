@@ -141,6 +141,15 @@ pub fn current_workspace() -> Result<Workspace, String> {
         .ok_or_else(|| "workspace not configured".into())
 }
 impl Workspace {
+    pub fn export_file_handover(&self, name: &str, output: &str, source: &Value) -> Res<Value> {
+        let root = self.project(name)?;
+        let _lock = self.lock(name)?;
+        let (cpu, program) = workspace::read_program(&root)?;
+        let rungs = logic::build(&program, true)?;
+        let sites = usage(&program, false);
+        handover::export(&root, name, &cpu, &program, &rungs, &sites, output, Some(source))
+    }
+
     pub fn program_version(&self, name: &str) -> Res<(String, String)> {
         use sha2::{Digest, Sha256};
         let _lock = self.lock(name)?;
@@ -435,7 +444,7 @@ impl Workspace {
             return analysis::trace(name, &p, &rungs, &sites, a);
         }
         if tool == "gx_handover_export" {
-            return handover::export(&root, name, &cpu, &p, &rungs, &sites, text(a, "path", "")?);
+            return handover::export(&root, name, &cpu, &p, &rungs, &sites, text(a, "path", "")?, None);
         }
         if tool == "gx_diagnose_output" {
             let result = diagnose::diagnose(

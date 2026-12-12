@@ -84,6 +84,7 @@ pub fn export(
     rs: &[Rung],
     sites: &Sites,
     specified: &str,
+    source: Option<&Value>,
 ) -> Res<Value> {
     if p.len() > 8192 {
         return Err("归档程序最多8192条指令".into());
@@ -152,8 +153,12 @@ pub fn export(
         .map_err(|e| e.to_string())?
     }
     let reset:Vec<_>=rs.iter().filter(|r|matches!(r.ins.op.as_str(),"SET"|"RST")).map(|r|json!({"line":r.steps.1+1,"instruction":r.ins.body(),"condition":r.node.as_ref().map(|n|n.display(false)).unwrap_or("None".into()),"comment":r.ins.note.as_deref().unwrap_or("[待填写]")})).collect();
+    let mut info = json!({"project":name,"cpu":cpu,"programSha256":version,"deviceComments":comments});
+    if let Some(source) = source {
+        info["sourceGxw"] = source.clone();
+    }
     let mut data:BTreeMap<&str,Vec<u8>>=BTreeMap::from([
-        ("程序.il",il.into_bytes()),("程序信息.json",json_bytes(json!({"project":name,"cpu":cpu,"programSha256":version,"deviceComments":comments}))),
+        ("程序.il",il.into_bytes()),("程序信息.json",json_bytes(info)),
         ("I_O清单.csv",csv.into_inner().map_err(|e|e.to_string())?),("软元件引用.json",json_bytes(json!(sites))),
         ("步骤与置复位.json",json_bytes(json!({"sfc":crate::sfc_view(p,rs),"setReset":reset,"note":"未发现STL时不编造步骤；置复位用途与报警含义须按工艺确认。"}))),
         ("静态检查.json",json_bytes(crate::validate::validate(p,cpu))),("归档证据.json",json_bytes(json!(evidence))),
@@ -304,7 +309,16 @@ pub fn verify(ws: &Workspace, path: &str, name: &str) -> Res<Value> {
         matched = Some(manifest["cpu"] == cpu && hash == sha);
         current = json!({"project":name,"cpu":cpu,"programSha256":sha})
     }
-    Ok(
-        json!({"ok":matched!=Some(false),"status":if matched==Some(false){"workspace_mismatch"}else{"verified"},"path":path,"sha256":digest(&bytes),"checkedFiles":10,"integrityVerified":true,"project":manifest["project"],"cpu":manifest["cpu"],"programSha256":hash,"evidenceCount":records.len(),"workspaceMatch":matched,"workspaceVersion":current,"signatureVerified":false,"programMatchVerified":false,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false,"acceptance":"待评定"}),
-    )
+    let mut result = json!({"ok":matched!=Some(false),"status":if matched==Some(false){"workspace_mismatch"}else{"verified"},"path":path,"sha256":digest(&bytes),"checkedFiles":10,"integrityVerified":true,"project":manifest["project"],"cpu":manifest["cpu"],"programSha256":hash,"evidenceCount":records.len(),"workspaceMatch":matched,"workspaceVersion":current,"signatureVerified":false,"programMatchVerified":false,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false,"acceptance":"待评定"});
+    if let Some(source) = info.get("sourceGxw") {
+        if !source["block"].as_str().is_some_and(|name| !name.is_empty())
+            || !source["sha256"].as_str().is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
+            })
+        {
+            return Err("归档的 GXW 来源记录无效".into());
+        }
+        result["sourceGxw"] = source.clone();
+    }
+    Ok(result)
 }

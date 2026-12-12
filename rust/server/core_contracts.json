@@ -1,0 +1,65 @@
+[
+  {
+    "name":"gx_workspace_status","title":"安装与能力","description":"检查离线读回、原生编译和本机仿真后端的可用性。",
+    "inputSchema":{"type":"object","additionalProperties":false},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
+    "name":"gx_project_read","title":"读取 GXW 程序","description":"读取 GXW 的梯形图、SFC 或 Q 系列 ST。program 使用工程中的完整块名，ST 支持搜索和续页。",
+    "inputSchema":{"type":"object","required":["path"],"additionalProperties":false,"properties":{
+      "path":{"type":"string"},"program":{"type":"string"},"query":{"type":"string"},
+      "mode":{"enum":["literal","identifier"]},"cursor":{"type":"string"},
+      "start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}
+    }},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
+    "name":"gx_gxw_patch","title":"修改已有梯形图","description":"预览或另存 FX 单 MAIN 的指令改动。dry_run 默认开启。正式保存沿用源哈希、预览 ID 和操作，填写新的 output_path。",
+    "inputSchema":{"type":"object","required":["path"],"additionalProperties":false,"properties":{
+      "path":{"type":"string"},"dry_run":{"type":"boolean","default":true},"output_path":{"type":"string"},
+      "source_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"preview_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+      "confirm":{"type":"boolean","default":false},"installation_root":{"type":"string"},
+      "start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},
+      "operations":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","required":["op","target_id"],"additionalProperties":false,"properties":{
+        "op":{"enum":["insert_before","insert_after","replace","delete"]},"target_id":{"type":"string"},"il":{"type":"string"}
+      }}}
+    }},
+    "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
+  },
+  {
+    "name":"gx_change_impact","title":"分析 GXW 改动影响","description":"比较两个 GXW 梯形图版本，核对受影响的软元件及复测条件。",
+    "inputSchema":{"type":"object","required":["before_path","after_path"],"additionalProperties":false,"properties":{
+      "before_path":{"type":"string"},"after_path":{"type":"string"},"program":{"type":"string"},
+      "limit":{"type":"integer","minimum":1,"maximum":1000}
+    }},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
+    "name":"gx_diagnose_output","title":"定位 GXW 输出条件","description":"读取已解码的梯形图并定位输出条件。可提供 snapshot，省略时读取当前虚拟 CPU 的采样。",
+    "inputSchema":{"type":"object","required":["path","device"],"additionalProperties":false,"properties":{
+      "path":{"type":"string"},"program":{"type":"string"},"device":{"type":"string"},"snapshot":{"type":"object"}
+    }},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
+    "name":"gx_simulator_session","title":"管理仿真会话","description":"确认后启动或关闭已核验的 GX Simulator2 实例，或切换虚拟 CPU 模式。",
+    "inputSchema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{
+      "action":{"enum":["start","close","set_run_mode"]},"mode":{"enum":["run","stop"]},"confirm":{"type":"boolean","default":false}
+    }},
+    "annotations":{"readOnlyHint":false,"openWorldHint":false}
+  },
+  {
+    "name":"gx_handover_export","title":"导出工程交接包","description":"从完整解码的 GXW 梯形图生成交接 ZIP，绑定源 GXW 指纹。目标 ZIP 必须是新文件。",
+    "inputSchema":{"type":"object","required":["path","output_path"],"additionalProperties":false,"properties":{
+      "path":{"type":"string"},"program":{"type":"string"},"output_path":{"type":"string"}
+    }},
+    "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
+  },
+  {
+    "name":"gx_handover_verify","title":"核验工程交接包","description":"核对交接 ZIP 的文件摘要和程序版本。可传 source_path 核验对应的原 GXW。",
+    "inputSchema":{"type":"object","required":["path"],"additionalProperties":false,"properties":{
+      "path":{"type":"string"},"source_path":{"type":"string"}
+    }},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  }
+]

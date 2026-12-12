@@ -612,21 +612,59 @@ fn program_registrations(project: &Project) -> Vec<(&str, &str, &str)> {
     rows
 }
 
-pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
-    let edit = match (
+fn edit_request(a: &Value) -> Result<Option<(BodyKind, &Value)>> {
+    match (
         a["spec"].is_null(),
         a["action_edit"].is_null(),
         a["transition_edit"].is_null(),
     ) {
-        (false, true, true) => None,
-        (true, false, true) => Some((BodyKind::Action, &a["action_edit"])),
-        (true, true, false) => Some((BodyKind::Transition, &a["transition_edit"])),
-        _ => return Err("请只提供 spec、action_edit 或 transition_edit 中的一项".into()),
+        (false, true, true) => Ok(None),
+        (true, false, true) => Ok(Some((BodyKind::Action, &a["action_edit"]))),
+        (true, true, false) => Ok(Some((BodyKind::Transition, &a["transition_edit"]))),
+        _ => Err("请只提供 spec、action_edit 或 transition_edit 中的一项".into()),
+    }
+}
+
+pub(crate) fn preview_write(a: &Value) -> Result<Value> {
+    let Some((kind, edit)) = edit_request(a)? else {
+        return preview(a);
     };
+    let mut project = Project::open(arg(a, "template_path")?)?;
+    let (_, sources) = inspect_template(&mut project);
+    let sources = sources?;
+    let target = select_body(&sources, edit, kind)?;
+    edit_blocks(&mut project, &sources, &target)?;
+    let original = &sources[&target.block];
+    let before = match target.kind {
+        BodyKind::Action => &original.actions[&target.number].body,
+        BodyKind::Transition => &original.transitions[&target.number].body,
+    };
+    let before = body_il(before)?;
+    let after = match target.replacement.as_ref() {
+        Some(replacement) => body_il(&byte_field(&json!(replacement))?)?,
+        None => before.clone(),
+    };
+    let mut result = json!({"ok":true,"valid":true,"dryRun":true,"nativeProcessCount":0,
+        "sourceSha256":project.fingerprint,"editedBlock":target.block,"kind":kind.name(),
+        "number":target.number,"beforeIl":before,"afterIl":after,"reviewNotes":target.notes});
+    if let Some(jump) = target.jump {
+        result["transitionTargetBefore"] = json!(format!("S{}", jump.previous_state));
+        result["transitionTargetAfter"] = json!(format!("S{}", jump.new_state));
+    }
+    Ok(result)
+}
+
+pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
+    let edit = edit_request(a)?;
     let start = Instant::now();
     let target = new_target(arg(a, "path")?)?;
     let template = Path::new(arg(a, "template_path")?);
     let original = fs::read(template).map_err(|e| e.to_string())?;
+    if let Some(expected) = a.get("source_sha256") {
+        if expected.as_str() != Some(gxw_reader::project::sha(&original).as_str()) {
+            return Err("原工程在预览后已变化，请重新预览".into());
+        }
+    }
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = tmp.path();
     let candidate = dir.join("input.gxw");
