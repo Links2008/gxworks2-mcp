@@ -465,7 +465,7 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     v["beforeProject"] = before.into();
     v["afterProject"] = after.into();
     v["cpuTypes"] = json!({"before":a_cpu,"after":b_cpu});
-    crate::handover::remember(&ws.project(before)?, &a_cpu, &oh, "impact", "before", &v);
-    crate::handover::remember(&ws.project(after)?, &b_cpu, &nh, "impact", "after", &v);
+    crate::handover::remember(ws, before, &a_cpu, &oh, "impact", "before", &v);
+    crate::handover::remember(ws, after, &b_cpu, &nh, "impact", "after", &v);
     Ok(v)
 }

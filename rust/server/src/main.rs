@@ -5,28 +5,38 @@ use rmcp::model::{
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, service::RequestContext};
 use serde_json::{Value, json};
 
+mod catalog;
+mod core;
 mod schema;
 mod sse;
 mod tools;
 
 struct Server {
     tools: Vec<Tool>,
+    profile: catalog::Profile,
+    evidence: gx_author::EvidenceStore,
 }
 
 impl Server {
     fn new() -> std::io::Result<Self> {
-        let tools: Vec<Tool> = serde_json::from_str(include_str!("../contracts.json"))
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let profile = catalog::Profile::from_env()?;
+        let tools = profile.tools()?;
         let mut names = std::collections::BTreeSet::new();
         for tool in &tools {
-            if !names.insert(tool.name.as_ref()) || !crate::tools::supports(&tool.name) {
+            let supported =
+                tools::supports(&tool.name) || profile.core() && core::supports(&tool.name);
+            if !names.insert(tool.name.as_ref()) || !supported {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     format!("duplicate tool or missing implementation: {}", tool.name),
                 ));
             }
         }
-        Ok(Self { tools })
+        Ok(Self {
+            tools,
+            profile,
+            evidence: Default::default(),
+        })
     }
 }
 
@@ -34,7 +44,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("gxworks2", env!("CARGO_PKG_VERSION")))
-            .with_instructions(include_str!("../instructions.txt"))
+            .with_instructions(self.profile.instructions())
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -64,9 +74,17 @@ impl ServerHandler for Server {
                 Some(json!({"field":issue.field,"expected":issue.expected})),
             ));
         }
-        let response = tokio::task::spawn_blocking(move || tools::call(&tool.name, &args))
-            .await
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let profile = self.profile;
+        let evidence = self.evidence.clone();
+        let response = tokio::task::spawn_blocking(move || {
+            if profile.core() {
+                core::call(&tool.name, &args, &evidence)
+            } else {
+                tools::call(&tool.name, &args)
+            }
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         let value = match response {
             Ok(value) => value,
             Err(message) => {

@@ -536,7 +536,10 @@ pub fn retarget_jump(
 }
 pub fn read_project(path: &str) -> Result<Value> {
     let start = Instant::now();
-    let mut p = Project::open(path)?;
+    read_open(Project::open(path)?, start)
+}
+
+pub(crate) fn read_open(mut p: Project, start: Instant) -> Result<Value> {
     if p.cpu != "FX3U/FX3UC" {
         return Err("原生 SFC 读回目前核验 FX3U/FX3UC".into());
     }

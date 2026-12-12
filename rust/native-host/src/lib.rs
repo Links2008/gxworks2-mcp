@@ -18,6 +18,15 @@ use std::{
 use tempfile::{NamedTempFile, TempDir};
 
 pub type Result<T> = std::result::Result<T, String>;
+
+pub fn preview_sfc_write(args: &Value) -> Result<Value> {
+    sfc::preview_write(args)
+}
+
+pub fn installation_status() -> Value {
+    runtime::preflight("")
+}
+
 pub const TOOLS: &[&str] = &[
     "gx_build_ladder",
     "gx_write_project",

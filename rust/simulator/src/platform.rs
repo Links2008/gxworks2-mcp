@@ -332,6 +332,39 @@ fn status_mx(mx: &mut Session) -> Result<Value> {
         json!({"ok":true,"active":true,"pid":mx.pid(),"engine":mx.engine().path,"cpuSwitch":mode,"runState":if raw==1{"run"}else{"stop"},"engineSha256":ENGINE,"physicalPlc":false}),
     )
 }
+
+pub(crate) fn installation_status(root: Option<&str>) -> Value {
+    use winreg::{
+        enums::{HKEY_CLASSES_ROOT, KEY_READ, KEY_WOW64_32KEY},
+        RegKey,
+    };
+    let mx_registered = RegKey::predef(HKEY_CLASSES_ROOT)
+        .open_subkey_with_flags(r"ActProgType.ActProgType\CLSID", KEY_READ | KEY_WOW64_32KEY)
+        .and_then(|key| key.get_value::<String, _>(""))
+        .is_ok();
+    let backend = std::env::var("GXWORKS2_SIMULATOR_BACKEND").unwrap_or_else(|_| "builtin".into());
+    let files = (|| {
+        let root = PathBuf::from(root.ok_or("未发现 GX Works2 安装根目录")?);
+        let folder = if root.join("GD2.exe").is_file() { root } else { root.join("GPPW2") };
+        for (relative, hash) in [
+            ("GD2.exe", GD2),
+            ("GX Simulator2/FXCPU/FXSimRun2.exe", ENGINE),
+            ("GX Simulator2/Common/SimManager.exe", MANAGER),
+        ] {
+            verified(&folder.join(relative), hash)?;
+        }
+        Ok::<_, String>(())
+    })();
+    let suggestion = match (files.is_ok(), backend.as_str(), mx_registered) {
+        (false, _, _) => "当前可使用离线读取和预览。仿真需要已验收的 GX Works2 引擎。",
+        (true, "mx", false) => "可切换 GXWORKS2_SIMULATOR_BACKEND=builtin，或安装 32 位 MX Component。",
+        (true, "mx" | "builtin", _) => "启动虚拟 CPU 后通过 gx_simulator_status 核对会话。",
+        _ => "将 GXWORKS2_SIMULATOR_BACKEND 设置为 builtin 或 mx。",
+    };
+    json!({"backend":backend,"engineVerified":files.is_ok(),"engineError":files.err(),
+        "mxRegistered32Bit":mx_registered,"suggestion":suggestion})
+}
+
 pub fn status() -> Result<Value> {
     match Engine::detect()? {
         None => Ok(json!({"ok":true,"active":false,"physicalPlc":false})),

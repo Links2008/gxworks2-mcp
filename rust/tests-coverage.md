@@ -10,6 +10,8 @@
 
 Rust 0.1.4 的同一 stdio 用例在本机 FX3U 双块工程上复核动作、转移条件和已有单目标跳转的定向另存，覆盖无效目标拒绝、其余块字节比对、子对象登记核对与独立重开。源码和解压包均执行该原生用例。
 
+核心档位通过 stdio、SSE 和 Streamable HTTP 发现 20 个工具。兼容档位继续核对 58 个原始契约。文件入口测试覆盖同一 GXW 的读回、条件诊断、影响分析、交接包源指纹核验，以及统一预览入口后的原生梯形图和 SFC 另存。
+
 | 原基线 | Rust 测试位置 | 核实的断言与边界 |
 |---|---|---|
 | test_ladder_native_compile | native-host/tests/ladder.rs、workspace_write.rs；native-host/src/project_tests.rs | 拒绝未确认与已存在目标、陈旧 MAIN.res、真正的编译/检查/保存/独立进程重开、两种 MAIN 流指令读回、重复线圈及不合法首条 AND 拒交。 |

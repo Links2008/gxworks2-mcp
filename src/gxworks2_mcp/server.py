@@ -849,8 +849,8 @@ def gx_gxw_inventory(path: str) -> str:
     projectdatalist.xml diffgram maps every data file (iID == inner stream id):
     MAIN.res program bodies, POU .pou bodies, task bindings, COMMENT.qcd,
     parameters and libraries. Q-family MAIN.res bodies are decoded to IL with the
-    grammar proven in re-evidence/GRAMMAR.md (verified byte-exact on a known
-    round trip); anything unverified stops with a stopReason instead of guessing.
+    grammar verified byte-exact on a known
+    round trip. Anything unverified stops with a stopReason instead of guessing.
     FX3U 原生 SFC 返回格式识别与图形诊断；完整动作、条件可用 gx_sfc_read 读取。
     未支持的记录仍明确报告读取边界，不据此认定程序为空。
     """

@@ -1,4 +1,5 @@
 use crate::{
+    handover::{EvidenceKey, EvidenceStore, LEGACY_EVIDENCE},
     il::{self, Ins},
     logic, validate, Res,
 };
@@ -15,6 +16,8 @@ use tempfile::NamedTempFile;
 
 pub struct Workspace {
     pub root: PathBuf,
+    pub(crate) evidence: EvidenceStore,
+    file_sources: std::collections::BTreeMap<String, EvidenceKey>,
 }
 fn safe_name(s: &str) -> bool {
     !s.is_empty()
@@ -171,9 +174,35 @@ pub fn install(root: &Path, files: &Files, create: bool, reset: bool) -> Res<()>
 impl Workspace {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Self {
+            evidence: LEGACY_EVIDENCE.clone(),
+            file_sources: Default::default(),
             root: std::path::absolute(root.as_ref())
                 .unwrap_or_else(|_| root.as_ref().to_path_buf()),
         }
+    }
+    pub fn file_session(root: &Path, evidence: &EvidenceStore) -> Self {
+        Self { evidence: evidence.clone(), ..Self::new(root) }
+    }
+
+    pub fn bind_source(&mut self, name: &str, path: &Path, block: &str, sha: &str) -> Res<()> {
+        let key = EvidenceKey {
+            path: path.canonicalize().map_err(|e| e.to_string())?,
+            block: block.to_owned(),
+            source_hash: sha.to_owned(),
+        };
+        self.file_sources.insert(name.to_owned(), key);
+        Ok(())
+    }
+
+    pub(crate) fn evidence_key(&self, name: &str) -> Res<EvidenceKey> {
+        if let Some(key) = self.file_sources.get(name) {
+            return Ok(key.clone());
+        }
+        Ok(EvidenceKey {
+            path: self.project(name)?.canonicalize().map_err(|e| e.to_string())?,
+            block: String::new(),
+            source_hash: String::new(),
+        })
     }
     pub fn project(&self, name: &str) -> Res<PathBuf> {
         if !safe_name(name) {

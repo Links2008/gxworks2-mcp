@@ -53,7 +53,9 @@ pub fn decode(raw: &[u8]) -> Result<String> {
     utf16(&raw[start..end])
 }
 fn snapshot(path: &str, selected: &str) -> Result<Snapshot> {
-    let mut project = Project::st_open(path)?;
+    snapshot_from_project(Project::st_open(path)?, selected)
+}
+fn snapshot_from_project(mut project: Project, selected: &str) -> Result<Snapshot> {
     let permits = project.permissions()?;
     let entries: Vec<_> = project
         .entries
@@ -244,6 +246,11 @@ impl Page {
     }
 }
 pub fn read(args: &Value) -> Result<Value> {
+    let project = Project::st_open(crate::required(args, "path")?)?;
+    read_open(args, project)
+}
+
+pub(crate) fn read_open(args: &Value, project: Project) -> Result<Value> {
     let program = crate::string(args, "program", "")?;
     let query = crate::optional_str(args, "query")?;
     let mode = crate::string(args, "mode", "literal")?;
@@ -288,7 +295,7 @@ pub fn read(args: &Value) -> Result<Value> {
     } else {
         None
     };
-    let snap = snapshot(crate::required(args, "path")?, program)?;
+    let snap = snapshot_from_project(project, program)?;
     let page = Page::new(args, json!(["read", snap.hash, program, mode, query]))?;
     if !program.is_empty() && snap.bodies.len() != 1 {
         return Err("请选择目录中唯一的完整程序名".into());

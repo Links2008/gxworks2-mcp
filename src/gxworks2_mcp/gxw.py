@@ -12,7 +12,7 @@ Verified against real files on this machine (docs/GXWORKS2_NOTES.md section 7):
                                        one stream per data file, named by iID:
                                          MAIN.res        program body (record format:
                                           POU .pou        pending reverse-engineering,
-                                                          see re-evidence/README.md)
+                                                          see docs/GXW格式与测试样本.md)
                                          COMMENT.qcd     device comments (Jet DB)
                                          *.dat/.stg/.lif other engines
 
@@ -336,7 +336,7 @@ def device_comments(project: GxwProject) -> dict[str, str]:
 # AND/ANB branch in Block1) changes the FIRST record size 20 -> 36 while every
 # later record keeps identical content at shifted offsets; and the byte-identical
 # backup file (C) produces an identical anchor table to A. Framing proof only -
-# instruction semantics are the REA task in re-evidence/README.md. Q projects
+# format coverage is recorded in docs/GXW格式与测试样本.md. Q projects
 # (MAIN.res family) use a different layout and anchor to 0 here; report that.
 
 import struct as _struct
@@ -366,7 +366,7 @@ def pou_anchors(payload: bytes) -> dict[str, Any]:
         "firstOffsets": [h["offset"] for h in hits[:12]],
         "firstSizes": [h["size"] for h in hits[:12]],
         "note": "framing evidence only; instruction grammar pending the REA task "
-        "(re-evidence/README.md)",
+        "(docs/GXW格式与测试样本.md)",
     }
 
 
