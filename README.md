@@ -31,7 +31,7 @@ GXWORKS2_MCP_TRANSPORT = "stdio"
    ```
 
 2. **修改已有工程。** 用 `gx_project_read` 核对程序。把原路径交给 `gx_gxw_patch` 获取指令 ID，再提交 `operations` 查看差异。确认后提交原操作、`source_sha256`、`preview_id` 和新 `output_path`，设置 `dry_run=false` 和 `confirm=true`。
-3. **验收虚拟 CPU。** 在 GX Works2 打开已编译的测试副本。用 `gx_simulator_session` 的 `start` 启动 GX Simulator2，再用 `set_run_mode` 将虚拟 CPU 切到 `run`。两步均需 `confirm=true`。用 `gx_simulator_verify` 检查虚拟输入和输出。
+3. **验收虚拟 CPU。** 在 GX Works2 打开第 1 步生成的测试工程。若提示工程未设置安全性检查，先核对来源和路径，再决定是否打开。向 `gx_simulator_session` 依次提交 `{"action":"start","confirm":true}` 和 `{"action":"set_run_mode","mode":"run","confirm":true}`，然后用 `gx_simulator_verify` 检查虚拟输入和输出。
 
    ```json
    {"confirm":true,"steps":[
@@ -40,13 +40,17 @@ GXWORKS2_MCP_TRANSPORT = "stdio"
    ]}
    ```
 
-`gx_diagnose_output` 可用同一 GXW 和采样值定位条件。对 `X0=1、X1=0、M20=0` 的快照，回执定位到 `OUT M20`，指出 X1 常开触点实际为 0、要求为 1。使用 `gx_handover_export` 输出带 GXW 指纹的交接包，交付前用 `gx_handover_verify` 核对。
+   在 GX Works2 1.620.0.1 的 FX 虚拟 CPU 上实测，第一步读到 `M20=0`，第二步读到 `M20=1` 并通过 200 ms 保持检查。验收完毕后，向 `gx_simulator_session` 提交 `{"action":"set_run_mode","mode":"stop","confirm":true}`，再用 `{"action":"close","confirm":true}` 关闭本次仿真。
+
+`gx_diagnose_output` 可用同一 GXW 和采样值定位条件。对 `X0=1、X1=0、M20=0` 的快照，回执定位到 `OUT M20`，指出 X1 常开触点实际为 0、要求为 1。
+
+在同一 MCP 会话中，用 `gx_handover_export` 把匹配当前工程路径、文件指纹和程序块的近期诊断及影响分析记录打包。通过 `evidenceCount` 查看收录条数，`excludedVersionRecords` 显示因版本变化排除的记录数。交付前用 `gx_handover_verify` 传入 ZIP 的 `path` 和 GXW 的 `source_path` 核对。
 
 ## 读回和维护已有程序
 
 ### SFC 预览与修改
 
-`gx_sfc_write` 的 `dry_run` 默认开启。用 `spec` 预览新顺控图。维护旧工程时，以 `action_edit` 替换动作回路，或用 `transition_edit` 修改条件与同块内的已有跳转。预览后沿用源哈希、动作或转移编号，提交新路径并设置 `dry_run=false` 和 `confirm=true`。以下是工具实际返回的 Mermaid 示例。
+`gx_sfc_write` 的 `dry_run` 默认开启。用 `spec` 预览新顺控图。维护旧工程时，以 `action_edit` 替换动作回路，或用 `transition_edit` 修改条件与同块内的已有跳转。定向另存时保留完整的原操作，把回执中的 `sourceSha256` 和 `previewId` 分别填入 `source_sha256` 和 `preview_id`，提交新 `path` 并设置 `dry_run=false` 和 `confirm=true`。源工程或操作发生变化后，请重新预览。以下是工具实际返回的 Mermaid 示例。
 
 ```mermaid
 flowchart TD

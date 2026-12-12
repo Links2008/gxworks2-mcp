@@ -92,6 +92,8 @@ fn core_contract(mut tool: Tool) -> Tool {
             fields.insert("dry_run".into(), json!({"type":"boolean","default":true}));
             fields.insert("source_sha256".into(),
                 json!({"type":"string","pattern":"^[a-f0-9]{64}$","description":"编辑已有工程时沿用预览返回的源哈希。"}));
+            fields.insert("preview_id".into(),
+                json!({"type":"string","pattern":"^[a-f0-9]{64}$","description":"定向另存时传回同一操作的 previewId。"}));
         }
         "gx_simulator_verify" => {
             schema

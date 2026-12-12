@@ -22,7 +22,15 @@
 
 当前开发包默认加载 `core` 档位的 20 个工具。用 `gx_workspace_status` 查看本机原生编译及模拟器能力，工程维护使用 `gx_project_read`、`gx_gxw_patch` 和 `gx_sfc_write`。兼容档位通过 `GXWORKS2_MCP_TOOL_PROFILE=legacy` 启用，提供 0.1.4 的 58 个工具，包括下文的工作区、独立预览、CSV 与界面入口。改档位后需重连 MCP。
 
-## 工程与通信
+## 核心档位的工程维护
+
+用 `gx_project_read` 读取 GXW。Q 系列 ST 搜索支持 `query` 和 `mode="identifier"`，翻页时沿用相同条件并传入 `cursor`。工程或条件更改会返回 `stale_cursor`。
+
+修改梯形图用 `gx_gxw_patch`，修改已有 SFC 用 `gx_sfc_write` 的 `action_edit` 或 `transition_edit`。先预览，再将 `sourceSha256` 和 `previewId` 传为 `source_sha256` 和 `preview_id`。正式保存使用同一操作、`dry_run=false` 和 `confirm=true`，指定新的梯形图 `output_path` 或 SFC `path`。
+
+同一会话中，`gx_handover_export` 可收录当前工程版本的诊断和影响分析。记录最多保留 32 条，单条结果上限 128 KiB。导出后用 `gx_handover_verify` 同时指定交接包 `path` 和源文件 `source_path`。
+
+## 兼容档位的工程与通信
 
 - 用 `gx_gxw_capabilities` 查看支持的 CPU 和格式，传 `path` 检查实际工程的可读块、访问限制和可用操作。
 - 为现有 `.gxw` 传入 `native_sfc_preflight=true` 可检查原生 SFC 模板和安装库的指纹。预检分别显示模板的缺块、多余块或扫描块不匹配，以及 GX Works2 1.620.0.1 所需原生库的匹配结果。

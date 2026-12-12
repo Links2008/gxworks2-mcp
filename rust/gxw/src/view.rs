@@ -207,27 +207,53 @@ fn program_payload(p: &mut Project, entry: &Entry) -> Result<Vec<u8>> {
     p.payload(entry)
 }
 
+fn read_st(args: &Value, project: Project) -> Result<Value> {
+    let hash = project.fingerprint.clone();
+    match st::read_open(args, project) {
+        Ok(mut value) => {
+            value["sourceSha256"] = json!(hash);
+            Ok(value)
+        }
+        Err(error) if error == "stale_cursor" => Ok(json!({
+            "ok":false,"code":"stale_cursor","error":"工程内容或查询条件已变化，请从第一页重新读取。"
+        })),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn read_file_program(args: &Value) -> Result<Value> {
+    let started = std::time::Instant::now();
     let path = crate::required(args, "path")?;
+    if !std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gxw")) {
+        return Err("请选择已有的 .gxw 文件".into());
+    }
     let mut p = Project::open(path)?;
     let name = crate::string(args, "program", "")?;
     let query = args.get("query").is_some() || args.get("cursor").is_some() || args.get("mode").is_some();
-    let selected = file_program(&p, name)?;
-    if selected.is_none() {
+    let st_cpu = ST_CPUS.contains(&p.cpu.as_str());
+    if query && st_cpu {
+        return read_st(args, p);
+    }
+    let Some(entry) = file_program(&p, name)? else {
+        if !query && p.cpu == "FX3U/FX3UC" {
+            let permits = p.permissions()?;
+            let sources: Vec<_> = p.entries.iter()
+                .filter(|e| !e.scrap && e.name.ends_with(".Program.pou") && permits.contains(&e.id))
+                .cloned().collect();
+            if sources.iter().any(|e| p.payload(e).is_ok_and(|raw| sfc::is_source(&raw))) {
+                let hash = p.fingerprint.clone();
+                let mut report = sfc::read_open(p, started)?;
+                report["sourceSha256"] = json!(hash);
+                return Ok(report);
+            }
+        }
         let programs = program_capabilities(&mut p);
-        if query && programs.iter().any(|row| row["format"] == "structured-text") {
-            return st::read(args);
-        }
-        if !query && programs.iter().any(|row| row["format"] == "native-sfc-graph") {
-            return sfc::read_project(path);
-        }
         return Ok(json!({"ok":!query,"path":path,"cpu":p.cpu,"sourceSha256":p.fingerprint,
             "requiresProgram":true,"programs":programs}));
-    }
-    let entry = selected.unwrap();
+    };
     let raw = program_payload(&mut p, &entry)?;
-    if entry.kind() == "pou" && ST_CPUS.contains(&p.cpu.as_str()) && st::decode(&raw).is_ok() {
-        return st::read(args);
+    if entry.kind() == "pou" && st_cpu && st::decode(&raw).is_ok() {
+        return read_st(args, p);
     }
     if query {
         return Err("搜索和游标仅适用于 ST 源码".into());

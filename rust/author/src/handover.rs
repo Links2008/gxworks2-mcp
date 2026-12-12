@@ -10,10 +10,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{Cursor, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        LazyLock, Mutex,
+        Arc, LazyLock, Mutex,
     },
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
@@ -33,8 +33,18 @@ const FILES: [&str; 10] = [
 ];
 const MAX: u64 = 16 * 1024 * 1024;
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static EVIDENCE: LazyLock<Mutex<VecDeque<(PathBuf, Value)>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::new()));
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct EvidenceKey {
+    pub path: PathBuf,
+    pub block: String,
+    pub source_hash: String,
+}
+
+#[derive(Clone, Default)]
+pub struct EvidenceStore(Arc<Mutex<VecDeque<(EvidenceKey, Value)>>>);
+
+pub(crate) static LEGACY_EVIDENCE: LazyLock<EvidenceStore> =
+    LazyLock::new(EvidenceStore::default);
 fn unique() -> String {
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -49,14 +59,18 @@ fn unique() -> String {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-pub fn remember(root: &Path, cpu: &str, version: &str, kind: &str, role: &str, data: &Value)->Option<String> {
+pub fn remember(ws: &Workspace, name: &str, cpu: &str, version: &str, kind: &str, role: &str, data: &Value)->Option<String> {
     if serde_json::to_vec(data).map_or(true, |x| x.len() > 131072) {
         return None;
     }
-    let key = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    let key = ws.evidence_key(name).ok()?;
     let id=unique();
-    let r = json!({"id":id,"cpu":cpu,"programSha256":version,"kind":kind,"role":role,"createdUtc":chrono::Utc::now().to_rfc3339(),"result":data});
-    let mut records = EVIDENCE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = json!({"id":id,"cpu":cpu,"programSha256":version,"kind":kind,"role":role,"createdUtc":chrono::Utc::now().to_rfc3339(),"result":data});
+    if !key.source_hash.is_empty() {
+        r["sourceSha256"] = json!(key.source_hash);
+        r["block"] = json!(key.block);
+    }
+    let mut records = ws.evidence.0.lock().unwrap_or_else(|e| e.into_inner());
     if records.len() >= 32 {
         records.pop_front();
     }
@@ -77,7 +91,7 @@ fn io_cell(s: String) -> String {
     }
 }
 pub fn export(
-    root: &Path,
+    ws: &Workspace,
     name: &str,
     cpu: &str,
     p: &[Ins],
@@ -92,14 +106,14 @@ pub fn export(
     let now = chrono::Utc::now().to_rfc3339();
     let il = il::render(p);
     let version = digest(il.as_bytes());
-    let key = root.canonicalize().map_err(|e| e.to_string())?;
+    let root = ws.project(name)?;
+    let key = ws.evidence_key(name)?;
     let (evidence, excluded) = {
-        let guard = EVIDENCE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = ws.evidence.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut matching = vec![];
         let mut excluded = 0;
-        for (k, v) in guard.iter().filter(|(k, _)| k == &key) {
-            let _ = k;
-            if v["cpu"] == cpu && v["programSha256"] == version {
+        for (k, v) in guard.iter().filter(|(k, _)| k.path == key.path && k.block == key.block) {
+            if k.source_hash == key.source_hash && v["cpu"] == cpu && v["programSha256"] == version {
                 matching.push(v.clone())
             } else {
                 excluded += 1
@@ -107,7 +121,7 @@ pub fn export(
         }
         (matching, excluded)
     };
-    let comments = workspace::device_comments(root)?;
+    let comments = workspace::device_comments(&root)?;
     let mut labels = BTreeMap::new();
     for (n, label) in &comments {
         if let Some(k) = crate::validate::canonical(n) {
@@ -317,6 +331,10 @@ pub fn verify(ws: &Workspace, path: &str, name: &str) -> Res<Value> {
             })
         {
             return Err("归档的 GXW 来源记录无效".into());
+        }
+        if records.iter().any(|record| record["block"] != source["block"]
+            || record["sourceSha256"] != source["sha256"]) {
+            return Err("归档证据与 GXW 程序块或文件版本不一致".into());
         }
         result["sourceGxw"] = source.clone();
     }

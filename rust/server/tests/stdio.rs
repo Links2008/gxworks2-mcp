@@ -202,6 +202,23 @@ fn core_file_tools_share_a_source_without_a_workspace_project() {
     assert_eq!(verified["integrityVerified"], true, "{verified}");
     assert_eq!(verified["sourceMatch"], true, "{verified}");
     assert_eq!(&verified["sourceGxw"]["sha256"], sha);
+    assert_eq!(verified["evidenceCount"], 3, "{verified}");
+    let copy = dir.path().join("同内容副本.gxw");
+    std::fs::copy(&source, &copy).unwrap();
+    let backup = client.tool(
+        11,
+        "gx_handover_export",
+        json!({"path":copy,"output_path":dir.path().join("副本.zip")}),
+    );
+    assert_eq!(backup["evidenceCount"], 0, "{backup}");
+    let mut other = Client::spawn(None, &[]);
+    other.initialize();
+    let isolated = other.tool(
+        1,
+        "gx_handover_export",
+        json!({"path":source,"output_path":dir.path().join("独立会话.zip")}),
+    );
+    assert_eq!(isolated["evidenceCount"], 0, "{isolated}");
     assert_eq!(std::fs::read(&source).unwrap(), raw);
 }
 
@@ -725,6 +742,26 @@ fn compile_save_reopen_over_stdio() {
         }),
     );
     assert_eq!(patch["ok"], true, "{patch}");
+    let audit_source = tmp.path().join("诊断原工程.gxw");
+    std::fs::copy(&out, &audit_source).unwrap();
+    let diagnosis = core.tool(
+        30,
+        "gx_diagnose_output",
+        json!({
+            "path":audit_source,"device":"M0","snapshot":{"T0":0,"M0":0}
+        }),
+    );
+    assert_eq!(diagnosis["ok"], true, "{diagnosis}");
+    std::fs::copy(&core_patch, &audit_source).unwrap();
+    let newer = core.tool(
+        31,
+        "gx_handover_export",
+        json!({
+            "path":audit_source,"output_path":tmp.path().join("改版交接.zip")
+        }),
+    );
+    assert_eq!(newer["evidenceCount"], 0, "{newer}");
+    assert_eq!(newer["excludedVersionRecords"], 1, "{newer}");
     let read = core.tool(4, "gx_project_read", json!({"path":core_patch}));
     assert!(
         read["body"]["il"]
@@ -913,6 +950,12 @@ fn compile_save_reopen_over_stdio() {
         assert!(!invalid_target.exists());
 
         let condition_file = tmp.path().join("定向修改转移.gxw");
+        let chart = core.tool(10, "gx_project_read", json!({"path":out}));
+        assert_eq!(
+            chart["sourceSha256"],
+            gxw_reader::project::sha(&original_gxw)
+        );
+        assert_eq!(chart["topologyVerified"], true);
         let saved = client.tool(
             20,
             "gx_sfc_write",
@@ -994,11 +1037,21 @@ fn compile_save_reopen_over_stdio() {
         request["confirm"] = json!(true);
         request["path"] = json!(jump_file);
         request["installation_root"] = json!(root);
+        request["preview_id"] = draft["previewId"].clone();
         request["source_sha256"] = json!("0".repeat(64));
         let stale = core.tool(6, "gx_sfc_write", request.clone());
         assert_eq!(stale["ok"], false, "{stale}");
         assert!(!jump_file.exists());
         request["source_sha256"] = draft["sourceSha256"].clone();
+        assert!(
+            draft["previewId"].as_str().is_some_and(|id| id.len() == 64),
+            "{draft}"
+        );
+        let mut changed_request = request.clone();
+        changed_request["transition_edit"]["when"] = json!("X5");
+        let changed = core.tool(9, "gx_sfc_write", changed_request);
+        assert_eq!(changed["code"], "stale_preview", "{changed}");
+        assert!(!jump_file.exists());
         let saved = core.tool(7, "gx_sfc_write", request);
         assert_eq!(saved["ok"], true, "{saved}");
         assert_eq!(saved["editedTransitionNumber"], 3);
@@ -1123,6 +1176,18 @@ fn compile_save_reopen_over_stdio() {
             }),
         );
         assert_eq!(core_st["totalOccurrences"], 12, "{core_st}");
+        assert_eq!(
+            core_st["sourceSha256"],
+            gxw_reader::project::sha(&std::fs::read(&path).unwrap())
+        );
+        let expired = core.tool(
+            11,
+            "gx_project_read",
+            json!({
+                "path":path,"query":"bDifferent","mode":"identifier","cursor":core_st["nextCursor"]
+            }),
+        );
+        assert_eq!(expired["code"], "stale_cursor", "{expired}");
         let next = client.tool(6, "gx_gxw_st_read", json!({
             "path":path,"query":"bInitialize","mode":"identifier","limit":1,"cursor":matches["nextCursor"]
         }));

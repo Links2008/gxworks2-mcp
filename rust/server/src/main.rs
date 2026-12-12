@@ -14,6 +14,7 @@ mod tools;
 struct Server {
     tools: Vec<Tool>,
     profile: catalog::Profile,
+    evidence: gx_author::EvidenceStore,
 }
 
 impl Server {
@@ -31,7 +32,11 @@ impl Server {
                 ));
             }
         }
-        Ok(Self { tools, profile })
+        Ok(Self {
+            tools,
+            profile,
+            evidence: Default::default(),
+        })
     }
 }
 
@@ -70,9 +75,10 @@ impl ServerHandler for Server {
             ));
         }
         let profile = self.profile;
+        let evidence = self.evidence.clone();
         let response = tokio::task::spawn_blocking(move || {
             if profile.core() {
-                core::call(&tool.name, &args)
+                core::call(&tool.name, &args, &evidence)
             } else {
                 tools::call(&tool.name, &args)
             }

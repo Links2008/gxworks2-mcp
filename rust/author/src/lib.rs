@@ -9,6 +9,7 @@ mod sfc;
 mod validate;
 pub mod workspace;
 pub use edits::InstructionIndex;
+pub use handover::EvidenceStore;
 pub use il::compile as rung_instructions;
 pub use il::parse as parse_il;
 pub use il::Ins as Instruction;
@@ -147,7 +148,7 @@ impl Workspace {
         let (cpu, program) = workspace::read_program(&root)?;
         let rungs = logic::build(&program, true)?;
         let sites = usage(&program, false);
-        handover::export(&root, name, &cpu, &program, &rungs, &sites, output, Some(source))
+        handover::export(self, name, &cpu, &program, &rungs, &sites, output, Some(source))
     }
 
     pub fn program_version(&self, name: &str) -> Res<(String, String)> {
@@ -175,7 +176,8 @@ impl Workspace {
             }
         };
         let id = handover::remember(
-            &self.project(name)?,
+            self,
+            name,
             cpu,
             version,
             "simulator_verify",
@@ -218,7 +220,7 @@ impl Workspace {
         sampled["atomic"] = false.into();
         result["sampling"] = sampled;
         if let Some(hash) = result["programSha256"].as_str() {
-            handover::remember(&root, &cpu, hash, "diagnostic", "current", &result);
+            handover::remember(self, name, &cpu, hash, "diagnostic", "current", &result);
         }
         Ok(result)
     }
@@ -444,7 +446,7 @@ impl Workspace {
             return analysis::trace(name, &p, &rungs, &sites, a);
         }
         if tool == "gx_handover_export" {
-            return handover::export(&root, name, &cpu, &p, &rungs, &sites, text(a, "path", "")?, None);
+            return handover::export(self, name, &cpu, &p, &rungs, &sites, text(a, "path", "")?, None);
         }
         if tool == "gx_diagnose_output" {
             let result = diagnose::diagnose(
@@ -457,7 +459,7 @@ impl Workspace {
                 a,
             )?;
             if let Some(version) = result["programSha256"].as_str() {
-                handover::remember(&root, &cpu, version, "diagnostic", "current", &result);
+                handover::remember(self, name, &cpu, version, "diagnostic", "current", &result);
             }
             return Ok(result);
         }

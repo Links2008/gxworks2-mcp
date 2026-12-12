@@ -31,7 +31,11 @@ fn update_program_routes(report: &mut Value, field: &str) {
     }
 }
 
-pub fn call(name: &str, args: &Value) -> Result<Value, String> {
+pub fn call(
+    name: &str,
+    args: &Value,
+    evidence: &gx_author::EvidenceStore,
+) -> Result<Value, String> {
     match name {
         "gx_workspace_status" => environment(),
         "gx_project_read" => {
@@ -59,26 +63,46 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
             result["dryRun"] = json!(preview);
             Ok(result)
         }
-        "gx_sfc_write" => {
-            if args["dry_run"] != false {
-                let mut result = gx_native_host::preview_sfc_write(args)?;
-                result["dryRun"] = json!(true);
-                return Ok(result);
-            }
-            if (!args["action_edit"].is_null() || !args["transition_edit"].is_null())
-                && !args["source_sha256"].is_string()
-            {
-                return Err("请先预览，再提供相同的 source_sha256".into());
-            }
-            tools::call(name, args)
-        }
+        "gx_sfc_write" => sfc_write(args),
         "gx_simulator_session" => simulator_session(args),
-        "gx_diagnose_output" => project::diagnose(args),
-        "gx_change_impact" => project::impact(args),
-        "gx_handover_export" => project::export(args),
+        "gx_diagnose_output" => project::diagnose(args, evidence),
+        "gx_change_impact" => project::impact(args, evidence),
+        "gx_handover_export" => project::export(args, evidence),
         "gx_handover_verify" => project::verify(args),
         _ => tools::call(name, args),
     }
+}
+
+fn sfc_preview_id(args: &Value, source: &str) -> String {
+    let mut input = json!({
+        "source":source, "action":args["action_edit"], "transition":args["transition_edit"]
+    });
+    input.sort_all_objects();
+    gxw_reader::project::sha(input.to_string().as_bytes())
+}
+
+fn sfc_write(args: &Value) -> Result<Value, String> {
+    let editing = !args["action_edit"].is_null() || !args["transition_edit"].is_null();
+    if args["dry_run"] != false {
+        let mut preview = gx_native_host::preview_sfc_write(args)?;
+        preview["dryRun"] = json!(true);
+        if let Some(hash) = preview["sourceSha256"].as_str() {
+            preview["previewId"] = json!(sfc_preview_id(args, hash));
+        }
+        return Ok(preview);
+    }
+    if editing {
+        let source = args["source_sha256"]
+            .as_str()
+            .ok_or("请先预览并传回 source_sha256")?;
+        if args["preview_id"] != sfc_preview_id(args, source) {
+            return Ok(
+                json!({"ok":false,"code":"stale_preview","nativeProcessCount":0,
+                "error":"预览标识缺失或与源版本、定向编辑内容不匹配，请重新预览"}),
+            );
+        }
+    }
+    tools::call("gx_sfc_write", args)
 }
 
 fn environment() -> Result<Value, String> {

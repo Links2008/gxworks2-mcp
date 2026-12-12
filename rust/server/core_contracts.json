@@ -30,7 +30,7 @@
     "name":"gx_change_impact","title":"分析 GXW 改动影响","description":"比较两个 GXW 梯形图版本，核对受影响的软元件及复测条件。",
     "inputSchema":{"type":"object","required":["before_path","after_path"],"additionalProperties":false,"properties":{
       "before_path":{"type":"string"},"after_path":{"type":"string"},"program":{"type":"string"},
-      "limit":{"type":"integer","minimum":1,"maximum":1000}
+      "limit":{"type":"integer","minimum":1,"maximum":200}
     }},
     "annotations":{"readOnlyHint":true,"openWorldHint":false}
   },
