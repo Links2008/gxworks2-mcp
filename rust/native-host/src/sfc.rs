@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use gx_author::{logic_instructions, rung_instructions, Instruction};
 use gxw_reader::{
     project::Project,
-    sfc::{body_il, source},
+    sfc::{block as read_graph, body_il, retarget_jump, source, RetargetedJump, SfcSource},
 };
 use serde_json::{json, Value};
 use std::{
@@ -15,6 +15,58 @@ use std::{
 };
 
 const SCAN: &str = "BWwCFwUEmAAEBWwCHQUEmQAEBWICAAUEmAAEBWwBCgU=";
+const SFC_POUS: [&str; 2] = ["Block.Program.pou", "Block1.Program.pou"];
+const TEMPLATE_BLOCKS: [&str; 3] = [SFC_POUS[0], SFC_POUS[1], "MAIN.res"];
+
+pub(crate) fn inspect_template(p: &mut Project) -> (Value, Result<BTreeMap<String, SfcSource>>) {
+    let active: Vec<_> = p
+        .entries
+        .iter()
+        .filter(|entry| !entry.scrap && matches!(entry.kind(), "pou" | "program"))
+        .cloned()
+        .collect();
+    let names: BTreeSet<_> = active.iter().map(|entry| entry.name.as_str()).collect();
+    let required = BTreeSet::from(TEMPLATE_BLOCKS);
+    let missing: Vec<_> = required.difference(&names).copied().collect();
+    let extra: Vec<_> = names.difference(&required).copied().collect();
+    let distinct_ids = active
+        .iter()
+        .map(|entry| &entry.id)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let sources = (|| {
+        if p.cpu != "FX3U/FX3UC" {
+            return Err("原生 SFC 模板需要 FX3U/FX3UC CPU".into());
+        }
+        if !missing.is_empty() || !extra.is_empty() {
+            return Err("模板程序块和已验证的双块 FX3U/FX3UC 形状不匹配".into());
+        }
+        if active.len() != names.len() || active.len() != distinct_ids {
+            return Err("原生 SFC 模板含重复的程序名或数据流".into());
+        }
+        let permits = project::editable(p)?;
+        let mut sources = BTreeMap::new();
+        for entry in active.iter().filter(|entry| entry.kind() == "pou") {
+            if !permits.contains(&entry.id) {
+                return Err(format!("{} 的原生访问权限受限", entry.name));
+            }
+            let parsed = source(&p.payload(entry)?)
+                .map_err(|error| format!("{} 读取失败：{error}", entry.name))?;
+            if entry.name == "Block1.Program.pou" && STANDARD.encode(&parsed.graph) != SCAN {
+                return Err("Block1.Program.pou 的连续扫描块图形不匹配".into());
+            }
+            sources.insert(entry.name.clone(), parsed);
+        }
+        Ok(sources)
+    })();
+    let mut report = json!({"cpu":p.cpu,"ready":sources.is_ok(),"requiredBlocks":TEMPLATE_BLOCKS,
+        "presentBlocks":names,"missingBlocks":missing,"extraBlocks":extra});
+    if let Err(error) = &sources {
+        report["error"] = json!(error);
+    }
+    (report, sources)
+}
+
 fn fields(v: &Value, allowed: &[&str]) -> Result<()> {
     if v.as_object()
         .is_none_or(|o| o.keys().any(|k| !allowed.contains(&k.as_str())))
@@ -276,6 +328,214 @@ fn byte_field(v: &Value) -> Result<Vec<u8>> {
         .map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyKind {
+    Action,
+    Transition,
+}
+impl BodyKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Action => "action",
+            Self::Transition => "transition",
+        }
+    }
+}
+
+struct BodyEdit {
+    block: String,
+    kind: BodyKind,
+    number: usize,
+    replacement: Option<String>,
+    jump: Option<RetargetedJump>,
+    notes: Vec<Value>,
+}
+
+fn body_source_preserved(original: &SfcSource, saved: &SfcSource, edit: &BodyEdit) -> bool {
+    if original.header != saved.header
+        || original.cache != saved.cache
+        || original.tail != saved.tail
+    {
+        return false;
+    }
+    match edit.kind {
+        BodyKind::Action => {
+            original.transitions == saved.transitions
+                && original.actions.len() == saved.actions.len()
+                && original.actions.iter().all(|(id, before)| {
+                    saved.actions.get(id).is_some_and(|after| {
+                        if *id == edit.number {
+                            before.name == after.name && before.zooms == after.zooms
+                        } else {
+                            before == after
+                        }
+                    })
+                })
+        }
+        BodyKind::Transition => {
+            original.actions == saved.actions
+                && original.transitions.len() == saved.transitions.len()
+                && original.transitions.iter().all(|(id, before)| {
+                    saved.transitions.get(id).is_some_and(|after| {
+                        if *id == edit.number {
+                            before.name == after.name
+                        } else {
+                            before == after
+                        }
+                    })
+                })
+        }
+    }
+}
+
+fn select_body(
+    sources: &BTreeMap<String, SfcSource>,
+    a: &Value,
+    kind: BodyKind,
+) -> Result<BodyEdit> {
+    let number_field = match kind {
+        BodyKind::Action => "action_number",
+        BodyKind::Transition => "transition_number",
+    };
+    bound(a)?;
+    let block = arg(a, "block")?;
+    let selected = sources
+        .get(block)
+        .ok_or("block 须为模板中的完整 SFC .Program.pou 名称")?;
+    let number = a[number_field]
+        .as_u64()
+        .filter(|n| *n <= u16::MAX as u64)
+        .ok_or_else(|| format!("{number_field} 须为有效编号"))? as usize;
+    let (replacement, notes, jump) = match kind {
+        BodyKind::Action => {
+            fields(a, &["block", number_field, "rungs"])?;
+            let (instructions, notes) = action_replacement(selected, block, number, &a["rungs"])?;
+            (Some(encode(&instructions)?), notes, None)
+        }
+        BodyKind::Transition => {
+            fields(a, &["block", number_field, "when", "to"])?;
+            if !selected.transitions.contains_key(&number) {
+                return Err(format!("{block} 中不存在转移 {number}"));
+            }
+            let replacement = a
+                .get("when")
+                .map(|when| encode(&logic_instructions(when)?))
+                .transpose()?;
+            let jump = a
+                .get("to")
+                .map(|to| retarget_jump(selected, number, usize::from(state(to)?)))
+                .transpose()?;
+            if replacement.is_none() && jump.is_none() {
+                return Err("transition_edit 需要 when 或 to".into());
+            }
+            (replacement, vec![], jump)
+        }
+    };
+    Ok(BodyEdit {
+        block: block.into(),
+        kind,
+        number,
+        replacement,
+        jump,
+        notes,
+    })
+}
+
+fn action_replacement(
+    selected: &SfcSource,
+    block: &str,
+    number: usize,
+    rungs: &Value,
+) -> Result<(Vec<Instruction>, Vec<Value>)> {
+    let target = selected
+        .actions
+        .get(&number)
+        .ok_or_else(|| format!("{block} 中不存在动作 {number}"))?;
+    let [zoom] = target.zooms.as_slice() else {
+        return Err(format!("{block} 中的动作 {number} 须有一个已登记的子对象"));
+    };
+    if selected
+        .actions
+        .values()
+        .any(|action| action.zooms.len() > 1)
+    {
+        return Err("指定块含多子段动作，原生编译暂未验证该结构".into());
+    }
+    if selected
+        .actions
+        .iter()
+        .any(|(id, action)| *id != number && action.zooms.contains(zoom))
+    {
+        return Err(format!("{block} 中的动作 {number} 与其他动作共用子对象"));
+    }
+    rung_body(rungs.as_array().ok_or("action_edit.rungs 须为列表")?)
+}
+
+fn edit_blocks(
+    p: &mut Project,
+    sources: &BTreeMap<String, SfcSource>,
+    edit: &BodyEdit,
+) -> Result<Vec<Value>> {
+    let mut plans = Vec::with_capacity(SFC_POUS.len());
+    for name in SFC_POUS {
+        let src = sources.get(name).ok_or("缺少原生模板块")?;
+        let entry = p
+            .entries
+            .iter()
+            .find(|e| !e.scrap && e.name == name)
+            .cloned()
+            .ok_or("缺少原生模板注册")?;
+        let chart = read_graph(&p.payload(&entry)?)?;
+        if chart["topologyVerified"] != true || chart["sourceReadback"] == false {
+            return Err(format!("{name} 的拓扑或动作尚未完整核验"));
+        }
+        if name == edit.block && edit.kind == BodyKind::Transition && chart["scanBlock"] == true {
+            return Err(format!("{name} 是连续扫描块，没有可编辑的 SFC 转移条件"));
+        }
+        let replacing = edit.replacement.as_ref().filter(|_| name == edit.block);
+        let graph = edit
+            .jump
+            .as_ref()
+            .filter(|_| name == edit.block)
+            .map_or(src.graph.as_slice(), |jump| &jump.graph);
+        let mut numbers = Vec::new();
+        let mut bodies = Vec::new();
+        for (index, step) in chart["steps"]
+            .as_array()
+            .ok_or("缺少 SFC 步骤")?
+            .iter()
+            .enumerate()
+        {
+            if step["number"] != index {
+                return Err(format!("{name} 的步骤编号不连续"));
+            }
+            let id = step["action"].as_u64().ok_or("缺少动作编号")? as usize;
+            let action = src.actions.get(&id).ok_or("原生动作绑定缺失")?;
+            numbers.push(id);
+            let body = replacing
+                .filter(|_| edit.kind == BodyKind::Action && id == edit.number)
+                .cloned()
+                .unwrap_or_else(|| STANDARD.encode(&action.body));
+            bodies.push(json!({"kind":"action","number":index,"body":body}));
+        }
+        if numbers.len() != src.actions.len() {
+            return Err(format!("{name} 的动作绑定并非一一对应"));
+        }
+        for (id, transition) in &src.transitions {
+            let body = replacing
+                .filter(|_| edit.kind == BodyKind::Transition && *id == edit.number)
+                .cloned()
+                .unwrap_or_else(|| STANDARD.encode(&transition.body));
+            bodies.push(json!({"kind":"transition","number":id,"body":body}));
+        }
+        plans.push(
+            json!({"name":name.trim_end_matches(".Program.pou"),"tokens":STANDARD.encode(graph),
+            "actionNumbers":numbers,"bodies":bodies}),
+        );
+    }
+    Ok(plans)
+}
+
 fn diagram_label(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut label: String = text.chars().take(96).collect();
@@ -341,7 +601,28 @@ pub(crate) fn preview(args: &Value) -> Result<Value> {
     )
 }
 
-pub fn write(a: &Value) -> Result<Value> {
+fn program_registrations(project: &Project) -> Vec<(&str, &str, &str)> {
+    let mut rows: Vec<_> = project
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && matches!(e.kind(), "pou" | "program"))
+        .map(|e| (e.name.as_str(), e.id.as_str(), e.folder.as_str()))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
+    let edit = match (
+        a["spec"].is_null(),
+        a["action_edit"].is_null(),
+        a["transition_edit"].is_null(),
+    ) {
+        (false, true, true) => None,
+        (true, false, true) => Some((BodyKind::Action, &a["action_edit"])),
+        (true, true, false) => Some((BodyKind::Transition, &a["transition_edit"])),
+        _ => return Err("请只提供 spec、action_edit 或 transition_edit 中的一项".into()),
+    };
     let start = Instant::now();
     let target = new_target(arg(a, "path")?)?;
     let template = Path::new(arg(a, "template_path")?);
@@ -351,39 +632,27 @@ pub fn write(a: &Value) -> Result<Value> {
     let candidate = dir.join("input.gxw");
     fs::write(&candidate, &original).map_err(|e| e.to_string())?;
     let mut project = Project::open(candidate.to_str().ok_or("路径无效")?)?;
-    let permits = project::editable(&mut project)?;
-    let active: Vec<_> = project
-        .entries
-        .clone()
-        .into_iter()
-        .filter(|e| !e.scrap && matches!(e.kind(), "pou" | "program"))
-        .collect();
-    let expected_names = BTreeSet::from(["Block.Program.pou", "Block1.Program.pou", "MAIN.res"]);
-    if project.cpu != "FX3U/FX3UC"
-        || active
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect::<BTreeSet<_>>()
-            != expected_names
-        || active.len() != 3
-        || project
-            .entries
-            .iter()
-            .any(|e| e.kind() == "password" && !e.scrap)
-    {
-        return Err("原生 SFC 需要未保护的双块 FX3U/FX3UC 模板".into());
-    }
-    let mut layout = graph(&a["spec"])?;
-    for block in &mut layout.blocks {
+    let (template_report, sources) = inspect_template(&mut project);
+    *failure_report = json!({"stage":"template-preflight","template":template_report});
+    let sources = sources?;
+    failure_report["stage"] = "layout".into();
+    let (mut blocks, layout, edited_body) = if let Some((kind, edit)) = edit {
+        let selection = select_body(&sources, edit, kind)?;
+        let plans = edit_blocks(&mut project, &sources, &selection)?;
+        (plans, None, Some(selection))
+    } else {
+        let mut layout = graph(&a["spec"])?;
+        (std::mem::take(&mut layout.blocks), Some(layout), None)
+    };
+    for block in &mut blocks {
         let full = format!("{}.Program.pou", block["name"].as_str().unwrap());
-        let e = active.iter().find(|e| e.name == full).unwrap();
-        if !permits.contains(&e.id) {
-            return Err("模板程序读取权限受限".into());
+        if edited_body
+            .as_ref()
+            .is_some_and(|edit| edit.block != full || edit.jump.is_none())
+        {
+            continue;
         }
-        let src = source(&project.payload(e)?)?;
-        if block["name"] == "Block1" && STANDARD.encode(&src.graph) != SCAN {
-            return Err("模板连续扫描块不匹配".into());
-        }
+        let src = sources.get(&full).ok_or("模板缺少目标 SFC 源码")?;
         let mut graph_template = Vec::new();
         for w in [
             16 + src.graph.len() + src.cache.len(),
@@ -393,31 +662,42 @@ pub fn write(a: &Value) -> Result<Value> {
         ] {
             graph_template.extend_from_slice(&(w as u32).to_le_bytes());
         }
-        graph_template.extend(src.graph);
-        graph_template.extend(src.cache);
+        graph_template.extend_from_slice(&src.graph);
+        graph_template.extend_from_slice(&src.cache);
         block["graphTemplate"] = STANDARD.encode(graph_template).into();
     }
     let before = project::streams(&mut project.inner)?;
+    failure_report["stage"] = "runtime-selection".into();
     let installed = runtime::installation(arg(a, "installation_root")?)?;
-    let native = runtime::call(
-        &installed,
-        &json!({"projectDirectory":dir,"blocks":layout.blocks}),
-    )?;
+    failure_report["stage"] = "native-compile".into();
+    let mut request = json!({"projectDirectory":dir,"blocks":blocks});
+    if let Some(edit) = &edited_body {
+        request["bodyEdit"] = json!({"block":edit.block.trim_end_matches(".Program.pou"),
+            "kind":edit.kind.name(),"number":edit.number,"writeBody":edit.replacement.is_some()});
+    }
+    let native = runtime::call(&installed, &request)?;
     if native["ok"] != true
         || native["blocks"].as_array().map(Vec::len) != Some(2)
         || native["project"]["checkStatus"] != "accepted"
         || native["project"]["compileStatus"] != "accepted"
+        || native["project"]["saveStatus"] != "saved"
     {
         return Err(native["error"]
             .as_str()
             .unwrap_or("原生图形编译回执无效")
             .into());
     }
-    verify_graph(&layout, &native["blocks"][0]["cells"])?;
+    failure_report["stage"] = "readback".into();
+    if let Some(layout) = &layout {
+        verify_graph(layout, &native["blocks"][0]["cells"])?;
+    }
     let output = dir.join("output.gxw");
     let mut saved = Project::open(output.to_str().ok_or("路径无效")?)?;
     if saved.cpu != project.cpu {
         return Err("保存后的 CPU 不符".into());
+    }
+    if edited_body.is_some() && program_registrations(&saved) != program_registrations(&project) {
+        return Err("原生保存改变了程序块的注册、数据流编号或所属目录".into());
     }
     let after = project::streams(&mut saved.inner)?;
     if before.keys().ne(after.keys()) {
@@ -429,26 +709,30 @@ pub fn write(a: &Value) -> Result<Value> {
         .map(|e| (e.id.clone(), e.name.clone()))
         .collect();
     let mut changed = BTreeSet::new();
-    for (k, bytes) in before {
-        if bytes != after[&k] {
-            let name = names.get(&k).unwrap_or(&k);
-            if !matches!(
-                name.as_str(),
-                "Block.Program.pou"
-                    | "Block1.Program.pou"
-                    | "MAIN.res"
-                    | "Param.lup"
-                    | "DeviceAssignment.dat"
-                    | "ESCompiler.stg"
-                    | "CallTree.dat"
-                    | "SystemLabel.sld"
-            ) {
+    for (k, bytes) in &before {
+        if bytes != &after[k] {
+            let name = names.get(k).unwrap_or(k);
+            let may_edit = edited_body.as_ref().map_or_else(
+                || SFC_POUS.contains(&name.as_str()),
+                |edit| name == &edit.block,
+            );
+            if !may_edit
+                && !matches!(
+                    name.as_str(),
+                    "MAIN.res"
+                        | "Param.lup"
+                        | "DeviceAssignment.dat"
+                        | "ESCompiler.stg"
+                        | "CallTree.dat"
+                        | "SystemLabel.sld"
+                )
+            {
                 return Err(format!("未知数据流改变 {name}"));
             }
             changed.insert(name.clone());
         }
     }
-    for (i, b) in layout.blocks.iter().enumerate() {
+    for (i, b) in blocks.iter().enumerate() {
         let full = format!("{}.Program.pou", b["name"].as_str().unwrap());
         let entry = saved
             .entries
@@ -457,10 +741,21 @@ pub fn write(a: &Value) -> Result<Value> {
             .cloned()
             .ok_or("保存结果缺少程序块")?;
         let actual = source(&saved.payload(&entry)?)?;
-        if actual.graph != byte_field(&native["blocks"][i]["graph"])?
-            || b["bodies"] != native["blocks"][i]["bodies"]
-        {
+        let selection = edited_body.as_ref().filter(|edit| edit.block == full);
+        let graph_matches = if let Some(jump) = selection.and_then(|edit| edit.jump.as_ref()) {
+            actual.graph == jump.graph && byte_field(&native["blocks"][i]["graph"])? == jump.graph
+        } else if edited_body.is_some() {
+            actual.graph == sources[&full].graph
+        } else {
+            actual.graph == byte_field(&native["blocks"][i]["graph"])?
+        };
+        if !graph_matches || b["bodies"] != native["blocks"][i]["bodies"] {
             return Err("图形或原生条件读回不一致".into());
+        }
+        if let Some(edit) = selection {
+            if !body_source_preserved(&sources[&full], &actual, edit) {
+                return Err(format!("{full} 的原生保存改变了子对象登记或其他源码"));
+            }
         }
         let mut n_actions = 0;
         let mut n_conditions = 0;
@@ -498,20 +793,64 @@ pub fn write(a: &Value) -> Result<Value> {
     {
         return Err("MAIN.res 与独立 SFC 转换不一致".into());
     }
-    let bytes = fs::read(output).map_err(|e| e.to_string())?;
+    let bytes = fs::read(&output).map_err(|e| e.to_string())?;
     if gxw_reader::project::sha(&bytes) != saved.fingerprint {
         return Err("SFC 文件在核验后发生改变".into());
+    }
+    let mut native_report = native["project"].clone();
+    let mut unchanged_blocks = Vec::new();
+    if let Some(edit) = &edited_body {
+        for (name, id, _) in program_registrations(&project) {
+            if SFC_POUS.contains(&name) && name != edit.block {
+                unchanged_blocks
+                    .push(json!({"name":name,"sha256":gxw_reader::project::sha(&before[id])}));
+            }
+        }
+        failure_report["stage"] = "reopen".into();
+        let hdb = project::stream(&mut saved.outer, "_hdb")?;
+        let reopened = runtime::reopen(&installed, dir, &bytes, &hdb)?;
+        native_report["reopenStatus"] = "verified".into();
+        native_report["reopenTimingsMs"] = reopened["timingsMs"].clone();
+        if let Some(warning) = reopened.get("cleanupError") {
+            native_report["reopenCleanupError"] = warning.clone();
+        }
+        if fs::read(&output).map_err(|e| e.to_string())? != bytes {
+            return Err("SFC 文件在重开验收期间发生改变".into());
+        }
     }
     if fs::read(template).map_err(|e| e.to_string())? != original {
         return Err("验收期间模板已改变".into());
     }
     publish(&target, &bytes)?;
-    let mut report = json!({"ok":true,"path":target,"sha256":gxw_reader::project::sha(&bytes),"representation":"native-sfc-graph","steps":layout.states.len(),
-        "transitions":layout.edges.len(),"sourceReadback":true,"compiledReadback":true,"nativeBindingsReadback":true,"nativeProjectCompile":native["project"],
+    let steps = blocks[0]["actionNumbers"].as_array().unwrap().len();
+    let transitions = blocks[0]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|body| body["kind"] == "transition")
+        .count();
+    let mut report = json!({"ok":true,"path":target,"sha256":gxw_reader::project::sha(&bytes),"representation":"native-sfc-graph","steps":steps,
+        "transitions":transitions,"sourceReadback":true,"compiledReadback":true,"nativeBindingsReadback":true,"nativeProjectCompile":native_report,
         "changedStreams":changed,"unrecognizedStreamsPreserved":true,"requiresProjectCompile":false,"nativeMs":native["nativeMs"],"totalMs":start.elapsed().as_secs_f64()*1000.0,
-        "computerUseCalls":0,"maxConcurrentNativeProcesses":1,"nativeProcessCount":1,"physicalPlcVerified":false});
-    if !layout.notes.is_empty() {
+        "computerUseCalls":0,"maxConcurrentNativeProcesses":1,"nativeProcessCount":if edited_body.is_some(){2}else{1},"physicalPlcVerified":false});
+    if let Some(layout) = layout.filter(|layout| !layout.notes.is_empty()) {
         report["reviewNotes"] = json!(layout.notes);
+    }
+    if let Some(edit) = edited_body {
+        report["editedBlock"] = json!(edit.block);
+        let field = match edit.kind {
+            BodyKind::Action => "editedActionNumber",
+            BodyKind::Transition => "editedTransitionNumber",
+        };
+        report[field] = json!(edit.number);
+        if let Some(jump) = edit.jump {
+            report["transitionTargetBefore"] = json!(format!("S{}", jump.previous_state));
+            report["transitionTargetAfter"] = json!(format!("S{}", jump.new_state));
+        }
+        report["unchangedBlocks"] = json!(unchanged_blocks);
+        if !edit.notes.is_empty() {
+            report["reviewNotes"] = json!({"action":edit.notes});
+        }
     }
     if let Some(warning) = native.get("cleanupError") {
         report["cleanupError"] = warning.clone();

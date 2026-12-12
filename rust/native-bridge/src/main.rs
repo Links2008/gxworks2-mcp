@@ -8,6 +8,8 @@ use std::{
 };
 
 #[cfg(all(windows, target_arch = "x86"))]
+mod fingerprints;
+#[cfg(all(windows, target_arch = "x86"))]
 mod sfc;
 #[cfg(all(windows, target_arch = "x86"))]
 mod win;
@@ -57,9 +59,12 @@ fn run() -> Result<Value> {
     if !directory.is_absolute() {
         return Err("编译器目录必须使用绝对路径".into());
     }
+    let compiler_filename = Path::new(fingerprints::FX_COMPILER.path)
+        .file_name()
+        .unwrap();
     checked_file(
-        &directory.join("ECCodeGeneratorFX2.dll"),
-        "7915fec25ecf9ab0a2a9ff7072ec23deb6187d83dbe86b885747ba29e4be99b8",
+        &directory.join(compiler_filename),
+        fingerprints::FX_COMPILER.sha256,
     )?;
     let root = directory
         .parent()

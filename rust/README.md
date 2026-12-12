@@ -23,10 +23,16 @@
 ## 工程与通信
 
 - 用 `gx_gxw_capabilities` 查看支持的 CPU 和格式，传 `path` 检查实际工程的可读块、访问限制和可用操作。
+- 为现有 `.gxw` 传入 `native_sfc_preflight=true` 可检查原生 SFC 模板和安装库的指纹。预检分别显示模板的缺块、多余块或扫描块不匹配，以及 GX Works2 1.620.0.1 所需原生库的匹配结果。
 - 修改已有 FX3U/FX3UC 单 MAIN 简单梯形图时，先用 `gx_gxw_patch_preview` 读指令 ID，再带 `operations` 审阅差异。确认差异后，把同一组操作、`sourceSha256` 和 `previewId` 传给 `gx_gxw_patch_save`，以 `source_sha256` 和 `preview_id` 传入标识，并指定 `confirm=true` 和新的 `output_path`。源工程换版后需重新预览。
 - Q03UDV/Q06UDV 的 ST 正文、标识符和行级比较使用 `gx_gxw_st_read`、`gx_gxw_st_compare`。连续取页沿用相同参数，回传 `nextCursor`。
 - FX3U/FX3UC 梯形图用 `gx_build_ladder(dry_run=true)` 预览回路并检查源码编码。用 `start`、`limit` 查看后续回路，最长串联触点数用于定位拥挤回路。提交同一份 `il` 或 `rungs`、新的 `path` 和 `confirm=true` 可原生编译、检查并独立重开。FX2N、FX3G 的校验及 CSV 交付使用 `gx_program_prepare`。
 - 原生 SFC 先把 `spec` 交给 `gx_sfc_preview`，查看 Mermaid 流程图、每步动作、转移顺序和跳转。确认后把同一份 `spec` 交给 `gx_sfc_write`，指定兼容模板和新的 `path`。动作说明保存在预览的 `actionNotes` 和保存回执的 `reviewNotes`，供审阅与交接使用。
+- 修改兼容的 FX3U/FX3UC 双块 SFC 工程时，`gx_sfc_write` 的 `action_edit` 可以替换一个已有动作的回路。按 `gx_sfc_read` 的结果填写完整 `block`、`action_number` 和替换用 `rungs`。目标动作须有独立的原生子对象。GX Works2 1.620.0.1 编译整个工程后，工具核对动作登记、SFC 图形、其余动作与转移条件及另一程序块，再独立重开另存的副本。
+- 修改已有 SFC 转移条件时，使用 `gx_sfc_write` 的 `transition_edit`。从 `gx_sfc_read` 获取完整的 `block` 和 `transitions` 中的 `transition` 编号，并以 `transition_number` 传入，`when` 填完整的新条件。原生编译另存后核对图形、连接、动作和其他转移条件。连续扫描块可以使用 `action_edit`。
+- 修改已有单目标跳转时，从 `gx_sfc_read` 获取转移编号，并用 `transition_edit.to` 填同块已登记的目标状态，如 `S20`。只填 `to` 会沿用原条件。也可同时填写 `when`，将目标和条件一起编译另存。
+- `gx_sfc_read` 分别报告 SFC 拓扑与源码读回状态。遇到有完整帧但无法识别的动作或条件时，仍返回可核对的拓扑，`bodyRead` 记录部分指令、停止偏移、原因和原始动作或条件的 SHA-256。停止偏移以该动作或条件正文为起点。
+- 同一 SFC 动作绑定多个子段时，`bodyRead.fragments` 分别显示各子段的状态、偏移和可读指令。`partialIl` 只包含第一个解码缺口之前的连续指令。
 - `plc_probe_serial` 默认后台独占用户指定的 COM 口，只读探测；`connected` 取决于实际设备响应。
 - MC 网络通信使用 `GXWORKS2_PLC_ALLOWLIST`，由操作员设置允许的精确协议、单播 IPv4 和端口。实体写入或远程控制需要 `confirm=true`、`allow_write=true` 和由操作员在服务外创建的一次性 JSON 授权。授权内容须与 `approvalRequest` 中的工具、目标及参数完全匹配。通过 `GXWORKS2_PLC_APPROVAL_FILE` 指定授权文件的绝对路径。授权在连接前消耗，远程启停另需设置 `GXWORKS2_PLC_REMOTE_CONTROL=1`。
 - GX Simulator2 的设备接口使用同目录的模拟器工作进程。默认通路已在 GX Works2 1.620W 随附的 FX 引擎上验证，可在未安装 MX Component 的环境进行虚拟输入、设备读回与批量验收。设置 `GXWORKS2_SIMULATOR_BACKEND=mx` 可使用已安装的三菱 MX Component 模拟器接口。

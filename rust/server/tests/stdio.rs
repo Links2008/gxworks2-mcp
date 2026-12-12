@@ -484,6 +484,61 @@ fn gxw_review_and_capability_over_stdio() {
 }
 
 #[test]
+fn native_sfc_preflight_explains_template_and_fingerprint_mismatches() {
+    let mut client = Client::start_with(&[]);
+    client.initialize();
+    let folder = tempfile::tempdir().unwrap();
+    let compiler = folder
+        .path()
+        .join("Easysocket/CodeGenerator/ECCodeGeneratorFX2.dll");
+    std::fs::create_dir_all(compiler.parent().unwrap()).unwrap();
+    std::fs::write(&compiler, b"unverified test library").unwrap();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/gxworks2_mcp/data/fx3u-ladder.gxw"
+    );
+    let result = client.tool(
+        1,
+        "gx_gxw_capabilities",
+        json!({"path":path,
+        "native_sfc_preflight":true,"installation_root":folder.path()}),
+    );
+    let preflight = &result["nativeSfcPreflight"];
+    assert_eq!(preflight["ready"], false, "{result}");
+    assert_eq!(
+        preflight["template"]["missingBlocks"],
+        json!(["Block.Program.pou", "Block1.Program.pou"])
+    );
+    assert_eq!(
+        preflight["template"]["extraBlocks"],
+        json!(["MAIN.Program.pou"])
+    );
+    assert_eq!(preflight["runtime"]["verifiedProfile"], "1.620.0.1");
+    assert_eq!(preflight["runtime"]["libraries"][0]["status"], "mismatch");
+    assert_eq!(preflight["nativeProcessCount"], 0);
+    let out = folder.path().join("must-not-publish.gxw");
+    let refused = client.tool(
+        2,
+        "gx_sfc_write",
+        json!({"template_path":path,"path":out,
+        "spec":{"initial":"S0","steps":[
+            {"state":"S0","transitions":[{"to":"S20","when":"X0"}]},
+            {"state":"S20","transitions":[{"to":"S0","when":"X1"}]}
+        ]},"confirm":true,"installation_root":folder.path()}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["nativeProjectCompile"]["stage"], "template-preflight",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["nativeProjectCompile"]["template"]["missingBlocks"],
+        preflight["template"]["missingBlocks"]
+    );
+    assert!(!out.exists());
+}
+
+#[test]
 #[ignore = "requires GXWORKS2_LADDER_NATIVE_TEST_ROOT and the x86 Rust bridge"]
 fn compile_save_reopen_over_stdio() {
     let root = std::env::var("GXWORKS2_LADDER_NATIVE_TEST_ROOT")
@@ -524,6 +579,17 @@ fn compile_save_reopen_over_stdio() {
 
     if let Ok(template) = std::env::var("GXWORKS2_SFC_TEST_TEMPLATE") {
         let out = tmp.path().join("顺序流程.gxw");
+        let readiness = client.tool(
+            16,
+            "gx_gxw_capabilities",
+            json!({"path":template,
+            "native_sfc_preflight":true,"installation_root":root}),
+        );
+        assert_eq!(
+            readiness["nativeSfcPreflight"]["ready"], true,
+            "{readiness}"
+        );
+        assert_eq!(readiness["nativeSfcPreflight"]["nativeProcessCount"], 0);
         let spec = json!({"initial":"S0","steps":[
             {"state":"S0","transitions":[{"to":"S20","when":"X0"},{"to":"S30","when":"X1"}]},
             {"state":"S20","actions":[{"out":"M20","logic":"X2","comment":"运行指示"}],"transitions":[{"to":"S30","when":"X3"}]},
@@ -591,6 +657,287 @@ fn compile_save_reopen_over_stdio() {
                 && p["previewTool"].is_null()),
             "{caps}"
         );
+        let program_bytes = |file: &std::path::Path, name: &str| {
+            let mut project = gxw_reader::project::Project::open(file.to_str().unwrap()).unwrap();
+            let entry = project
+                .entries
+                .iter()
+                .find(|e| !e.scrap && e.name == name)
+                .unwrap()
+                .clone();
+            project.payload(&entry).unwrap()
+        };
+        let original_gxw = std::fs::read(&out).unwrap();
+        let baseline_scan = program_bytes(&out, "Block1.Program.pou");
+        let baseline_block =
+            gxw_reader::sfc::source(&program_bytes(&out, "Block.Program.pou")).unwrap();
+        let edited_file = tmp.path().join("定向修改另一块.gxw");
+        let saved = client.tool(
+            17,
+            "gx_sfc_write",
+            json!({"confirm":true,"path":edited_file,
+            "template_path":out,"installation_root":root,"action_edit":{
+                "block":"Block.Program.pou","action_number":20,
+                "rungs":[{"out":"M21","logic":"X2"},{"out":"M22","logic":"X5"}]
+            }}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["editedBlock"], "Block.Program.pou");
+        assert_eq!(saved["nativeProjectCompile"]["errors"], 0);
+        assert_eq!(saved["nativeProjectCompile"]["warnings"], 0);
+        assert_eq!(saved["nativeProjectCompile"]["reopenStatus"], "verified");
+        assert_eq!(saved["compiledReadback"], true);
+        assert_eq!(
+            saved["unchangedBlocks"],
+            json!([{
+                "name":"Block1.Program.pou","sha256":gxw_reader::project::sha(&baseline_scan)
+            }])
+        );
+        assert_eq!(
+            program_bytes(&edited_file, "Block1.Program.pou"),
+            baseline_scan
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), original_gxw);
+        let updated_block =
+            gxw_reader::sfc::source(&program_bytes(&edited_file, "Block.Program.pou")).unwrap();
+        assert_eq!(updated_block.header, baseline_block.header);
+        assert_eq!(updated_block.graph, baseline_block.graph);
+        assert_eq!(updated_block.cache, baseline_block.cache);
+        assert_eq!(updated_block.tail, baseline_block.tail);
+        assert_eq!(updated_block.actions.len(), baseline_block.actions.len());
+        for (number, before) in &baseline_block.actions {
+            let after = &updated_block.actions[number];
+            assert_eq!(after.name, before.name, "action {number} registration");
+            assert_eq!(
+                after.zooms, before.zooms,
+                "action {number} child registration"
+            );
+            if *number == 20 {
+                assert_ne!(after.body.len(), before.body.len());
+            } else {
+                assert_eq!(after.body, before.body, "action {number} body");
+            }
+        }
+        assert_eq!(
+            updated_block.transitions.len(),
+            baseline_block.transitions.len()
+        );
+        for (number, before) in &baseline_block.transitions {
+            let after = &updated_block.transitions[number];
+            assert_eq!(after.name, before.name, "transition {number} registration");
+            assert_eq!(after.body, before.body, "transition {number} body");
+        }
+        let readback = client.tool(18, "gx_sfc_read", json!({"path":edited_file}));
+        assert_eq!(readback["topologyVerified"], true, "{readback}");
+        let changed = readback["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Block.Program.pou")
+            .unwrap();
+        assert_eq!(changed["transitions"], block["transitions"]);
+        let updated = changed["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["action"] == 20)
+            .unwrap();
+        assert_eq!(updated["il"], "LD X2\nOUT M21\nLD X5\nOUT M22");
+        let invalid_target = tmp.path().join("无效目标.gxw");
+        let rejected = client.tool(
+            19,
+            "gx_sfc_write",
+            json!({"confirm":true,"path":invalid_target,
+            "template_path":out,"installation_root":root,"action_edit":{
+                "block":"Block2.Program.pou","action_number":20,
+                "rungs":[{"out":"M21","logic":"X2"}]
+            }}),
+        );
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert!(!invalid_target.exists());
+
+        let condition_file = tmp.path().join("定向修改转移.gxw");
+        let saved = client.tool(
+            20,
+            "gx_sfc_write",
+            json!({"confirm":true,"path":condition_file,
+            "template_path":out,"installation_root":root,"transition_edit":{
+                "block":"Block.Program.pou","transition_number":0,
+                "when":{"and":["X0",{"not":"X6"}]}
+            }}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["editedBlock"], "Block.Program.pou");
+        assert_eq!(saved["editedTransitionNumber"], 0);
+        assert_eq!(saved["nativeProjectCompile"]["errors"], 0);
+        assert_eq!(saved["nativeProjectCompile"]["warnings"], 0);
+        assert_eq!(saved["nativeProjectCompile"]["reopenStatus"], "verified");
+        assert_eq!(saved["compiledReadback"], true);
+        assert_eq!(
+            program_bytes(&condition_file, "Block1.Program.pou"),
+            baseline_scan
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), original_gxw);
+        let changed_conditions =
+            gxw_reader::sfc::source(&program_bytes(&condition_file, "Block.Program.pou")).unwrap();
+        assert_eq!(changed_conditions.header, baseline_block.header);
+        assert_eq!(changed_conditions.graph, baseline_block.graph);
+        assert_eq!(changed_conditions.cache, baseline_block.cache);
+        assert_eq!(changed_conditions.tail, baseline_block.tail);
+        assert!(changed_conditions.actions == baseline_block.actions);
+        assert_eq!(
+            changed_conditions.transitions.len(),
+            baseline_block.transitions.len()
+        );
+        for (number, before) in &baseline_block.transitions {
+            let after = &changed_conditions.transitions[number];
+            assert_eq!(after.name, before.name, "transition {number} registration");
+            if *number == 0 {
+                assert_eq!(
+                    gxw_reader::sfc::body_il(&after.body).unwrap(),
+                    "LD X0\nANI X6"
+                );
+            } else {
+                assert_eq!(after.body, before.body, "transition {number} body");
+            }
+        }
+        let unused_transition = tmp.path().join("无效转移编号.gxw");
+        let rejected = client.tool(
+            21,
+            "gx_sfc_write",
+            json!({"confirm":true,"path":unused_transition,
+            "template_path":out,"installation_root":root,"transition_edit":{
+                "block":"Block.Program.pou","transition_number":600,
+                "when":"X0"
+            }}),
+        );
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert!(!unused_transition.exists());
+        let scan_transition = tmp.path().join("扫描块转移.gxw");
+        let rejected = client.tool(
+            22,
+            "gx_sfc_write",
+            json!({"confirm":true,"path":scan_transition,
+            "template_path":out,"installation_root":root,"transition_edit":{
+                "block":"Block1.Program.pou","transition_number":0,"when":"X0"
+            }}),
+        );
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert!(!scan_transition.exists());
+
+        let jump_file = tmp.path().join("定向修改跳转.gxw");
+        let before_jump = std::fs::read(&condition_file).unwrap();
+        let saved = client.tool(
+            23,
+            "gx_sfc_write",
+            json!({"confirm":true,"path":jump_file,
+            "template_path":condition_file,"installation_root":root,"transition_edit":{
+                "block":"Block.Program.pou","transition_number":3,"to":"S20"
+            }}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["editedTransitionNumber"], 3);
+        assert_eq!(saved["transitionTargetBefore"], "S0");
+        assert_eq!(saved["transitionTargetAfter"], "S20");
+        assert_eq!(saved["nativeProjectCompile"]["errors"], 0);
+        assert_eq!(saved["nativeProjectCompile"]["warnings"], 0);
+        assert_eq!(saved["nativeProjectCompile"]["reopenStatus"], "verified");
+        assert_eq!(saved["compiledReadback"], true);
+        assert_eq!(std::fs::read(&condition_file).unwrap(), before_jump);
+        assert_eq!(
+            program_bytes(&jump_file, "Block1.Program.pou"),
+            baseline_scan
+        );
+        let jump_body = program_bytes(&jump_file, "Block.Program.pou");
+        let changed_jump = gxw_reader::sfc::source(&jump_body).unwrap();
+        assert_eq!(changed_jump.header, changed_conditions.header);
+        assert_eq!(changed_jump.cache, changed_conditions.cache);
+        assert_eq!(changed_jump.tail, changed_conditions.tail);
+        assert!(changed_jump.actions == changed_conditions.actions);
+        assert!(changed_jump.transitions == changed_conditions.transitions);
+        assert_eq!(changed_jump.graph.len(), changed_conditions.graph.len());
+        assert_eq!(
+            changed_jump
+                .graph
+                .iter()
+                .zip(&changed_conditions.graph)
+                .filter(|(new, old)| new != old)
+                .count(),
+            1
+        );
+        let mut expected =
+            gxw_reader::sfc::block(&program_bytes(&condition_file, "Block.Program.pou")).unwrap();
+        let edge = expected["transitions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|edge| edge["transition"] == 3)
+            .unwrap();
+        assert_eq!(edge["source"], 2);
+        assert_eq!(edge["target"], 0);
+        assert_eq!(edge["whenIl"], "LD X4");
+        edge["target"] = json!(1);
+        assert_eq!(gxw_reader::sfc::block(&jump_body).unwrap(), expected);
+
+        let combined_file = tmp.path().join("一起修改目标与条件.gxw");
+        let saved = client.tool(
+            24,
+            "gx_sfc_write",
+            json!({"confirm":true,"path":combined_file,
+            "template_path":jump_file,"installation_root":root,"transition_edit":{
+                "block":"Block.Program.pou","transition_number":3,"to":"S0",
+                "when":{"and":["X4",{"not":"X7"}]}
+            }}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["transitionTargetBefore"], "S20");
+        assert_eq!(saved["transitionTargetAfter"], "S0");
+        assert_eq!(saved["nativeProjectCompile"]["reopenStatus"], "verified");
+        assert_eq!(saved["compiledReadback"], true);
+        assert_eq!(
+            program_bytes(&combined_file, "Block1.Program.pou"),
+            baseline_scan
+        );
+        let combined =
+            gxw_reader::sfc::source(&program_bytes(&combined_file, "Block.Program.pou")).unwrap();
+        assert_eq!(combined.graph, changed_conditions.graph);
+        assert!(combined.actions == changed_conditions.actions);
+        assert_eq!(
+            combined.transitions.len(),
+            changed_conditions.transitions.len()
+        );
+        for (number, before) in &changed_conditions.transitions {
+            let after = &combined.transitions[number];
+            assert_eq!(after.name, before.name, "transition {number} registration");
+            if *number == 3 {
+                assert_eq!(
+                    gxw_reader::sfc::body_il(&after.body).unwrap(),
+                    "LD X4\nANI X7"
+                );
+            } else {
+                assert_eq!(after.body, before.body, "transition {number} body");
+            }
+        }
+
+        let invalid_jump_file = tmp.path().join("无效跳转.gxw");
+        for (id, number, destination, error) in
+            [(25, 3, "S500", "同一块"), (26, 0, "S30", "单目标跳转")]
+        {
+            let rejected = client.tool(
+                id,
+                "gx_sfc_write",
+                json!({"confirm":true,"path":invalid_jump_file,
+                "template_path":condition_file,"installation_root":root,"transition_edit":{
+                    "block":"Block.Program.pou","transition_number":number,"to":destination
+                }}),
+            );
+            assert_eq!(rejected["ok"], false, "{rejected}");
+            assert!(
+                rejected["error"].as_str().unwrap().contains(error),
+                "{rejected}"
+            );
+            assert!(!invalid_jump_file.exists());
+        }
     }
     if let Some(q_dir) = std::env::var_os("GXW_REAL_Q_DIR") {
         let path = std::path::PathBuf::from(&q_dir).join("ChangeMapping_Q_a.gxw");

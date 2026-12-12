@@ -2,6 +2,7 @@
 //! original native adapter and local type library. See third-party/README.md.
 use crate::{
     checked_file,
+    fingerprints::{COMPILER_ADAPTER, GX_WORKS2_VERSION, PROJECT_OPERATION, WORKSPACE},
     win::{self, P},
     Result,
 };
@@ -193,8 +194,17 @@ pub struct Body {
 }
 pub struct Block {
     pub name: String,
-    pub graph: Vec<u8>,
-    pub bodies: Vec<Body>,
+    pub change: BlockChange,
+}
+pub enum BlockChange {
+    Rebuild {
+        graph: Vec<u8>,
+        bodies: Vec<Body>,
+    },
+    EditExisting {
+        graph: Option<Vec<u8>>,
+        body: Option<Body>,
+    },
 }
 fn put(ws: P, id: Id, data: &[u8]) -> Result<()> {
     if !(4..=1_048_576).contains(&data.len())
@@ -212,9 +222,25 @@ fn put(ws: P, id: Id, data: &[u8]) -> Result<()> {
     call!(ws,68,"Edited",Id=>id,i32=>1)?;
     call!(ws,1560,"CompileChanged",Id=>id,i32=>1)
 }
+
+fn put_child(ws: P, owner: Id, child: &Body) -> Result<()> {
+    let mut zoom = Id::default();
+    call!(ws,3004,"GetZoom",Id=>owner,i32=>if child.action{2}else{1},i32=>child.number,*mut Id=>&mut zoom)?;
+    if zoom.0 == [0; 12] {
+        return Err("未找到已注册的原生子对象".into());
+    }
+    put(ws, zoom, &child.data)
+}
+
+fn put_graph(ws: P, project: Id, name: P, graph: &[u8]) -> Result<()> {
+    let mut body = Id::default();
+    call!(ws,1784,"FindBody",Id=>project,i32=>32,P=>name,*mut Id=>&mut body)?;
+    put(ws, body, graph)
+}
+
 fn edit(ws: P, id: Id, blocks: &[Block], strings: &mut win::Strings) -> Result<()> {
     for block in blocks {
-        let (mut owner, mut body) = (Id::default(), Id::default());
+        let mut owner = Id::default();
         let mut kind = 0;
         let name = strings.add(&block.name)?;
         call!(ws,1784,"FindOwner",Id=>id,i32=>26,P=>name,*mut Id=>&mut owner)?;
@@ -222,7 +248,18 @@ fn edit(ws: P, id: Id, blocks: &[Block], strings: &mut win::Strings) -> Result<(
         if kind != 60 {
             return Err("目标不是原生 SFC 块".into());
         }
-        call!(ws,1784,"FindBody",Id=>id,i32=>32,P=>name,*mut Id=>&mut body)?;
+        let (graph, bodies) = match &block.change {
+            BlockChange::Rebuild { graph, bodies } => (graph, bodies),
+            BlockChange::EditExisting { graph, body } => {
+                if let Some(graph) = graph {
+                    put_graph(ws, id, name, graph)?;
+                }
+                if let Some(child) = body {
+                    put_child(ws, owner, child)?;
+                }
+                continue;
+            }
+        };
         for i in 0..1024 {
             let mut found = false;
             for child in children(ws, owner)? {
@@ -240,13 +277,11 @@ fn edit(ws: P, id: Id, blocks: &[Block], strings: &mut win::Strings) -> Result<(
                 return Err("子对象清理超界".into());
             }
         }
-        put(ws, body, &block.graph)?;
-        for child in &block.bodies {
+        put_graph(ws, id, name, graph)?;
+        for child in bodies {
             let mut created = Id::default();
-            let mut zoom = Id::default();
             call!(ws,3000,"CreateZoom",Id=>owner,i32=>if child.action{0}else{1},i32=>child.number,*mut Id=>&mut created)?;
-            call!(ws,3004,"GetZoom",Id=>owner,i32=>if child.action{2}else{1},i32=>child.number,*mut Id=>&mut zoom)?;
-            put(ws, zoom, &child.data)?;
+            put_child(ws, owner, child)?;
         }
     }
     Ok(())
@@ -259,23 +294,13 @@ pub fn run(
     reopen: bool,
     receipt: &mut Value,
 ) -> Result<()> {
-    let libs = root.join("DNaviZero/DataAbsorber");
-    let ws_dll = libs.join("DZDataABS_Workspace.dll");
-    let op_dll = libs.join("DZDataABS_ProjectOperation.dll");
-    let build_dll = libs.join("DZDataABS_CompilerAdapter.dll");
-    checked_file(
-        &ws_dll,
-        "820ec5587ac623fe688808cbe811a44247d73bda51fb4dae53dc75a1ad85e0a3",
-    )?;
-    checked_file(
-        &op_dll,
-        "7fc8b9e41c5741125a39b6cd208bfba07aba4da2909ca6b74e66d612a07e7d81",
-    )?;
-    checked_file(
-        &build_dll,
-        "2e837de5b23819f65e1f88815fe4d544cc37bc041d1275f1f421d6b1d0f90fad",
-    )?;
-    receipt["workspaceVersion"] = "1.620.0.1".into();
+    let ws_dll = root.join(WORKSPACE.path);
+    let op_dll = root.join(PROJECT_OPERATION.path);
+    let build_dll = root.join(COMPILER_ADAPTER.path);
+    checked_file(&ws_dll, WORKSPACE.sha256)?;
+    checked_file(&op_dll, PROJECT_OPERATION.sha256)?;
+    checked_file(&build_dll, COMPILER_ADAPTER.sha256)?;
+    receipt["workspaceVersion"] = GX_WORKS2_VERSION.into();
     let ladder = blocks.is_none();
     let local = std::env::var_os("LOCALAPPDATA").ok_or("缺少 LOCALAPPDATA")?;
     let base = Path::new(&local).join("MITSUBISHI/SWnDN-GPPW2/Project/DZTempData");
@@ -292,7 +317,7 @@ pub fn run(
         owned.to_str().ok_or("临时目录名称无效")?,
     )
     .map_err(|e| e.to_string())?;
-    win::dll_dir(&libs)?;
+    win::dll_dir(ws_dll.parent().ok_or("原生工作区路径无效")?)?;
     win::initialize()?;
     let mut strings = win::Strings::new();
     let init = Instant::now();

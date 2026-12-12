@@ -8,6 +8,8 @@
 
 发布环境额外覆盖两种实际故障条件。第一种是在独立工作目录清除安装根和 x86 CommonFiles 环境变量，本机注册表发现、编译和冷重开均通过。第二种是厂商先回收 owner 文件再移除 PID 目录：Rust 只观察已确认范围内的 PID，最多等待 750ms，持续存在的无标记目录保留并报告清理问题。原生诊断、保存及冷重开有各自独立回执。共享构建目录下的 `compile_save_reopen_over_stdio` 已用真实 stdio 复验。
 
+Rust 0.1.4 的同一 stdio 用例在本机 FX3U 双块工程上复核动作、转移条件和已有单目标跳转的定向另存，覆盖无效目标拒绝、其余块字节比对、子对象登记核对与独立重开。源码和解压包均执行该原生用例。
+
 | 原基线 | Rust 测试位置 | 核实的断言与边界 |
 |---|---|---|
 | test_ladder_native_compile | native-host/tests/ladder.rs、workspace_write.rs；native-host/src/project_tests.rs | 拒绝未确认与已存在目标、陈旧 MAIN.res、真正的编译/检查/保存/独立进程重开、两种 MAIN 流指令读回、重复线圈及不合法首条 AND 拒交。 |
@@ -38,4 +40,4 @@
 | test_fx_serial、test_serial_probe、test_ports | server/src/tools/serial.rs、device.rs、mc.rs、approval.rs；server/tests/stdio.rs | 后台固定读帧和校验，验证无响应回退、拒绝或忙时停止、无效参数不打开设备。实际 localhost 替身验证读写、启停状态读回、拒绝配置与一次性授权，两个线程不能重复消耗同一授权。真实串口和设备暂停等待现场验收。 |
 | test_skill_library | server/src/tools.rs；server/tests/stdio.rs | 固定技能白名单、未知名称拒绝，独立 stdio 读取后复算 SHA-256。 |
 | test_simulator、test_simulator_stdio | simulator/tests/contracts.rs、isolated.rs | 可控替身覆盖数值解码、脉冲、预检和约束。独立桌面使用实装 FX Simulator2 及 x86 Rust 进程完成启动与传输，X0 切换驱动 M32、X1 按键保持及释放读回，验证允许/禁止的时序组合及版本绑定归档。省略诊断快照时从同一虚拟实例取数，读回 STOP 状态后正常退出。默认路径无需 MX Component。 |
-| test_stdio_e2e | server/tests/stdio.rs、sse.rs；native-host/tests/ladder.rs、sfc.rs | 55 个 MCP 工具发现及参数结构、stdio、SSE、Streamable HTTP。解压后的 EXE 实际完成工作区修改、原生编译与读回、Q 系列 ST 分页及回环授权。HTTP 测试包含异源请求拒绝。 |
+| test_stdio_e2e | server/tests/stdio.rs、sse.rs；native-host/tests/ladder.rs、sfc.rs | 58 个 MCP 工具发现及参数结构、stdio、SSE、Streamable HTTP。解压后的 EXE 实际完成工作区修改、原生编译与读回、Q 系列 ST 分页及回环授权。HTTP 测试包含异源请求拒绝。 |
