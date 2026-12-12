@@ -1,4 +1,7 @@
-use crate::{arg, ladder, project, token, Result};
+use crate::{
+    arg, fingerprints::GX_WORKS2_VERSION as GX_VERSION, ladder, project, runtime, sfc, token,
+    Result,
+};
 use gx_author::{parse_il, validate_instructions, Instruction, InstructionIndex};
 use gxw_reader::{
     program_capabilities,
@@ -8,7 +11,6 @@ use gxw_reader::{
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-const GX_VERSION: &str = "1.620.0.1";
 const PREVIEW_TOOL: &str = "gx_gxw_patch_preview";
 const SAVE_TOOL: &str = "gx_gxw_patch_save";
 
@@ -140,7 +142,11 @@ pub(crate) fn save(args: &Value, report: &mut Value) -> Result<Value> {
 
 pub(crate) fn capabilities(args: &Value) -> Result<Value> {
     let path = arg(args, "path")?;
+    let check_native_sfc = args["native_sfc_preflight"] == true;
     if path.is_empty() {
+        if check_native_sfc {
+            return Err("原生 SFC 模板预检需要提供实际 .gxw 文件路径".into());
+        }
         return Ok(
             json!({"ok":true,"readOnly":true,"inventoryTool":"gx_gxw_inventory","profiles":[
                 {"format":"simple-ladder","cpus":["FX3U/FX3UC"],"readTool":"gx_gxw_open",
@@ -166,8 +172,13 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
             }
         }
     }
-    Ok(
-        json!({"ok":true,"readOnly":true,"path":source.path,"cpu":source.cpu,
-        "sourceSha256":source.fingerprint,"programs":rows}),
-    )
+    let mut result = json!({"ok":true,"readOnly":true,"path":source.path,"cpu":source.cpu,
+        "sourceSha256":source.fingerprint,"programs":rows});
+    if check_native_sfc {
+        let (template, _) = sfc::inspect_template(&mut source);
+        let runtime = runtime::preflight(arg(args, "installation_root")?);
+        result["nativeSfcPreflight"] = json!({"ready":template["ready"]==true && runtime["ready"]==true,
+            "template":template,"runtime":runtime,"nativeProcessCount":0,"computerUseCalls":0});
+    }
+    Ok(result)
 }

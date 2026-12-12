@@ -3,7 +3,7 @@
 为三菱 GX Works2 提供梯形图和 SFC 编写、原生 `.gxw` 读写、模拟器验收和工程交接的 MCP 服务器。
 
 [![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust 0.1.3](https://img.shields.io/badge/Rust-0.1.3-CE422B?logo=rust)](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.3)
+[![Rust 0.1.4](https://img.shields.io/badge/Rust-0.1.4-CE422B?logo=rust)](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4)
 [![Windows native](https://img.shields.io/badge/Native-Windows-0078D4)](#支持范围)
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-7C3AED)](#接入-ai-客户端)
 [![GX Works2 verified](https://img.shields.io/badge/GX_Works2-1.620_verified-00875A)](docs/原生SFC_1620验证.md)
@@ -13,21 +13,20 @@
 
 核心链路已在 **Windows + GX Works2 1.620 + FX3U/FX3UC** 的限定环境验证。AI 负责理解工艺和编写逻辑，MCP 负责确定性操作、检查与证据留存。第三方独立项目，与三菱电机无隶属关系。
 
-[Rust 0.1.3 下载](#rust-013) · [Codex 接入](#codex-接入) · [实体 PLC 访问](#实体-plc-访问) · [工具导航](#工具导航) · [验证与开发](#验证与开发) · [版本发布页](https://github.com/Links2008/gxworks2-mcp/releases)
+[Rust 0.1.4 下载](#rust-014) · [Codex 接入](#codex-接入) · [实体 PLC 访问](#实体-plc-访问) · [工具导航](#工具导航) · [验证与开发](#验证与开发) · [版本发布页](https://github.com/Links2008/gxworks2-mcp/releases)
 
-## Rust 0.1.3
+## Rust 0.1.4
 
-**[下载 Windows x64 便携包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.1.3/GXWorks2-MCP-Rust-0.1.3-Windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.3)
+**[下载 Windows x64 便携包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.1.4/GXWorks2-MCP-Rust-0.1.4-Windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4)
 
 Rust 便携版解压即可通过 Windows EXE 运行，无需 Python 或 Cargo。原生编译与仿真需要本机兼容的 GX Works2。[Rust 版运行与打包说明](rust/README.md)
 
-### 0.1.3 升级点
+### 0.1.4 升级点
 
-- **工具增至 58 个。** 使用简洁的中文标题和说明，参数报错可定位到具体字段。
-- **梯形图从预览直达原生交付。** `gx_build_ladder` 可预览回路与注释，确认后沿用同一份 IL 或回路完成编译、检查、另存和独立重开。
-- **SFC 预览和生成共用 `spec`。** 核对每步动作、转移条件和分支优先级后，可直接提交原生编译。
-- **已有 GXW 工程可按版本维护。** FX3U/FX3UC 单 MAIN 支持差异审阅后另存。Q03UDV/Q06UDV 的 ST 支持标识符定位和行级比较。
-- **后台只读串口探测。** `plc_probe_serial` 可对指定 COM 口探测 FX PLC 响应。
+- **已有 SFC 可以定向修改。** `gx_sfc_write` 支持替换指定动作的回路、更新转移条件，以及修改已有单目标跳转的目标步。目标和条件可以一起提交。
+- **另存结果可独立复核。** 使用 GX Works2 后台原生编译、程序检查和独立重开，核对原工程、未编辑程序块及动作和转移登记。
+- **局部解码失败时仍能查看流程。** `gx_sfc_read` 返回可核验的步骤、连接和可读片段，并定位未知记录。补齐已核对的 FX 定位指令和 `DMOV` 操作数读取。
+- **写入前可核对模板和安装。** `gx_gxw_capabilities` 的 `native_sfc_preflight` 报告缺块、多余块、扫描块和原生库指纹。定向另存在 GX Works2 1.620.0.1 的 FX3U 双块工程上实测。
 
 [完整更新记录](CHANGELOG.md)
 
@@ -238,7 +237,7 @@ gx_handover_verify(path="C:/plc/资料包.zip", name="motor")
 
 ## 验证与开发
 
-Rust 0.1.3 通过 **91 项源码回归和 10 项解压包复测**，6 项用例按环境条件跳过。实体 PLC 的 MC 接口验证使用本机回环，实体串口仍待接线验收。[Rust 测试覆盖](rust/tests-coverage.md)
+Rust 0.1.4 通过 **97 项源码回归和 11 项解压包复测**，6 项用例按环境条件跳过。实体 PLC 的 MC 接口验证使用本机回环，实体串口仍待接线验收。[Rust 测试覆盖](rust/tests-coverage.md)
 
 ### Python 源码测试
 

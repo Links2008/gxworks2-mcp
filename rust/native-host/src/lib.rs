@@ -1,5 +1,7 @@
 //! Local-only GXW authoring and verified 32-bit compiler handoff.
 mod diagnostics;
+#[path = "../../native-bridge/src/fingerprints.rs"]
+mod fingerprints;
 mod project;
 mod review;
 mod runtime;
@@ -135,22 +137,7 @@ fn ladder(
         let (hdb, changed) = project::verify_saved(&input, &saved)?;
         report["stage"] = "reopen".into();
         report["reopenStatus"] = "failed".into();
-        let fresh = dir.join("reopen");
-        fs::create_dir(&fresh).map_err(|e| e.to_string())?;
-        fs::write(fresh.join("input.gxw"), &saved_bytes).map_err(|e| e.to_string())?;
-        let reopened = runtime::call(
-            &installed,
-            &json!({"projectDirectory":fresh,"ladderMode":"reopen"}),
-        )?;
-        if reopened["ok"] != true || reopened["opened"] != true {
-            return Err(reopened["error"]
-                .as_str()
-                .unwrap_or("原生进程没有成功重开")
-                .to_owned());
-        }
-        if fs::read(fresh.join("opened-hdb.bin")).map_err(|e| e.to_string())? != hdb {
-            return Err("原生重开工程数据与保存结果不一致".into());
-        }
+        let reopened = runtime::reopen(&installed, dir, &saved_bytes, &hdb)?;
         if fs::read(&input).map_err(|e| e.to_string())? != input_bytes
             || fs::read(&saved).map_err(|e| e.to_string())? != saved_bytes
         {
@@ -256,7 +243,7 @@ fn run(tool: &str, a: &Value, report: &mut Value) -> Result<Value> {
         return review::save(a, report);
     }
     if tool == "gx_sfc_write" {
-        return sfc::write(a);
+        return sfc::write(a, report);
     }
     let home = env::var_os("GXWORKS2_MCP_HOME")
         .map(PathBuf::from)

@@ -1,6 +1,6 @@
 use crate::{
     win::{self, Library, P},
-    workspace::{self, Block, Body},
+    workspace::{self, Block, BlockChange, Body},
     Result,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -156,7 +156,7 @@ fn bind_symbol(lib: &Library, p: P, row: &Value) -> Result<()> {
     };
     code(kind, status, r)
 }
-fn workspace_block(block: &Value, graph: &[u8]) -> Result<Block> {
+fn graph_frame(block: &Value, graph: &[u8]) -> Result<Vec<u8>> {
     let original = bytes(&block["graphTemplate"])?;
     let word = |offset: usize| -> Result<usize> {
         let data = original.get(offset..offset + 4).ok_or("图形模板截断")?;
@@ -177,16 +177,25 @@ fn workspace_block(block: &Value, graph: &[u8]) -> Result<Block> {
     replacement[12..16].copy_from_slice(&((4 + graph.len()) as u32).to_le_bytes());
     replacement.extend_from_slice(graph);
     replacement.extend_from_slice(&original[offset..]);
+    Ok(replacement)
+}
+
+#[derive(Clone, Copy)]
+struct ExistingEdit<'a> {
+    name: &'a str,
+    action: bool,
+    number: i32,
+    write_body: bool,
+}
+
+fn workspace_block(block: &Value, graph: &[u8], edit: Option<ExistingEdit<'_>>) -> Result<Block> {
+    let graph = block
+        .get("graphTemplate")
+        .map(|_| graph_frame(block, graph))
+        .transpose()?;
     let numbers = block["actionNumbers"].as_array().ok_or("缺少动作编号")?;
     let mut bodies = Vec::new();
     for row in block["bodies"].as_array().ok_or("缺少程序体")? {
-        let token = bytes(&row["body"])?;
-        let mut data = vec![0; 20];
-        data[..4].copy_from_slice(&((20 + token.len()) as u32).to_le_bytes());
-        data[4] = 1;
-        data[8] = 12;
-        data[16..20].fill(255);
-        data.extend_from_slice(&token);
         let action = row["kind"] == "action";
         let mut n = number(row, "number")? as i32;
         if action {
@@ -196,16 +205,44 @@ fn workspace_block(block: &Value, graph: &[u8]) -> Result<Block> {
                 .and_then(|v| v.try_into().ok())
                 .ok_or("动作编号无效")?;
         }
+        if edit.is_some_and(|edit| !edit.write_body || (edit.action, edit.number) != (action, n)) {
+            continue;
+        }
+        let token = bytes(&row["body"])?;
+        let mut data = vec![0; 20];
+        data[..4].copy_from_slice(&((20 + token.len()) as u32).to_le_bytes());
+        data[4] = 1;
+        data[8] = 12;
+        data[16..20].fill(255);
+        data.extend_from_slice(&token);
         bodies.push(Body {
             action,
             number: n,
             data,
         });
     }
+    let change = if let Some(edit) = edit {
+        let body = if edit.write_body {
+            let [body] = bodies
+                .try_into()
+                .map_err(|_| "待写动作或转移须唯一对应原生子对象")?;
+            Some(body)
+        } else {
+            None
+        };
+        if graph.is_none() && body.is_none() {
+            return Err("待写原生块缺少图形或程序体".into());
+        }
+        BlockChange::EditExisting { graph, body }
+    } else {
+        BlockChange::Rebuild {
+            graph: graph.ok_or("需要原生图形模板")?,
+            bodies,
+        }
+    };
     Ok(Block {
         name: block["name"].as_str().ok_or("缺少块名")?.to_owned(),
-        graph: replacement,
-        bodies,
+        change,
     })
 }
 pub fn run(
@@ -218,6 +255,30 @@ pub fn run(
     if !(1..=2).contains(&blocks.len()) {
         return Err("原生编译需要一至两个程序块".into());
     }
+    let selected = if let Some(edit) = request.get("bodyEdit") {
+        let name = edit["block"].as_str().ok_or("待写程序块名称无效")?;
+        if scratch.is_none() || blocks.iter().filter(|block| block["name"] == name).count() != 1 {
+            return Err("待写程序块须唯一对应隔离工程的一个程序块".into());
+        }
+        let action = match edit["kind"].as_str() {
+            Some("action") => true,
+            Some("transition") => false,
+            _ => return Err("待写子对象类型无效".into()),
+        };
+        let write_body = edit
+            .get("writeBody")
+            .map(|flag| flag.as_bool().ok_or("待写程序体标记无效"))
+            .transpose()?
+            .unwrap_or(true);
+        Some(ExistingEdit {
+            name,
+            action,
+            number: i32::from(number(edit, "number")?),
+            write_body,
+        })
+    } else {
+        None
+    };
     win::dll_dir(directory)?;
     let lib = Library::load(&directory.join("ECCodeGeneratorFX2.dll"))?;
     let new = export!(lib,ObjectNew,=>P);
@@ -339,8 +400,8 @@ pub fn run(
         to[0][i * 0x5408..(i + 1) * 0x5408].copy_from_slice(&from[0][..0x5408]);
         to[1][i * 0xfffc..(i + 1) * 0xfffc].copy_from_slice(&from[1][..0xfffc]);
         outputs.push(json!({"graph":STANDARD.encode(&graph),"compiled":STANDARD.encode(compiled),"cells":cells(&lib,p)?,"bodies":actual}));
-        if scratch.is_some() {
-            edits.push(workspace_block(block, &graph)?);
+        if scratch.is_some() && selected.is_none_or(|edit| block["name"] == edit.name) {
+            edits.push(workspace_block(block, &graph, selected)?);
         }
     }
     let assemble = export!(lib,ChangeSFCToPcode,P,i32,P,P,*mut i32,P=>u32);

@@ -1,6 +1,6 @@
-use crate::Result;
+use crate::{fingerprints, Result};
 use fs2::FileExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     env, fs,
     io::{Read, Write},
@@ -61,6 +61,55 @@ pub fn installation(explicit: &str) -> Result<PathBuf> {
             .into(),
     )
 }
+
+pub(crate) fn preflight(explicit: &str) -> Value {
+    let version = fingerprints::GX_WORKS2_VERSION;
+    let root = match installation(explicit) {
+        Ok(root) if root.is_absolute() => root,
+        Ok(_) => {
+            return json!({"ready":false,"verifiedProfile":version,"libraries":[],"error":"GX Works2 安装根目录须为绝对路径"})
+        }
+        Err(error) => {
+            return json!({"ready":false,"verifiedProfile":version,"libraries":[],"error":error})
+        }
+    };
+    let libraries: Vec<_> = [fingerprints::FX_COMPILER, fingerprints::WORKSPACE,
+        fingerprints::PROJECT_OPERATION, fingerprints::COMPILER_ADAPTER].iter().map(|library| {
+        let path = root.join(library.path);
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let actual = gxw_reader::project::sha(&bytes);
+                let status = if actual == library.sha256 { "match" } else { "mismatch" };
+                json!({"path":path,"status":status,"expectedSha256":library.sha256,"actualSha256":actual})
+            }
+            Err(error) => {
+                let status = if error.kind() == std::io::ErrorKind::NotFound { "missing" } else { "unreadable" };
+                json!({"path":path,"status":status,"expectedSha256":library.sha256,"error":error.to_string()})
+            }
+        }
+    }).collect();
+    json!({"root":root,"verifiedProfile":version,"ready":libraries.iter().all(|item| item["status"] == "match"),"libraries":libraries})
+}
+pub(crate) fn reopen(root: &Path, scratch: &Path, gxw: &[u8], hdb: &[u8]) -> Result<Value> {
+    let fresh = scratch.join("reopen");
+    fs::create_dir(&fresh).map_err(|e| e.to_string())?;
+    fs::write(fresh.join("input.gxw"), gxw).map_err(|e| e.to_string())?;
+    let opened = call(
+        root,
+        &json!({"projectDirectory":fresh,"ladderMode":"reopen"}),
+    )?;
+    if opened["ok"] != true || opened["opened"] != true {
+        return Err(opened["error"]
+            .as_str()
+            .unwrap_or("原生进程没有成功重开")
+            .to_owned());
+    }
+    if fs::read(fresh.join("opened-hdb.bin")).map_err(|e| e.to_string())? != hdb {
+        return Err("原生重开工程数据与保存结果不一致".into());
+    }
+    Ok(opened)
+}
+
 #[cfg(windows)]
 fn compiler_environment(cmd: &mut Command) {
     if env::var_os("COMMONPROGRAMFILES(X86)").is_some_and(|s| !s.is_empty()) {

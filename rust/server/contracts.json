@@ -315,11 +315,15 @@
   {
     "name": "gx_gxw_capabilities",
     "title": "检查 GXW 工程能力",
-    "description": "按 CPU、程序格式、读取覆盖和访问权限列出适用工具。省略 path 时返回已核验的能力清单。",
+    "description": "按 CPU、程序格式、读取覆盖和访问权限列出适用工具。native_sfc_preflight=true 可只读核对现有工程的 SFC 模板和安装库指纹。",
     "annotations": {"readOnlyHint":true,"openWorldHint":false},
     "inputSchema": {
       "type": "object",
-      "properties": {"path": {"type": "string", "default": ""}}
+      "properties": {
+        "path": {"type": "string", "default": ""},
+        "native_sfc_preflight": {"type": "boolean", "default": false, "description": "传入 path 后检查原生 SFC 模板和安装库指纹。"},
+        "installation_root": {"type": "string", "default": "", "description": "可选的 GX Works2 安装根目录。"}
+      }
     },
     "outputSchema": {
       "type": "object", "required": ["result"],
@@ -1514,10 +1518,32 @@
   },
   {
     "title": "编译并另存原生 SFC",
-    "description": "使用兼容的 FX3U/FX3UC 双块模板和 spec 生成新 GXW。确认后编译并读回图形与动作，动作说明随回执保存。",
+    "description": "对兼容的 FX3U/FX3UC 双块工程，用 spec 生成 SFC，用 action_edit 替换动作回路，或用 transition_edit 更新转移条件及已有跳转目标。定向编辑保留登记和其余程序块，确认后原生编译并另存。",
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
+        "action_edit": {
+          "title": "指定程序块的动作替换",
+          "type": "object", "required": ["block", "action_number", "rungs"],
+          "additionalProperties": false,
+          "properties": {
+            "block": {"type": "string", "description": "在 gx_sfc_read 中核对得到的完整 .Program.pou 名称。"},
+            "action_number": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "gx_sfc_read 的动作编号，须有独立登记的子对象。"},
+            "rungs": {"type": "array", "items": {"type": "object"}, "description": "替换该动作的完整回路。"}
+          }
+        },
+        "transition_edit": {
+          "title": "指定转移编辑",
+          "type": "object", "required": ["block", "transition_number"],
+          "anyOf": [{"required": ["when"]}, {"required": ["to"]}],
+          "additionalProperties": false,
+          "properties": {
+            "block": {"type": "string", "description": "gx_sfc_read 返回的完整 .Program.pou 名称。"},
+            "transition_number": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "gx_sfc_read 的 transitions 中的 transition 编号。"},
+            "when": {"description": "完整的新转移条件，沿用 spec 的触点或逻辑表达式。省略时保留原条件。"},
+            "to": {"type": "string", "description": "已有单目标跳转的新目标，填写同块已有步骤的状态名称，如 S20。"}
+          }
+        },
         "confirm": {
           "default": false,
           "title": "Confirm",
@@ -1568,11 +1594,8 @@
           "type": "string"
         }
       },
-      "required": [
-        "spec",
-        "path",
-        "template_path"
-      ],
+      "required": ["path", "template_path"],
+      "anyOf": [{"required": ["spec"]}, {"required": ["action_edit"]}, {"required": ["transition_edit"]}],
       "title": "gx_sfc_writeArguments",
       "type": "object"
     },

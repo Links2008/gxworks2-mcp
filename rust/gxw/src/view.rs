@@ -96,8 +96,10 @@ fn decode(p: &Project, e: &Entry, data: &[u8]) -> Result<Value> {
         if p.cpu != "FX3U/FX3UC" {
             return Err("原生 SFC 读回目前核验 FX3U/FX3UC".into());
         }
-        let mut v = sfc::block(data)?;
-        v.as_object_mut().unwrap().extend(json!({"decoded":true,"coverage":1.0,
+        let mut v = sfc::block_with_encoding(data, &p.encoding)?;
+        let decoded = v["sourceReadback"] != false;
+        let coverage = v["bodyCoverage"].as_f64().unwrap_or(1.0);
+        v.as_object_mut().unwrap().extend(json!({"decoded":decoded,"coverage":coverage,
             "representation":"native-sfc-graph","recommendedTool":"gx_sfc_read","editable":false,"runnable":false}).as_object().unwrap().clone());
         return Ok(v);
     }
@@ -138,8 +140,13 @@ fn capability(p: &Project, e: &Entry, data: &[u8]) -> Result<Value> {
         } else {
             "gx_gxw_open"
         };
-        return Ok(json!({"format":"native-sfc-graph","readStatus":"complete",
-            "readTool":tool,"topologyVerified":decoded["topologyVerified"],"coverage":1.0}));
+        let status = if decoded["decoded"] == true {
+            "complete"
+        } else {
+            "partial"
+        };
+        return Ok(json!({"format":"native-sfc-graph","readStatus":status,
+            "readTool":tool,"topologyVerified":decoded["topologyVerified"],"coverage":decoded["coverage"]}));
     }
     let coverage = decoded["coverage"].as_f64().unwrap_or(0.0);
     if decoded["decoded"] == true && coverage == 1.0 {
@@ -212,6 +219,7 @@ pub fn read(name: &str, args: &Value) -> Result<Value> {
                     "representation",
                     "recommendedTool",
                     "topologyVerified",
+                    "sourceReadback",
                     "diagnostics",
                 ];
                 let subset: Map<_, _> = keys

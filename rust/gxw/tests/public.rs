@@ -93,6 +93,153 @@ fn real_sfc_bindings() {
     assert_eq!(before, fs::read(path).unwrap());
 }
 
+#[test]
+fn reads_verified_fx_positioning_header_and_compact_operands() {
+    use gxw_reader::tokens::tokens;
+    let operands = [
+        7, 0xe8, 0x9c, 0xff, 0xff, 0xff, 7, // K-100
+        4, 0xf0, 3, 4, 4, 0xa8, 100, 4, // D100Z3
+        4, 0x9d, 0, 4, 4, 0x9d, 8, 4, // Y0, Y10
+    ];
+    for (opcode, mnemonic) in [(0x1b, "DDRVI"), (0x1d, "DDRVA")] {
+        let bytes = [&[5, 0x63, 0x11, opcode, 5][..], &operands].concat();
+        let (instructions, consumed, stop) = tokens(&bytes, "FX3U/FX3UC", "gb18030");
+        assert_eq!(consumed, bytes.len(), "{mnemonic}: {stop:?}");
+        assert_eq!(
+            instructions[0].il(),
+            format!("{mnemonic} K-100 D100Z3 Y0 Y10")
+        );
+    }
+    let bytes = [&[5, 0x4c, 9, 1, 5][..], &operands[..15]].concat();
+    let (instructions, consumed, stop) = tokens(&bytes, "FX3U/FX3UC", "gb18030");
+    assert_eq!(consumed, bytes.len(), "{stop:?}");
+    assert_eq!(instructions[0].il(), "DMOV K-100 D100Z3");
+}
+
+#[test]
+fn reads_observed_fx3u_dmov_operand_forms() {
+    use gxw_reader::tokens::tokens;
+    let header = [5, 0x4c, 9, 1, 5];
+    let destination = [4, 0xa8, 10, 4];
+    for (operand, spelling) in [
+        (&[7, 0xeb, 0xef, 0xbe, 0xad, 0xde, 7][..], "H0DEADBEEF"),
+        (&[5, 0xeb, 0xab, 0x12, 5][..], "H12AB"),
+        (&[4, 0xf1, 8, 4, 4, 0x90, 0, 4][..], "K8M0"),
+        (
+            &[4, 0xf1, 8, 4, 4, 0xf0, 2, 4, 4, 0x9c, 8, 4][..],
+            "K8X10Z2",
+        ),
+        (&[4, 0xf0, 5, 4, 4, 0xc5, 200, 4][..], "C200Z5"),
+        (&[4, 0xf0, 2, 4, 4, 0xc2, 0, 4][..], "T0Z2"),
+    ] {
+        let raw = [&header[..], operand, &destination].concat();
+        let (instructions, consumed, stop) = tokens(&raw, "FX3U/FX3UC", "gb18030");
+        assert_eq!(consumed, raw.len(), "{spelling}: {stop:?}");
+        assert_eq!(instructions[0].il(), format!("DMOV {spelling} D10"));
+    }
+    for illegal in [
+        [4, 0xf1, 9, 4, 4, 0x90, 0, 4], // Unobserved digit count.
+        [4, 0xf1, 8, 4, 4, 0xa8, 0, 4], // A digit group cannot modify D.
+        [4, 0xf0, 8, 4, 4, 0xc2, 0, 4], // Invalid Z index.
+    ] {
+        let raw = [&header[..], &illegal, &destination].concat();
+        let (instructions, _, stop) = tokens(&raw, "FX3U/FX3UC", "gb18030");
+        assert!(instructions.is_empty());
+        assert!(stop.unwrap().contains("operand unreadable"));
+    }
+}
+
+#[test]
+#[ignore = "requires GXW_SFC_SAMPLE pointing to the verified FX3U fixture"]
+fn unknown_action_keeps_the_real_chart_and_strict_writing_boundary() {
+    use gxw_reader::{
+        project::{sha, Project},
+        sfc,
+    };
+    use std::io::Write;
+    let path = env::var("GXW_SFC_SAMPLE").unwrap();
+    let before = fs::read(&path).unwrap();
+    let mut p = Project::open(&path).unwrap();
+    let entry = p
+        .entries
+        .iter()
+        .find(|entry| entry.name == "Block.Program.pou")
+        .cloned()
+        .unwrap();
+    let raw = p.payload(&entry).unwrap();
+    let known = sfc::block(&raw).unwrap();
+    let source = sfc::source(&raw).unwrap();
+    let (number, offset, body) = source
+        .actions
+        .iter()
+        .find_map(|(number, action)| {
+            if action.zooms.len() != 1 || action.body.len() < 4 {
+                return None;
+            }
+            let matches: Vec<_> = raw
+                .windows(action.body.len())
+                .enumerate()
+                .filter_map(|(offset, data)| (data == action.body).then_some(offset))
+                .collect();
+            (matches.len() == 1).then(|| (*number, matches[0], action.body.as_slice()))
+        })
+        .unwrap();
+    let mut altered = raw.clone();
+    altered[offset + 1] = 0xfe;
+    let report = sfc::block(&altered).expect("retains the unchanged SFC chart");
+    assert_eq!(report["topologyVerified"], true, "{report}");
+    assert_eq!(report["sourceReadback"], false, "{report}");
+    assert_eq!(report["transitions"], known["transitions"]);
+    let steps = report["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 10);
+    let step = steps.iter().find(|step| step["action"] == number).unwrap();
+    assert!(step["il"].is_null(), "{step}");
+    assert_eq!(step["bodyRead"]["status"], "opaque");
+    assert_eq!(step["bodyRead"]["stopOffset"], 0);
+    assert_eq!(
+        step["bodyRead"]["sha256"],
+        sha(&altered[offset..offset + body.len()])
+    );
+    assert!(
+        sfc::source(&altered).is_err(),
+        "the writer still requires decoded child bodies"
+    );
+    p.inner
+        .open_stream(&entry.id)
+        .unwrap()
+        .write_all(&altered)
+        .unwrap();
+    let inner = p.inner.into_inner().into_inner();
+    {
+        let mut stream = p.outer.open_stream("_hdb").unwrap();
+        stream.set_len(inner.len() as u64).unwrap();
+        stream.write_all(&inner).unwrap();
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("unknown-action.gxw");
+    fs::write(&copy, p.outer.into_inner().into_inner()).unwrap();
+    let read = run("gx_sfc_read", json!({"path":copy}));
+    assert_eq!(read["sourceReadback"], false, "{read}");
+    assert_eq!(read["topologyVerified"], true, "{read}");
+    assert_eq!(read["blocks"][0]["steps"].as_array().unwrap().len(), 10);
+    assert_eq!(read["blocks"][1]["decoded"], true);
+    let inventory = run("gx_gxw_inventory", json!({"path":copy}));
+    let entry = inventory["programStructure"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Block.Program.pou")
+        .unwrap();
+    assert_eq!(entry["decode"]["decoded"], false, "{entry}");
+    assert_eq!(entry["decode"]["topologyVerified"], true, "{entry}");
+    altered[offset + body.len()] = 2;
+    assert!(
+        sfc::block(&altered).is_err(),
+        "malformed child trailer remains a structural error"
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
 /// GXW_REAL_Q_DIR can point at the two extracted MotionControl JEC samples.
 #[test]
 #[ignore = "requires GXW_REAL_Q_DIR pointing to the extracted MotionControl JEC projects"]

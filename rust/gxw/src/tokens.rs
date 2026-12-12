@@ -67,6 +67,24 @@ fn device(code: u8) -> Option<(&'static str, bool)> {
         _ => return None,
     })
 }
+
+fn fx_digit_group(stream: &[u8], cpu: &str, digits: u32) -> Option<(String, usize)> {
+    let (base, index) = match stream {
+        [4, 0xf0, z @ 0..=7, 4, remainder @ ..] => (remainder, Some(*z)),
+        _ => (stream, None),
+    };
+    match (base.get(1).copied()?, index) {
+        (0x90 | 0x9c | 0x9d, _) | (0x98, None) => {}
+        _ => return None,
+    }
+    let (device, size) = operand(base, cpu)?;
+    let label = match index {
+        Some(z) => format!("K{digits}{device}Z{z}"),
+        None => format!("K{digits}{device}"),
+    };
+    Some((label, stream.len() - base.len() + size))
+}
+
 fn operand(stream: &[u8], cpu: &str) -> Option<(String, usize)> {
     let n = *stream.first()? as usize;
     let raw = stream.get(..n)?;
@@ -94,11 +112,24 @@ fn operand(stream: &[u8], cpu: &str) -> Option<(String, usize)> {
             n,
         ));
     }
+    if fx && code == 0xeb && n <= 7 {
+        let digits = format!("{num:X}");
+        let prefix = if digits.as_bytes()[0].is_ascii_digit() {
+            "H"
+        } else {
+            "H0"
+        };
+        return Some((format!("{prefix}{digits}"), n));
+    }
+    if fx && n == 4 && code == 0xf1 && (1..=8).contains(&num) {
+        let (group, len) = fx_digit_group(&stream[n..], cpu, num)?;
+        return Some((group, n + len));
+    }
     if fx && n == 4 && num <= 7 {
         if code == 0xcc {
             return Some((format!("Z{num}"), n));
         }
-        if code == 0xf0 && stream.get(n + 1) == Some(&0xa8) {
+        if code == 0xf0 && matches!(stream.get(n + 1).copied(), Some(0xa8 | 0xc2 | 0xc5)) {
             let (base, len) = operand(&stream[n..], cpu)?;
             return Some((format!("{base}Z{num}"), n + len));
         }
