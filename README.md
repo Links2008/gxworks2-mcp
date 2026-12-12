@@ -2,7 +2,7 @@
 
 在 Codex 等 MCP 客户端里读取和修改三菱 GXW 工程。Rust Windows 便携版支持梯形图原生编译、已有 SFC 定向修改、Q 系列 ST 读回和 GX Simulator2 验收。
 
-[下载已发布的 Rust 0.1.4 便携包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.1.4/GXWorks2-MCP-Rust-0.1.4-Windows-x64.zip) · [0.1.4 升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [构建当前分支](rust/README.md#从源码测试与打包)
+**[下载 Rust 0.2.0-alpha.2 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.2/GXWorks2-MCP-Rust-0.2.0-alpha.2-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-alpha.2) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
 
 ## 接入 Codex
 
