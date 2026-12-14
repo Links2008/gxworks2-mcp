@@ -62,8 +62,8 @@ fn reviewed(
         || decoded["coverage"] != 1.0
         || program
             .iter()
-            .map(|i| (i.body(), &i.note))
-            .ne(roundtrip.iter().map(|i| (i.body(), &i.note)))
+            .map(|i| (token::semantic_body(i), &i.note))
+            .ne(roundtrip.iter().map(|i| (token::semantic_body(i), &i.note)))
     {
         return Err("补丁后的指令或注释不能完整读回".into());
     }

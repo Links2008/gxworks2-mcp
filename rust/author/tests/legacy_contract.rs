@@ -24,6 +24,16 @@ fn existing_project_authoring_contract() {
         actual["deviceUsage"] = call("gx_device_usage", json!({"name":project}));
         for (field, expected) in case["hashes"].as_object().unwrap() {
             let mut value = actual[field].clone();
+            if project == "numeric-and-mode" && field == "sfc" {
+                // The old coil-only view omitted this data instruction. Verify
+                // the exact addition, then compare the rest to the legacy hash.
+                assert_eq!(value["steps"][1]["state"], "S20");
+                assert_eq!(
+                    value["steps"][1]["actions"],
+                    json!([{"instruction":"DMOV D2 D50","when":"S20"}])
+                );
+                value["steps"][1]["actions"] = json!([]);
+            }
             value.sort_all_objects();
             let actual_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()));
             if expected != &Value::String(actual_hash) {

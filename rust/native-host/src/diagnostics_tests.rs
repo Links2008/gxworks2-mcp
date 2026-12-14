@@ -11,6 +11,16 @@ fn location(il: &str, encoding: &str, step: u64, args: &str, name: &str, code: u
     receipt["checkReports"][0]["sourceLocation"].clone()
 }
 #[test]
+fn startup_contact_does_not_stop_source_mapping() {
+    let il = "LD M8002\nSET S0\nSTL S0\nLD X0\nSET S20\nSTL S20\nOUT Y0\nLD X1\nOUT S0\nRET\nEND";
+    for (step, line) in [(1, 2), (10, 9)] {
+        assert_eq!(
+            location(il, "gb18030", step, "S0", "MAIN", 84710144)["instructionNumber"],
+            line
+        );
+    }
+}
+#[test]
 fn exact_mapping_requires_verified_step_width_operand_program_and_native_code() {
     let il = "LD X0\nMOV K300 D10\nLD X1\nOUT M40\nLD X2\nOUT M40\nEND";
     assert_eq!(

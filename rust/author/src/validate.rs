@@ -159,12 +159,28 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
     let mut mcs = 0;
     let mut writers: BTreeMap<String, Vec<(&str, Option<&str>, usize)>> = BTreeMap::new();
     let mut state = None;
+    let mut active = Vec::<&str>::new();
+    let mut joined = BTreeMap::<usize, Vec<&str>>::new();
     let profile = family(cpu);
     let fx = cpu.to_ascii_uppercase().starts_with("FX");
     let mut steps = HashSet::new();
     let mut timers: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
     for (i, ins) in p.iter().enumerate() {
         let line = Some(i + 1);
+        if fx
+            && i > 0
+            && p[i - 1].op == "STL"
+            && crate::il::contact(&ins.op).is_some_and(|(op, _)| !op.starts_with("LD"))
+        {
+            issue(
+                &mut v,
+                "error",
+                "STL_FIRST_CONTACT",
+                "STL 后的首个触点必须从 LD 类指令开始",
+                line,
+                None,
+            );
+        }
         match ins.op.as_str() {
             "CJ" | "CJP" | "JMP" | "SCJ" | "CALL" | "CALLP" => {
                 let Some(t) = ins.args.first() else {
@@ -238,6 +254,21 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                         Some(step),
                     );
                 }
+                if i == 0 || p[i - 1].op != "STL" {
+                    active.clear();
+                }
+                if active.len() >= 8 {
+                    issue(
+                        &mut v,
+                        "error",
+                        "STL_JOIN_LIMIT",
+                        "连续 STL 汇合最多 8 个状态",
+                        line,
+                        Some(step),
+                    );
+                } else {
+                    active.push(step);
+                }
                 state = Some(step.as_str());
                 if !steps.insert(step.as_str()) {
                     issue(
@@ -271,15 +302,19 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                     );
                 }
                 state = None;
+                active.clear();
             }
             _ => {}
         }
         if ins.coil() && !ins.args.is_empty() {
             let d = canonical(&ins.args[0]).unwrap_or_else(|| ins.args[0].to_uppercase());
             if d.starts_with("TN") && ins.op == "OUT" {
-                if let Some(s) = state {
+                for &s in &active {
                     timers.entry(s).or_default().insert(d.clone());
                 }
+            }
+            if active.len() > 1 {
+                joined.insert(i + 1, active.clone());
             }
             writers.entry(d).or_default().push((&ins.op, state, i + 1))
         }
@@ -330,7 +365,13 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
             }
         }
         let Some(profile) = profile else { continue };
-        for a in &ins.args {
+        for (slot, a) in ins.args.iter().enumerate() {
+            if profile == "FX3U" {
+                if let Err(e) = crate::fx::check_operand(&ins.op, slot, &a.to_ascii_uppercase()) {
+                    issue(&mut v, "error", "FX_OPERAND_RANGE", e, line, Some(a));
+                    continue;
+                }
+            }
             let Some((f, mut n, _)) = address(a) else {
                 continue;
             };
@@ -443,6 +484,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                 )
             } else if (device.starts_with("TN") || device.starts_with("CN"))
                 && ops.iter().all(|o| matches!(*o, "RST" | "OUT"))
+                && ops.contains("RST")
                 && (sites.iter().filter(|s| s.0 == "OUT").count() <= 1 || gated)
             {
                 (
@@ -477,7 +519,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
         }
         if fx && device.starts_with('S') {
             for (op, st, l) in &sites {
-                if let Some(src) = *st {
+                for &src in joined.get(l).map(|v| v.as_slice()).unwrap_or(st.as_slice()) {
                     if matches!(*op, "OUT" | "SET") {
                         if !steps.contains(device.as_str()) {
                             issue(

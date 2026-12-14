@@ -44,6 +44,7 @@ pub fn diagnose(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let hash = source.sha256.clone();
     let block = source.block.clone();
     let chart = source.snapshot.chart.is_some();
+    let warnings = source.literal_warnings.clone();
     stage(&mut ws, "source", text(args, "path")?, source)?;
     let request = json!({"name":"source","device":args["device"],"snapshot":args["snapshot"],"snapshot_types":args["snapshot_types"]});
     if args["snapshot"].is_null() && !args["snapshot_types"].is_null() {
@@ -58,6 +59,9 @@ pub fn diagnose(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     };
     result["sourceSha256"] = json!(hash);
     result["program"] = json!(block);
+    if !warnings.is_null() {
+        result["literalWarnings"] = warnings;
+    }
     if chart {
         result["analysisScope"] = json!("仅本块动作与当前活动步，实际转移和其他块写入需独立核对");
         if result["status"] == "no_writer" {
@@ -73,6 +77,7 @@ pub fn impact(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let mut ws = scratch(evidence);
     let before_hash = before.sha256.clone();
     let after_hash = after.sha256.clone();
+    let warnings = json!({"before":before.literal_warnings,"after":after.literal_warnings});
     stage(&mut ws, "before", text(args, "before_path")?, before)?;
     stage(&mut ws, "after", text(args, "after_path")?, after)?;
     let mut request = json!({"before_name":"before","after_name":"after"});
@@ -82,6 +87,10 @@ pub fn impact(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let mut result = author(&ws, "gx_change_impact", &request)?;
     result["beforeSourceSha256"] = json!(before_hash);
     result["afterSourceSha256"] = json!(after_hash);
+    if !warnings["before"].is_null() || !warnings["after"].is_null() {
+        result["literalWarnings"] = warnings;
+        result["literalReviewRequired"] = json!(true);
+    }
     Ok(result)
 }
 
@@ -89,6 +98,9 @@ pub fn export(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let path = text(args, "path")?;
     let output = text(args, "output_path")?;
     let source = selected(args, "path")?;
+    if !source.literal_warnings.is_null() {
+        return Err("存在旧版常量截断风险，先核对原始 IL 并重新生成工程再交接".into());
+    }
     let mut ws = scratch(evidence);
     let label = std::path::Path::new(path)
         .file_name()

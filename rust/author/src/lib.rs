@@ -2,6 +2,7 @@ mod analysis;
 pub mod csvio;
 mod diagnose;
 mod edits;
+pub mod fx;
 mod handover;
 mod il;
 mod logic;
@@ -171,7 +172,7 @@ impl Workspace {
         let _lock = self.read_lock(name)?;
         let (cpu, program) = self.program(name)?;
         let rungs = logic::build(&program, true)?;
-        let sites = usage(&program, false);
+        let sites = usage(&program, false)?;
         handover::export(
             self,
             name,
@@ -229,7 +230,7 @@ impl Workspace {
         let _lock = self.read_lock(name)?;
         let (cpu, p) = self.program(name)?;
         let rs = logic::build(&p, true)?;
-        let sites = usage(&p, false);
+        let sites = usage(&p, false)?;
         let comments = self.comments(name)?;
         let mut req = args.clone();
         req["snapshot"] = json!({});
@@ -473,7 +474,7 @@ impl Workspace {
                 },
             );
         }
-        let sites = usage(&p, tool == "gx_device_usage");
+        let sites = usage(&p, tool == "gx_device_usage")?;
         if tool == "gx_lint_program" {
             return Ok(analysis::lint(name, &p, &sites));
         }
@@ -513,17 +514,109 @@ impl Workspace {
     }
 }
 fn action_info(op: &str) -> (&str, Option<(usize, usize, usize)>) {
-    let base = op
-        .strip_suffix('P')
-        .filter(|s| il::action(s).is_some())
-        .unwrap_or(op);
+    let base = fx::base(op);
     (base, il::action(base))
 }
-fn usage(p: &[il::Ins], basic: bool) -> BTreeMap<String, Vec<Value>> {
+fn usage(p: &[il::Ins], basic: bool) -> Res<BTreeMap<String, Vec<Value>>> {
+    let mut budget = 32768usize;
     let mut sites: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (i, item) in p.iter().enumerate() {
+        let base = fx::base(&item.op);
+        let mut expanded = |sites: &mut BTreeMap<String, Vec<Value>>,
+                            key: String,
+                            kind: &str,
+                            source: &str,
+                            group: bool,
+                            indexed: bool|
+         -> Res<()> {
+            budget = budget
+                .checked_sub(1)
+                .ok_or("区间交叉引用超过 32768 条，请分段分析")?;
+            let mut site = if basic {
+                json!({"index":i,"mnemonic":item.op,"instruction":item.body()})
+            } else {
+                json!({"rung":i,"kind":kind,"instruction":item.body(),"comment":item.note})
+            };
+            site["baseDevice"] = json!(source);
+            site["implicit"] = json!(true);
+            if group {
+                site["grouped"] = json!(true);
+            }
+            if indexed {
+                site["indexed"] = json!(true);
+            }
+            sites.entry(key).or_default().push(site);
+            Ok(())
+        };
+        if base == "ZRST" && item.args.len() == 2 {
+            if let Some((first, last)) = fx::range(&item.args[0], &item.args[1]) {
+                for offset in 0..=last - first.number {
+                    let name = first.at(offset);
+                    expanded(
+                        &mut sites,
+                        validate::canonical(&name).unwrap_or(name),
+                        "W",
+                        &item.args[0],
+                        false,
+                        false,
+                    )?;
+                }
+                continue;
+            }
+        }
+        let block_count = fx::block_count(item);
         for (j, op) in item.args.iter().enumerate() {
+            let kind = direction(base, j, item.args.len());
+            let repeat = if j == 1 || (j == 0 && base == "BMOV") {
+                block_count.unwrap_or(1)
+            } else {
+                1
+            };
+            if let Ok(Some(x)) = fx::extended(op) {
+                if let Some(index) = x.index {
+                    expanded(&mut sites, format!("Z{index}"), "R", op, false, true)?;
+                }
+                let size = if x.digits == 0 {
+                    if fx::wide(base, j) {
+                        2
+                    } else {
+                        1
+                    }
+                } else {
+                    x.digits * 4
+                };
+                let width = size
+                    .checked_mul(repeat)
+                    .filter(|w| *w <= x.limit() - x.number)
+                    .ok_or("位组范围或变址基址越界")?;
+                for offset in 0..width {
+                    let name = x.at(offset);
+                    expanded(
+                        &mut sites,
+                        validate::canonical(&name).unwrap_or(name),
+                        kind,
+                        op,
+                        x.digits > 0,
+                        x.index.is_some(),
+                    )?;
+                }
+                continue;
+            }
             if let Some(key) = validate::canonical(op) {
+                if block_count.is_some() && (j == 1 || (j == 0 && base == "BMOV")) {
+                    let amount = repeat * if base == "DFMOV" { 2 } else { 1 };
+                    for off in 0..amount {
+                        expanded(
+                            &mut sites,
+                            offset_name(op, off).ok_or("无效块传送范围")?,
+                            kind,
+                            op,
+                            false,
+                            false,
+                        )?;
+                    }
+                    continue;
+                }
                 if basic {
                     sites
                         .entry(key)
@@ -567,17 +660,24 @@ fn usage(p: &[il::Ins], basic: bool) -> BTreeMap<String, Vec<Value>> {
             }
         }
     }
-    sites
+    Ok(sites)
 }
 fn direction(op: &str, j: usize, n: usize) -> &'static str {
     match op {
         "OUT" | "SET" | "RST" | "PLS" | "PLF" if j == 0 => "W",
         "INC" | "DEC" | "DINC" | "DDEC" => "RW",
-        "FMOV" | "BMOV" if j == 1 => "W",
+        "FMOV" | "BMOV" | "DFMOV" if j == 1 => "W",
         "ZRST" => "W",
         "DFROM" | "FROM" if j == 2 => "W",
-        "DDRVI" | "DDRVA" | "DRVI" | "DRVA" if j >= 2 => "W",
-        "DPLSY" | "DPLSR" | "DZRN" | "DSZR" if j + 1 == n => "W",
+        "DDRVI" | "DDRVA" | "DRVI" | "DRVA" | "DSZR" if j >= 2 => "W",
+        "DPLSV" | "PLSV" if j >= 1 => "W",
+        "DABS" if j >= 1 => "W",
+        "DPLSY" | "DPLSR" | "DZRN" | "PLSY" | "PLSR" | "ZRN" | "DZCP" | "DHSCS" | "DHSCR"
+        | "DHSZ" | "DABS" | "DLIMIT" | "DSCL"
+            if j + 1 == n =>
+        {
+            "W"
+        }
         op if (il::action(op).is_some() || op == "ZCP") && j + 1 == n => "W",
         _ => "R",
     }
@@ -597,33 +697,42 @@ fn offset_name(op: &str, offset: usize) -> Option<String> {
 }
 fn sfc_view(p: &[il::Ins], rs: &[logic::Rung]) -> Value {
     let mut steps: Vec<Value> = Vec::new();
-    let mut current = false;
+    let mut active = Vec::new();
     for (i, ins) in p.iter().enumerate() {
         match ins.op.as_str() {
             "STL" => {
-                steps.push(json!({"state":ins.args[0],"actions":[],"transitions":[]}));
-                current = true
+                if i == 0 || p[i - 1].op != "STL" {
+                    active.clear();
+                }
+                if active.len() >= 8 {
+                    continue;
+                }
+                active.push(steps.len());
+                steps.push(json!({"state":ins.args.first(),"actions":[],"transitions":[]}));
             }
-            "RET" => current = false,
-            _ if current && ins.coil() => {
+            "RET" | "END" | "FEND" => active.clear(),
+            _ if !active.is_empty() && (ins.coil() || fx::sequential(&ins.op)) => {
                 let when = rs
                     .iter()
                     .find(|r| r.steps.1 == i)
                     .and_then(|r| r.node.as_ref())
                     .map(|n| n.display(false));
-                let s = steps.last_mut().unwrap();
-                if matches!(ins.op.as_str(), "SET" | "OUT")
-                    && ins.args[0].to_uppercase().starts_with('S')
+                let states = active
+                    .iter()
+                    .map(|&idx| steps[idx]["state"].clone())
+                    .collect::<Vec<_>>();
+                let (field, mut item) = if matches!(ins.op.as_str(), "SET" | "OUT")
+                    && ins.args.first().is_some_and(|s| s.starts_with('S'))
                 {
-                    s["transitions"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({"to":ins.args[0],"when":when}))
+                    ("transitions", json!({"to":ins.args[0],"when":when}))
                 } else {
-                    s["actions"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({"instruction":ins.body(),"when":when}))
+                    ("actions", json!({"instruction":ins.body(),"when":when}))
+                };
+                if states.len() > 1 {
+                    item["requiresStates"] = json!(states);
+                }
+                for &idx in &active {
+                    steps[idx][field].as_array_mut().unwrap().push(item.clone());
                 }
             }
             _ => {}

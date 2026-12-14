@@ -313,35 +313,18 @@ pub fn diagnose(
         .filter(|i| {
             il::contact(&i.op).is_none()
                 && !i.coil()
-                && il::action(&i.op).is_none()
+                && !crate::fx::sequential(&i.op)
                 && !il::STRUCT.contains(&i.op.as_str())
                 && !["MPS", "MRD", "MPP", "ANB", "ORB", "INV", "STL"].contains(&i.op.as_str())
         })
         .map(|i| &i.op)
         .collect();
-    let grouped: Vec<_> = p
-        .iter()
-        .enumerate()
-        .filter_map(|(index, ins)| {
-            if il::contact(&ins.op).is_some() {
-                return None;
-            }
-            let dst = ins.args.last()?.to_ascii_uppercase();
-            let rest = dst.strip_prefix('K')?;
-            let digits = rest.as_bytes().first()?.checked_sub(b'0')?;
-            if !(1..=8).contains(&digits) || !rest[1..].starts_with(&target[..1]) {
-                return None;
-            }
-            let radix = if target.starts_with('Y') { 8 } else { 10 };
-            let target_no = u32::from_str_radix(&target[1..], radix).ok()?;
-            let pos = u32::from_str_radix(&rest[2..], radix);
-            if pos
-                .is_ok_and(|start| target_no < start || target_no - start >= u32::from(digits) * 4)
-            {
-                return None;
-            }
-            Some(json!({"line":index+1,"instruction":ins.body()}))
-        })
+    let grouped: Vec<_> = sites
+        .get(&target)
+        .into_iter()
+        .flatten()
+        .filter(|s| s["grouped"] == true && s["kind"].as_str().is_some_and(|k| k.contains('W')))
+        .map(|s| json!({"line":s["rung"].as_u64().unwrap_or(0)+1,"instruction":s["instruction"]}))
         .collect();
     let actual = eval.v.get(&target);
     let (status, msg) = if eval.v.get("M8000") == Some(&0) {
@@ -368,6 +351,16 @@ pub fn diagnose(
             "unsupported_context",
             "程序含当前未解释的控制流，不能认定该回路已执行。",
         )
+    } else if rows.len() == 1
+        && rows[0]["condition"] == false
+        && matches!(
+            rows[0]["mnemonic"].as_str(),
+            Some(
+                "DDRVI" | "DDRVA" | "DRVI" | "DRVA" | "DPLSY" | "DPLSR" | "DZRN" | "DSZR" | "DPLSV"
+            )
+        )
+    {
+        ("blocked","当前快照下定位或脉冲指令的启动条件未满足。已有动作是否仍在执行须结合历史与驱动状态核对。")
     } else if rows.iter().any(|r| r["mnemonic"] != "OUT") {
         (
             "history_required",

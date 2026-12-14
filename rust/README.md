@@ -1,6 +1,10 @@
 # GX Works2 MCP for Windows · Rust
 
-## 0.2.0-beta.1 · 单 MAIN 步进梯形图
+## 0.2.0-beta.1+fix.1 · 单 MAIN 步进梯形图
+
+**升级必读**　旧 alpha.4 和 beta.1 可能把超过字范围的 32 位常量写成 16 位标记。本机曾将 K70000 显示为 K4464。即使旧版报告编译通过，也请按原始 IL 核对。新版本在已识别的旧单 MAIN 文件中以 `literalWarnings` 分别标明文件载荷和低字值，禁止直接补丁另存及导出交接。请取回原始需求或 IL 确认数值后另建新文件，不能用截断值推断原始意图。
+
+步序分析追踪所有汇合前驱。`gx_diagnose_output` 可判断启动条件是否被阻断，正在执行的定位与脉冲、锁存、块写入需要结合历史。`gx_change_impact` 单独列出变址表达式与静态基址，无法替代运行时索引和物理接线核对。
 
 新建 FX3U/FX3UC 顺控时，直接用 `gx_build_ladder` 传入完整 IL，无需提供双块 SFC 模板。生成的是 MAIN 梯形图，图形 SFC 仍走 `gx_sfc_write`。以下示例只用于离线预览。
 
@@ -15,7 +19,7 @@
 
 1. 先复核地址、工位与转移。预览的 `sequence.joins` 列出必须同时满足的状态。上例的 S60 需要 S29、S49 与 X3 同时为真。一个 S 状态重复使用 SET 或 OUT 可能被原生检查拒绝。
 2. 核对后传回相同内容，设 `dry_run=false`、`confirm=true`，提供新的 `path`。默认要求编译、检查、另存、源码与 MAIN.res 比对和重开全部成功。声明 `compile_native=false` 仅生成待转换源码。
-3. `device_comments` 支持 X、Y、M、S、D、T、C。X/Y 用八进制。最多 4096 条，每条最多 32 个 UTF-16 单元。只填充已核验的空 COMMENT.qcd，已有注释表不覆盖。用 `gx_project_read` 检查 `body.deviceComments`。
+3. `device_comments` 支持 X、Y、M、S、D、T、C、R。X/Y 用八进制。Z、V 可写入和读回，但 1.620 注释表不接受这两个系列的独立地址查询。最多 4096 条，每条最多 32 个半角或 16 个全角字符，混排按显示宽度计算。只填充已核验的空 COMMENT.qcd，已有注释表不覆盖。用 `gx_project_read` 检查 `body.deviceComments`。
 4. 用 `gx_gxw_patch` 读取指令 ID，预览改动，再带上 `source_sha256`、`preview_id`、相同操作及新的 `output_path` 确认另存。旧版或手工工程如果无法无损重新编码，仍会拒绝保存。
 
 支持 K4M0 位组及 D100Z0 变址等已核验形式。定位与传送指令的编译检查只验证工程格式，无法确定实际脉冲方向、硬件配置、限位或回原点结果。示例不能直接用于设备，ZRST 清步不承担急停功能。

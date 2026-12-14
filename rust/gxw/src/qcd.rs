@@ -15,6 +15,9 @@ const TYPES: &[(char, u16, u32)] = &[
     ('D', 0xa8, 8512),
     ('T', 0xc2, 512),
     ('C', 0xc5, 256),
+    ('Z', 0xcc, 8),
+    ('V', 0xcd, 8),
+    ('R', 0xaf, 32768),
 ];
 
 fn key(name: &str) -> Result<(u16, u32)> {
@@ -101,9 +104,9 @@ pub fn populate(empty: &[u8], values: &Value) -> Result<Vec<u8>> {
             .filter(|s| {
                 !s.trim().is_empty()
                     && !s.chars().any(char::is_control)
-                    && s.encode_utf16().count() <= 32
+                    && s.chars().map(|ch|if ch.is_ascii(){1}else{2}).sum::<usize>()<=32 && s.chars().all(|ch|ch.len_utf16()==1)
             })
-            .ok_or_else(|| format!("{name} 的注释须为单行非空文本，最多 32 个 UTF-16 单元"))?;
+            .ok_or_else(|| format!("{name} 的注释须为单行非空文本，GX Works2 最多显示 32 个半角或 16 个全角字符，混排按宽度相加"))?;
         if rows.insert(key(name)?, text).is_some() {
             return Err(format!("注释地址重复 {name}"));
         }

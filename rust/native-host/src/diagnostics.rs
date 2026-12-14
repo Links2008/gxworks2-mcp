@@ -30,6 +30,36 @@ static SIMPLE_MOV: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:K[+-]?\d+|D[0-7]?\d{1,3}) D[0-7]?\d{1,3}$").unwrap());
 
 fn width(i: &Instruction) -> Option<u64> {
+    if i.op == "STL" && i.args.len() == 1 && i.args[0].starts_with('S') {
+        return Some(1);
+    }
+    if i.op == "RET" && i.args.is_empty() {
+        return Some(1);
+    }
+    if i.args.len() == 1
+        && matches!(i.op.as_str(), "LD" | "LDI" | "AND" | "ANI" | "OR" | "ORI")
+        && i.args[0]
+            .strip_prefix('M')
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|n| (8000..=8255).contains(&n))
+    {
+        return Some(1);
+    }
+    if i.op == "RST" && i.args.len() == 1 {
+        if i.args[0]
+            .strip_prefix('T')
+            .and_then(|n| n.parse::<u16>().ok())
+            .is_some_and(|n| n < 512)
+        {
+            return Some(2);
+        }
+        if let Some(id) = i.args[0]
+            .strip_prefix('C')
+            .and_then(|s| s.parse::<u16>().ok())
+        {
+            return Some(if id >= 200 { 3 } else { 2 });
+        }
+    }
     if i.args.len() == 1 && matches!(i.op.as_str(), "OUT" | "SET" | "RST") {
         let arg = &i.args[0];
         if arg

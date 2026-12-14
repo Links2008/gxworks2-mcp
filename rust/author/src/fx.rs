@@ -1,0 +1,247 @@
+//! FX operand widths and extended addresses shared by authoring and native output.
+use crate::{il, Res};
+use regex::Regex;
+use std::sync::LazyLock;
+
+pub fn base(op: &str) -> &str {
+    op.strip_suffix('P')
+        .filter(|plain| {
+            il::action(plain).is_some()
+                || matches!(
+                    *plain,
+                    "BMOV"
+                        | "FMOV"
+                        | "DFMOV"
+                        | "ZRST"
+                        | "FROM"
+                        | "TO"
+                        | "DFROM"
+                        | "DTO"
+                        | "ZCP"
+                        | "DZCP"
+                        | "DLIMIT"
+                        | "DABS"
+                        | "DSCL"
+                )
+        })
+        .unwrap_or(op)
+}
+
+pub fn wide(op: &str, slot: usize) -> bool {
+    if ["LDD", "ANDD", "ORD"].iter().any(|p| op.starts_with(p)) {
+        return true;
+    }
+    match base(op) {
+        "DFMOV" => slot < 2,
+        "DPLSV" | "DHSCS" | "DHSCR" => slot == 0,
+        "DABS" => slot == 2,
+        "DPLSY" | "DPLSR" | "DZRN" | "DDRVI" | "DDRVA" | "DHSZ" => slot < 2,
+        "DZCP" | "DCMP" | "DLIMIT" | "DBAND" | "DZONE" => slot < 3,
+        "DFROM" | "DTO" => slot == 2,
+        "DSZR" => false,
+        _ => matches!(
+            op.strip_suffix('P')
+                .filter(|_| !matches!(op, "DSWAP"))
+                .unwrap_or(op),
+            "DINC"
+                | "DDEC"
+                | "DMOV"
+                | "DADD"
+                | "DSUB"
+                | "DMUL"
+                | "DDIV"
+                | "DNEG"
+                | "DBCD"
+                | "DBIN"
+                | "DINT"
+                | "DGRY"
+                | "DGBIN"
+                | "DSWAP"
+                | "DCML"
+                | "DXCH"
+                | "DAND"
+                | "DOR"
+                | "DXOR"
+                | "DROR"
+                | "DRCR"
+                | "DROL"
+                | "DRCL"
+                | "DSUM"
+                | "DFLT"
+                | "DWSUM"
+                | "DBON"
+                | "DMEAN"
+                | "DSER"
+                | "DSORT2"
+                | "DSQR"
+                | "DSCL"
+                | "DSCL2"
+                | "DSPD"
+                | "DABSD"
+                | "DHCMOV"
+                | "DHSCT"
+                | "DABIN"
+                | "DBINDA"
+                | "DDABIN"
+                | "DHTOS"
+                | "DSTOH"
+                | "DHOUR"
+                | "DEXTR"
+                | "DBKCMP="
+                | "DBKCMP<>"
+                | "DBKCMP>"
+                | "DBKCMP>="
+                | "DBKCMP<"
+                | "DBKCMP<="
+                | "DBK+"
+                | "DBK-"
+        ),
+    }
+}
+
+pub fn sequential(op: &str) -> bool {
+    il::action(base(op)).is_some()
+        || matches!(
+            base(op),
+            "ZRST"
+                | "BMOV"
+                | "FMOV"
+                | "DFMOV"
+                | "FROM"
+                | "TO"
+                | "DFROM"
+                | "DTO"
+                | "ZCP"
+                | "DZCP"
+                | "DRVI"
+                | "DRVA"
+                | "DDRVI"
+                | "DDRVA"
+                | "PLSY"
+                | "PLSR"
+                | "PLSV"
+                | "DPLSY"
+                | "DPLSR"
+                | "DPLSV"
+                | "ZRN"
+                | "DZRN"
+                | "DSZR"
+                | "DHSCS"
+                | "DHSCR"
+                | "DHSZ"
+                | "DABS"
+                | "DLIMIT"
+                | "DSCL"
+        )
+}
+
+#[derive(Clone, Debug)]
+pub struct Extended {
+    pub prefix: char,
+    pub number: usize,
+    pub digits: usize,
+    pub index: Option<u8>,
+}
+impl Extended {
+    pub fn at(&self, offset: usize) -> String {
+        let n = self.number + offset;
+        let p = self.prefix;
+        if matches!(p, 'X' | 'Y') {
+            format!("{p}{n:o}")
+        } else {
+            format!("{p}{n}")
+        }
+    }
+    pub fn limit(&self) -> usize {
+        match self.prefix {
+            'X' | 'Y' => 256,
+            'D' => 8000,
+            'T' => 512,
+            'C' => 256,
+            'S' => 4096,
+            'M' if self.number >= 8000 => 8512,
+            'M' => 7680,
+            _ => 0,
+        }
+    }
+}
+
+pub fn range(a: &str, b: &str) -> Option<(Extended, usize)> {
+    let parse = |v: &str| {
+        let prefix = v.chars().next()?;
+        if !matches!(prefix, 'Y' | 'M' | 'S' | 'D' | 'T' | 'C') {
+            return None;
+        }
+        let number = usize::from_str_radix(&v[1..], if prefix == 'Y' { 8 } else { 10 }).ok()?;
+        let item = Extended {
+            prefix,
+            number,
+            digits: 0,
+            index: None,
+        };
+        (number < item.limit()).then_some(item)
+    };
+    let start = parse(a)?;
+    let end = parse(b)?;
+    (start.prefix == end.prefix && start.number <= end.number && start.limit() == end.limit())
+        .then_some((start, end.number))
+}
+pub fn block_count(i: &il::Ins) -> Option<usize> {
+    if !matches!(base(&i.op), "BMOV" | "FMOV" | "DFMOV") {
+        return None;
+    }
+    i.args
+        .get(2)?
+        .strip_prefix('K')?
+        .parse()
+        .ok()
+        .filter(|n| (1..=8192).contains(n))
+}
+pub fn extended(arg: &str) -> Res<Option<Extended>> {
+    static PAT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:K([1-8]))?([DTCXYMS])([0-9]+)(?:Z([0-7]))?$").unwrap());
+    let group = arg.starts_with('K')
+        && arg.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+        && arg[2..].bytes().any(|b| b.is_ascii_alphabetic());
+    if !group && !(arg.starts_with(['D', 'C', 'T', 'M', 'X', 'Y', 'S']) && arg.contains('Z')) {
+        return Ok(None);
+    }
+    let err = || format!("位组或变址操作数无效 {arg}");
+    let m = PAT.captures(arg).ok_or_else(err)?;
+    let digits = m
+        .get(1)
+        .map_or(0, |v| (v.as_str().as_bytes()[0] - b'0') as usize);
+    let prefix = m[2].as_bytes()[0] as char;
+    let index = m.get(4).map(|v| v.as_str().as_bytes()[0] - b'0');
+    if (digits == 0) != matches!(prefix, 'D' | 'T' | 'C') || (prefix == 'S' && index.is_some()) {
+        return Err(err());
+    }
+    let number = usize::from_str_radix(&m[3], if matches!(prefix, 'X' | 'Y') { 8 } else { 10 })
+        .map_err(|_| err())?;
+    let item = Extended {
+        prefix,
+        number,
+        digits,
+        index,
+    };
+    if number
+        .checked_add((digits * 4).max(1))
+        .is_none_or(|end| end > item.limit())
+    {
+        return Err(err());
+    }
+    Ok(Some(item))
+}
+pub fn check_operand(op: &str, slot: usize, arg: &str) -> Res<Option<Extended>> {
+    let item = extended(arg)?;
+    if item
+        .as_ref()
+        .is_some_and(|a| a.digits > 4 && !wide(op, slot))
+    {
+        return Err(format!(
+            "{op} 的第 {} 个操作数不接受超过 K4 的位组 {arg}",
+            slot + 1
+        ));
+    }
+    Ok(item)
+}

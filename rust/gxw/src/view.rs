@@ -299,6 +299,7 @@ pub fn read_file_program(args: &Value) -> Result<Value> {
 }
 
 pub struct LadderSource {
+    pub literal_warnings: Value,
     pub block: String,
     pub sha256: String,
     pub snapshot: gx_author::workspace::ProgramSnapshot,
@@ -361,6 +362,7 @@ pub fn ladder_source(path: &str, block: &str) -> Result<LadderSource> {
         })
         .collect();
     Ok(LadderSource {
+        literal_warnings: body["literalWarnings"].clone(),
         block: entry.name,
         sha256: p.fingerprint,
         snapshot: gx_author::workspace::ProgramSnapshot {

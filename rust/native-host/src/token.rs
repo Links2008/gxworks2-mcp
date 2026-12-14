@@ -74,14 +74,7 @@ fn device(arg: &str) -> Result<(u8, u32)> {
     }
     Err(format!("尚无原生编码依据的操作数 {arg}"))
 }
-fn operand(op: &str, arg: &str, counter32: bool) -> Result<(u8, Vec<u8>)> {
-    let wide = counter32
-        || [
-            "DINC", "DDEC", "DDRVI", "DDRVA", "DZRN", "DSZR", "DPLSY", "DPLSR", "DFROM", "DTO",
-            "DMOV", "DADD", "DSUB", "DMUL", "DDIV", "DCMP", "LDD", "ANDD", "ORD",
-        ]
-        .iter()
-        .any(|p| op.starts_with(p));
+fn operand(arg: &str, wide: bool) -> Result<(u8, Vec<u8>)> {
     if let Some(num) = arg.strip_prefix('K') {
         let value: i32 = num.parse().map_err(|_| "无效 K 常量")?;
         if !wide && i16::try_from(value).is_err() {
@@ -94,7 +87,7 @@ fn operand(op: &str, arg: &str, counter32: bool) -> Result<(u8, Vec<u8>)> {
         } else {
             value.to_le_bytes().to_vec()
         };
-        return Ok((0xe8, bytes));
+        return Ok((if bytes.len() == 4 { 0xe9 } else { 0xe8 }, bytes));
     }
     if let Some(num) = arg.strip_prefix('H') {
         let value = u32::from_str_radix(num, 16).map_err(|_| "无效 H 常量")?;
@@ -105,7 +98,7 @@ fn operand(op: &str, arg: &str, counter32: bool) -> Result<(u8, Vec<u8>)> {
         } else {
             return Err("H 常量超出指令位宽".into());
         };
-        return Ok((0xea, bytes));
+        return Ok((if bytes.len() == 4 { 0xeb } else { 0xea }, bytes));
     }
     let (code, value) = device(arg)?;
     Ok((
@@ -117,50 +110,63 @@ fn operand(op: &str, arg: &str, counter32: bool) -> Result<(u8, Vec<u8>)> {
         },
     ))
 }
-fn push_operand(raw: &mut Vec<u8>, op: &str, arg: &str, counter32: bool) -> Result<()> {
-    static GROUP: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"^K([1-8])([XYMS][0-9]+)(?:Z([0-7]))?$").unwrap());
-    static INDEX: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"^([DTC][0-9]+)Z([0-7])$").unwrap());
-    let mut base = arg;
-    if let Some(parts) = GROUP.captures(arg) {
-        base = parts.get(2).unwrap().as_str();
-        let digits = parts[1].as_bytes()[0] - b'0';
-        let (_, start) = device(base)?;
-        let limit = match base.as_bytes()[0] {
-            b'X' | b'Y' => 256,
-            b'S' => 4096,
-            b'M' if start >= 8000 => 8512,
-            _ => 7680,
-        };
-        if start + u32::from(digits) * 4 > limit {
-            return Err(format!("位组地址越界 {arg}"));
+fn push_operand(
+    raw: &mut Vec<u8>,
+    op: &str,
+    slot: usize,
+    arg: &str,
+    counter32: bool,
+) -> Result<()> {
+    let extended = gx_author::fx::check_operand(op, slot, arg)?;
+    let name;
+    let base = if let Some(x) = extended {
+        if x.digits != 0 {
+            raw.extend_from_slice(&[4, 0xf1, x.digits as u8, 4]);
         }
-        raw.extend_from_slice(&[4, 0xf1, digits, 4]);
-        if let Some(index) = parts.get(3) {
-            if base.starts_with('S') {
-                return Err("未核验 S 位组变址".into());
-            }
-            raw.extend_from_slice(&[4, 0xf0, index.as_str().as_bytes()[0] - b'0', 4]);
+        if let Some(index) = x.index {
+            raw.extend_from_slice(&[4, 0xf0, index, 4]);
         }
-    } else if let Some(parts) = INDEX.captures(arg) {
-        base = parts.get(1).unwrap().as_str();
-        let (_, n) = device(base)?;
-        if n >= match base.as_bytes()[0] {
-            b'D' => 8512,
-            b'C' => 256,
-            _ => 512,
-        } {
-            return Err(format!("变址基址越界 {arg}"));
-        }
-        raw.extend_from_slice(&[4, 0xf0, parts[2].as_bytes()[0] - b'0', 4]);
-    }
-    let (code, bytes) = operand(op, base, counter32)?;
+        name = x.at(0);
+        name.as_str()
+    } else {
+        arg
+    };
+    let (code, bytes) = operand(base, counter32 || gx_author::fx::wide(op, slot))?;
     let n = (bytes.len() + 3) as u8;
     raw.extend_from_slice(&[n, code]);
     raw.extend_from_slice(&bytes);
     raw.push(n);
     Ok(())
+}
+// Compare values without changing the reviewed source or relaxing address radix.
+pub(crate) fn semantic_body(ins: &Instruction) -> String {
+    let mut clone = ins.clone();
+    for a in &mut clone.args {
+        if let Some(k) = a.strip_prefix('K').and_then(|s| s.parse::<i32>().ok()) {
+            *a = format!("K{k}");
+        } else if let Some(h) = a
+            .strip_prefix('H')
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+        {
+            *a = format!("H{h:X}");
+        } else if let Ok(Some(e)) = gx_author::fx::extended(a) {
+            *a = format!(
+                "{}{}{}",
+                if e.digits == 0 {
+                    String::new()
+                } else {
+                    format!("K{}", e.digits)
+                },
+                e.at(0),
+                e.index.map(|i| format!("Z{i}")).unwrap_or_default()
+            );
+        } else if let Ok((code, n)) = device(a) {
+            if let Some(index) = a.find(|c: char| c.is_ascii_digit()) {
+                *a = format!("{}#{code}.{n}", &a[..index]);
+            }
+        }
+    }
+    clone.body()
 }
 pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
     let mut raw = Vec::new();
@@ -194,12 +200,22 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
             ("RST", Some('M')) if extended => &[4, 0x24, 2, 4],
             ("SET", Some('S')) => &[4, 0x23, 2, 4],
             ("RST", Some('S')) => &[4, 0x24, 2, 4],
-            ("RST", Some('T' | 'C' | 'D' | 'Z' | 'V')) => &[4, 0x24, 3, 4],
+            ("RST", Some('T')) => &[4, 0x24, 2, 4],
+            ("RST", Some('C')) if first[1..].parse::<u16>().is_ok_and(|n| n < 200) => {
+                &[4, 0x24, 2, 4]
+            }
+            ("RST", Some('C' | 'D' | 'Z' | 'V')) => &[4, 0x24, 3, 4],
             _ => original,
         };
         raw.extend_from_slice(opcode);
-        for arg in &ins.args {
-            push_operand(&mut raw, &ins.op, &arg.to_ascii_uppercase(), counter32)?;
+        for (slot, arg) in ins.args.iter().enumerate() {
+            push_operand(
+                &mut raw,
+                &ins.op,
+                slot,
+                &arg.to_ascii_uppercase(),
+                counter32,
+            )?;
         }
         if let Some(note) = &ins.note {
             let enc = match encoding {

@@ -214,6 +214,7 @@ fn ladder(
         }
         result["deviceComments"] =
             json!({"stream":"COMMENT.qcd","count":comments.len(),"readback":true});
+        comment_scope(&mut result, &a["device_comments"]);
     }
     publish(&target, &data)?;
     let duration = started.elapsed().as_secs_f64() * 1000.0;
@@ -224,6 +225,14 @@ fn ladder(
         result["nativeProjectCompile"] = report.clone();
     }
     Ok(result)
+}
+fn comment_scope(result: &mut Value, comments: &Value) {
+    if comments.as_object().is_some_and(|map| {
+        map.keys()
+            .any(|k| k.trim().to_ascii_uppercase().starts_with(['V', 'Z']))
+    }) {
+        result["deviceCommentNotice"]=json!("Z/V 变址寄存器可在 MCP 读回，但本机 GX Works2 1.620 注释表不接受其独立地址查询。请在 D 等基址上另附索引用途。");
+    }
 }
 fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
     let dry_run = args["dry_run"] == true;
@@ -285,6 +294,7 @@ fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
     preview["requiresCompile"] = true.into();
     if !args["device_comments"].is_null() {
         preview["deviceComments"] = args["device_comments"].clone();
+        comment_scope(&mut preview, &args["device_comments"]);
     }
     Ok(preview)
 }

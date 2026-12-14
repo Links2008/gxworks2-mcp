@@ -5,7 +5,7 @@
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
-        "device_comments":{"type":"object","minProperties":1,"maxProperties":4096,"additionalProperties":{"type":"string","minLength":1,"maxLength":32},"description":"可选，写入模板的空 COMMENT.qcd。键为 X/Y/M/S/D/T/C 地址，值为单行软元件注释。"},
+        "device_comments":{"type":"object","minProperties":1,"maxProperties":4096,"additionalProperties":{"type":"string","minLength":1,"maxLength":32},"description":"写入空 COMMENT.qcd。X/Y/M/S/D/T/C/R 支持单行 32 半角或 16 全角。Z/V 独立地址在 1.620 注释表无法检索。"},
         "confirm": {
           "default": false,
           "title": "Confirm",

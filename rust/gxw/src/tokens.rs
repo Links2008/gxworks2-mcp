@@ -172,10 +172,10 @@ fn operand(stream: &[u8], cpu: &str) -> Option<(String, usize)> {
         } else {
             return None;
         }
-    } else if fx && n == 7 && code == 0xe8 {
+    } else if fx && n == 7 && code == 0xe8 && i16::try_from(num as i32).is_ok() {
         format!("K{}", num as i32)
-    } else if fx && n == 7 && code == 0xea {
-        format!("H{num:08X}")
+    } else if fx && n == 7 && code == 0xea && num <= 0xffff {
+        format!("H{num:04X}")
     } else {
         return None;
     };
@@ -329,11 +329,52 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
     (out, pos, stop)
 }
 pub fn decode_tokens(stream: &[u8], cpu: &str, encoding: &str) -> Value {
-    let (instructions, consumed, stop) = tokens(stream, cpu, encoding);
+    // Some earlier writers put four-byte values behind a word tag.
+    // GX Works2 shows the low word. Keep the original payload in the warning
+    // and never silently upgrade the ambiguous program during patching.
+    let mut data = std::borrow::Cow::Borrowed(stream);
+    let mut warnings = vec![];
+    if cpu.to_ascii_uppercase().starts_with("FX3U") {
+        let mut at = 0;
+        while at < stream.len() {
+            let len = stream[at] as usize;
+            if len < 3 || len > stream.len() - at || stream[at + len - 1] as usize != len {
+                break;
+            }
+            if len == 7 && matches!(stream[at + 1], 0xe8 | 0xea) {
+                let raw = u32::from_le_bytes(stream[at + 2..at + 6].try_into().unwrap());
+                let decimal = stream[at + 1] == 0xe8;
+                let actual = if decimal {
+                    raw as i16 as i32 as u32
+                } else {
+                    raw & 65535
+                };
+                if actual != raw {
+                    data.to_mut()[at + 2..at + 6].copy_from_slice(&actual.to_le_bytes());
+                    let show = |n: u32| {
+                        if decimal {
+                            format!("K{}", n as i32)
+                        } else {
+                            format!("H{n:X}")
+                        }
+                    };
+                    warnings.push(json!({"offset":at,"stored":show(raw),"wordValue":show(actual)}));
+                }
+            }
+            at += len;
+        }
+    }
+    let (instructions, consumed, stop) = tokens(&data, cpu, encoding);
     if let Some(s) = stop {
         json!({"decoded":false,"consumedBytes":consumed,"coverage":(consumed as f64*1000./stream.len().max(1) as f64).round()/1000.,"stopReason":s,"partialIl":il(&instructions)})
     } else {
-        json!({"decoded":true,"coverage":1.0,"consumedBytes":consumed,"il":il(&instructions),"devices":devices(&instructions)})
+        let mut v = json!({"decoded":true,"coverage":1.0,"consumedBytes":consumed,"il":il(&instructions),"devices":devices(&instructions)});
+        if !warnings.is_empty() {
+            v["literalWarnings"] = json!(warnings);
+            v["warning"]=json!("检测到旧版常量截断风险，IL 按低 16 位显示。请对照原始需求在 GX Works2 复核，禁止直接下载。");
+            v["editable"] = json!(false);
+        }
+        v
     }
 }
 pub fn payload_offset(raw: &[u8]) -> crate::Result<usize> {

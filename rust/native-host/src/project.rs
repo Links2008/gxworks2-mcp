@@ -125,6 +125,9 @@ pub fn normalized(il: &str) -> Result<Vec<String>> {
         .collect())
 }
 fn verified(decoded: serde_json::Value) -> Result<Vec<String>> {
+    if !decoded["literalWarnings"].is_null() {
+        return Err("检测到字常量与有效位宽不符，拒绝原生读回".into());
+    }
     if decoded["decoded"] != true || decoded["coverage"].as_f64() != Some(1.0) {
         return Err(format!("未能完整解码原生程序: {}", decoded["stopReason"]));
     }
@@ -179,8 +182,8 @@ fn prepare_ladder(
     let readback = gx_author::parse_il(decoded["il"].as_str().ok_or("缺少指令读回")?)?;
     if readback
         .iter()
-        .map(Instruction::body)
-        .ne(program.iter().map(Instruction::body))
+        .map(token::semantic_body)
+        .ne(program.iter().map(token::semantic_body))
     {
         return Err("二进制源码与输入指令不一致".into());
     }
@@ -336,6 +339,9 @@ pub(crate) fn reviewable_ladder(project: &mut Project) -> Result<String> {
     }
     let raw = project.payload(&entry)?;
     let decoded = tokens::pou(&raw, &project.cpu, &project.encoding);
+    if !decoded["literalWarnings"].is_null() {
+        return Err("旧工程存在常量截断风险，请按原始 IL 重新生成并在 GX Works2 复核".into());
+    }
     if decoded["framing"] != "simple-token-frame"
         || decoded["decoded"] != true
         || decoded["coverage"] != 1.0

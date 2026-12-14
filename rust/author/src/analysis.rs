@@ -9,12 +9,19 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 pub type Sites = BTreeMap<String, Vec<Value>>;
 fn role(p: &[Ins], device: &str) -> (&'static str, usize) {
     let fx = p.iter().any(|x| x.op == "STL");
-    let mut state = None;
+    let mut state: Vec<&str> = vec![];
     let mut writers = vec![];
-    for x in p {
+    for (i, x) in p.iter().enumerate() {
         match x.op.as_str() {
-            "STL" => state = x.args.first(),
-            "END" | "FEND" | "RET" => state = None,
+            "STL" => {
+                if i == 0 || p[i - 1].op != "STL" {
+                    state.clear();
+                }
+                if state.len() < 8 {
+                    state.extend(x.args.first().map(String::as_str));
+                }
+            }
+            "END" | "FEND" | "RET" => state.clear(),
             _ => {}
         }
         if x.coil()
@@ -24,14 +31,16 @@ fn role(p: &[Ins], device: &str) -> (&'static str, usize) {
                 .as_deref()
                 == Some(device)
         {
-            writers.push((x.op.as_str(), state));
+            writers.push((x.op.as_str(), state.clone()));
         }
     }
     let ops: HashSet<_> = writers.iter().map(|x| x.0).collect();
     let n = writers.len();
-    let gated = |drivers: &Vec<(&str, Option<&String>)>| {
-        fx && drivers.iter().all(|x| x.1.is_some())
-            && drivers.iter().map(|x| x.1).collect::<HashSet<_>>().len() == drivers.len()
+    let gated = |drivers: &Vec<(&str, Vec<&str>)>| {
+        let mut seen = HashSet::new();
+        fx && drivers
+            .iter()
+            .all(|x| !x.1.is_empty() && x.1.iter().all(|s| seen.insert(*s)))
     };
     let ordering = if fx
         && device
@@ -45,8 +54,8 @@ fn role(p: &[Ins], device: &str) -> (&'static str, usize) {
     } else if (device.starts_with("TN") || device.starts_with("CN"))
         && ops.iter().all(|x| matches!(*x, "OUT" | "RST"))
     {
-        let outs: Vec<_> = writers.iter().copied().filter(|x| x.0 == "OUT").collect();
-        if outs.len() <= 1 || gated(&outs) {
+        let outs: Vec<_> = writers.iter().filter(|x| x.0 == "OUT").cloned().collect();
+        if ops.contains("RST") && (outs.len() <= 1 || gated(&outs)) {
             "timer_counter_reset"
         } else {
             "multiple_writes"
@@ -197,10 +206,11 @@ struct Model {
     graph: BTreeMap<String, BTreeSet<String>>,
     unsupported: BTreeSet<String>,
     unresolved: BTreeSet<String>,
+    indexed: BTreeSet<String>,
 }
 fn model(p: &[Ins]) -> Res<Model> {
     let mut m = Model::default();
-    for (d, entries) in usage(p, false) {
+    for (d, entries) in usage(p, false)? {
         for s in entries {
             let i = s["rung"].as_u64().unwrap() as usize;
             let k = s["kind"].as_str().unwrap();
@@ -225,10 +235,10 @@ fn model(p: &[Ins]) -> Res<Model> {
                 .or_default()
                 .extend(m.read.get(&i).into_iter().flatten().cloned());
         }
-        let base = x.op.strip_suffix('P').unwrap_or(&x.op);
+        let base = crate::fx::base(&x.op);
         if il::contact(&x.op).is_none()
             && !x.coil()
-            && il::action(&x.op).is_none()
+            && !crate::fx::sequential(&x.op)
             && il::action(base).is_none()
             && ![
                 "ANB", "ORB", "MPS", "MRD", "MPP", "INV", "STL", "RET", "END", "FEND", "NOP",
@@ -238,10 +248,22 @@ fn model(p: &[Ins]) -> Res<Model> {
         {
             m.unsupported.insert(x.op.clone());
         }
+        if (base == "ZRST"
+            && (x.args.len() != 2 || crate::fx::range(&x.args[0], &x.args[1]).is_none()))
+            || (matches!(base, "BMOV" | "FMOV" | "DFMOV") && crate::fx::block_count(x).is_none())
+        {
+            m.unresolved.insert(x.body());
+        }
         for a in &x.args {
             if (a.starts_with('K') && a[1..].parse::<i64>().is_ok())
                 || (a.starts_with('H') && u64::from_str_radix(&a[1..], 16).is_ok())
             {
+                continue;
+            }
+            if let Ok(Some(operand)) = crate::fx::extended(a) {
+                if operand.index.is_some() {
+                    m.indexed.insert(a.clone());
+                }
                 continue;
             }
             if validate::address(a).is_none() {
@@ -431,7 +453,7 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
                 .entry(state.to_owned())
                 .or_insert(json!({"kind":"transition_reachability"}));
             let action = il::parse(step["il"].as_str().unwrap_or(""))?;
-            for (device, sites) in usage(&action, false) {
+            for (device, sites) in usage(&action, false)? {
                 if sites
                     .iter()
                     .any(|s| s["kind"].as_str().is_some_and(|s| s.contains('W')))
@@ -523,6 +545,21 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     v.as_object_mut()
         .unwrap()
         .extend(src.as_object().unwrap().clone());
+    let indexed = old.indexed.union(&new.indexed).collect::<Vec<_>>();
+    if !indexed.is_empty() {
+        v["indexedReferences"] = json!(indexed);
+        v["indexScope"] = json!("列出变址基址和索引寄存器。实际数据地址依赖运行时索引值。");
+        if affected.iter().chain(references.iter()).any(|key| {
+            indexed.iter().any(|a| {
+                crate::fx::extended(a)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|x| key.starts_with(x.prefix) || key.starts_with('Z'))
+            })
+        }) {
+            v["analysisComplete"] = json!(false);
+        }
+    }
     v["beforeProject"] = before.into();
     v["afterProject"] = after.into();
     v["cpuTypes"] = json!({"before":a_cpu,"after":b_cpu});

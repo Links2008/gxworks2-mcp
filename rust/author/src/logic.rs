@@ -119,6 +119,9 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
         let after = emitted;
         emitted = false;
         if let Some((group, suffix)) = contact(&ins.op) {
+            if fx && i > 0 && p[i - 1].op == "STL" && !group.starts_with("LD") {
+                return Err(format!("STL 后不能直接使用 {}，步号 {step}", ins.op));
+            }
             let comparison = suffix.contains(['<', '>', '=']);
             if ins.args.len() < if comparison { 2 } else { 1 } {
                 return Err(format!("{} 缺少操作数，步号 {step}", ins.op));
