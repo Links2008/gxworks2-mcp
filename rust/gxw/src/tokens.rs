@@ -1,4 +1,4 @@
-use crate::project::word;
+use crate::project::{text_field, word};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -37,6 +37,7 @@ fn tables() -> &'static (Table, Table) {
         fx.insert(vec![4, 0x21, 3, 4], ("OUT".to_owned(), 2));
         fx.insert(vec![4, 0x20, 2, 4], ("OUT".to_owned(), 1));
         fx.insert(vec![5, 0x63, 0x11, 0x1d, 5], ("DDRVA".to_owned(), 4));
+        fx.insert(vec![5, 0x61, 1, 0, 5], ("WDT".to_owned(), 0));
         (q, fx)
     })
 }
@@ -51,7 +52,12 @@ fn device(code: u8) -> Option<(&'static str, bool)> {
         0xb0 => ("ZR", true),
         0x90 => ("M", false),
         0x92 => ("L", false),
-        0x94 => ("F", false),
+        0x91 => ("SM", false),
+        0x93 => ("F", false),
+        0x94 => ("V", false),
+        0xa9 => ("SD", false),
+        0xa2 => ("DX", true),
+        0xa3 => ("DY", true),
         0x98 => ("S", false),
         0xa8 => ("D", false),
         0xaf => ("R", false),
@@ -126,8 +132,9 @@ fn operand(stream: &[u8], cpu: &str) -> Option<(String, usize)> {
         return Some((group, n + len));
     }
     if fx && n == 4 && num <= 7 {
-        if code == 0xcc {
-            return Some((format!("Z{num}"), n));
+        if matches!(code, 0xcc | 0xcd) {
+            let family = if code == 0xcc { "Z" } else { "V" };
+            return Some((format!("{family}{num}"), n));
         }
         if code == 0xf0 && matches!(stream.get(n + 1).copied(), Some(0xa8 | 0xc2 | 0xc5)) {
             let (base, len) = operand(&stream[n..], cpu)?;
@@ -214,7 +221,7 @@ fn il(insts: &[Inst]) -> String {
 }
 fn devices(insts: &[Inst]) -> Vec<String> {
     static PAT: OnceLock<regex::Regex> = OnceLock::new();
-    let re = PAT.get_or_init(|| regex::Regex::new(r"^[a-zA-Z]{1,3}\d+(?:\.\d)?$").unwrap());
+    let re = PAT.get_or_init(|| regex::Regex::new(r"^(?:K[1-8])?(?:[XYBW]|SB|SW|DX|DY|ZR|[A-Z]{1,3})[0-9A-F]+(?:\.[0-9A-F])?(?:[ZV][0-7])?$").unwrap());
     let mut found = std::collections::HashSet::new();
     insts
         .iter()
@@ -224,6 +231,11 @@ fn devices(insts: &[Inst]) -> Vec<String> {
         .collect()
 }
 pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Option<String>) {
+    let cpu = cpu.to_ascii_uppercase();
+    let cpu = cpu.as_str();
+    if cpu.starts_with("FX") && !cpu.starts_with("FX3U") {
+        return (vec![], 0, Some(format!("尚未核验 {cpu} 的原生 FX 指令表")));
+    }
     let table = if cpu.starts_with("FX3U") {
         &tables().1
     } else {
@@ -257,11 +269,7 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
             continue;
         }
         if let Some(r) = record.filter(|r| {
-            r.len() >= 5
-                && r[1] == 0x82
-                && r[2] as usize + 4 == n
-                && r[2] <= 60
-                && r[n - 1] as usize == n
+            r.len() >= 5 && r[1] == 0x82 && r[2] as usize + 4 == n && r[n - 1] as usize == n
         }) {
             let Some(text) = decode_comment(&r[3..n - 1], encoding) else {
                 return (
@@ -270,12 +278,13 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
                     Some("comment cannot be decoded with the project code page".into()),
                 );
             };
-            if let Some(last) = out.last_mut().filter(|i| {
-                i.name.starts_with("OUT")
-                    || matches!(i.name.as_str(), "SET" | "RST" | "PLS" | "PLF")
-            }) {
-                last.comment = text
+            let Some(last) = out.last_mut() else {
+                return (out, pos, Some("comment without an instruction".into()));
+            };
+            if !last.comment.is_empty() {
+                last.comment.push(' ');
             }
+            last.comment.push_str(&text);
             pos += n;
             continue;
         }
@@ -305,12 +314,25 @@ pub fn decode_tokens(stream: &[u8], cpu: &str, encoding: &str) -> Value {
         json!({"decoded":true,"coverage":1.0,"consumedBytes":consumed,"il":il(&instructions),"devices":devices(&instructions)})
     }
 }
+pub fn payload_offset(raw: &[u8]) -> crate::Result<usize> {
+    let mut pos = 0;
+    for _ in 0..2 {
+        text_field(raw, &mut pos, Some(8192))?;
+    }
+    pos.checked_add(42)
+        .filter(|&n| n <= raw.len())
+        .ok_or("程序头部截断".into())
+}
+
 pub fn main_res(raw: &[u8], cpu: &str, enc: &str) -> Value {
-    let Ok(n) = word(raw, 54) else {
+    let Ok(offset) = payload_offset(raw) else {
+        return json!({"decoded":false,"coverage":0.0,"error":"invalid MAIN.res header"});
+    };
+    let Ok(n) = word(raw, offset) else {
         return json!({"decoded":false,"coverage":0.0,"error":"body too short for a MAIN.res program"});
     };
     match raw
-        .get(58..)
+        .get(offset + 4..)
         .and_then(|s| s.get(..n))
         .filter(|s| !s.is_empty())
     {
@@ -351,8 +373,15 @@ fn strip_trailer(body: &[u8]) -> &[u8] {
                 {
                     if !t.is_empty()
                         && t.len() % 2 == 0
-                        && t.chunks_exact(2)
-                            .all(|w| (32..127).contains(&w[0]) && w[1] == 0)
+                        && String::from_utf16(
+                            &t.chunks_exact(2)
+                                .map(|w| u16::from_le_bytes([w[0], w[1]]))
+                                .collect::<Vec<_>>(),
+                        )
+                        .is_ok_and(|s| {
+                            !s.trim_end_matches('\0').is_empty()
+                                && !s.trim_end_matches('\0').chars().any(char::is_control)
+                        })
                     {
                         return &body[..pos];
                     }
@@ -362,15 +391,24 @@ fn strip_trailer(body: &[u8]) -> &[u8] {
     }
     body
 }
-pub fn pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
-    if raw.len() >= 103
-        && raw[54] == 1
-        && word(raw, 55) == Ok(raw.len() - 83)
-        && word(raw, 59) == Ok(raw.len() - 83)
-        && matches!(raw[63], 0 | 1)
-        && raw[64..79] == [0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]
+pub fn simple_frame(raw: &[u8]) -> crate::Result<std::ops::Range<usize>> {
+    let offset = payload_offset(raw)?;
+    let frame = &raw[offset..];
+    if frame.len() < 49
+        || frame[0] != 1
+        || word(frame, 1)? != frame.len() - 29
+        || word(frame, 5)? != frame.len() - 29
+        || !matches!(frame[9], 0 | 1)
+        || frame[10..25] != [0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]
     {
-        let mut v = decode_tokens(&raw[79..raw.len() - 24], cpu, enc);
+        return Err("模板不符合简单梯形图源码格式".into());
+    }
+    Ok(offset + 25..raw.len() - 24)
+}
+
+pub fn pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
+    if let Ok(frame) = simple_frame(raw) {
+        let mut v = decode_tokens(&raw[frame], cpu, enc);
         v["framing"] = json!("simple-token-frame");
         return v;
     }
@@ -423,7 +461,7 @@ pub fn pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
         name: "END".into(),
         ..Default::default()
     });
-    if word(raw, 54) == Ok(240) {
+    if crate::sfc::is_source(raw) {
         return json!({"decoded":false,"coverage":0.0,"framing":"network-records","partialIl":il(&all),"stopReason":"请用 gx_sfc_read 完整读取原生 SFC 图形及步骤绑定；此处仅预览子网络","incompleteNetworks":[]});
     }
     json!({"decoded":true,"coverage":1.0,"framing":"network-records","networks":networks,"skippedNetworks":skipped,"il":il(&all),"devices":devices(&all)})

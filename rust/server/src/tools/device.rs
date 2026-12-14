@@ -43,6 +43,9 @@ fn code(family: &str) -> u8 {
 }
 
 pub fn describe(args: &Value) -> Result<Value, String> {
+    describe_profile(args, false)
+}
+pub(super) fn describe_profile(args: &Value, fx3u: bool) -> Result<Value, String> {
     let raw = args["device"].as_str().ok_or("device must be a string")?;
     let count = match args.get("count") {
         Some(v) => v.as_i64().ok_or("count must be an integer")?,
@@ -63,7 +66,14 @@ pub fn describe(args: &Value) -> Result<Value, String> {
         family,
         "X" | "Y" | "B" | "W" | "SB" | "SW" | "DX" | "DY" | "ZR"
     );
-    let base = if hex { 16 } else { 10 };
+    let octal = fx3u && matches!(family, "X" | "Y");
+    let base = if octal {
+        8
+    } else if hex {
+        16
+    } else {
+        10
+    };
     let Ok(index) = u64::from_str_radix(&m[2], base) else {
         return Ok(
             json!({"error":format!("device number '{}' in '{}' is not valid base-{base}",&m[2],raw)}),
@@ -74,10 +84,12 @@ pub fn describe(args: &Value) -> Result<Value, String> {
         .map(|b| u8::from_str_radix(b.as_str(), 16).unwrap());
     let word = matches!(
         family,
-        "D" | "W" | "SW" | "TN" | "CN" | "Z" | "R" | "ZR" | "SD"
+        "D" | "W" | "SW" | "TN" | "STN" | "CN" | "Z" | "R" | "ZR" | "SD"
     );
     let render = |i: u64| {
-        let mut out = if hex {
+        let mut out = if octal {
+            format!("{family}{i:o}")
+        } else if hex {
             format!("{family}{i:X}")
         } else {
             format!("{family}{i}")
@@ -117,6 +129,9 @@ mod tests {
     use super::*;
     #[test]
     fn timer_alias_and_hex_range() {
+        let stn = describe(&json!({"device":"STN4"})).unwrap();
+        assert_eq!(stn["kind"], "word");
+        assert_eq!(stn["mc_device_code"], "0xC8");
         assert_eq!(
             describe(&json!({"device":"T4"})).unwrap()["canonical"],
             "TN4"

@@ -78,8 +78,8 @@ fn identifier(out: &mut Vec<u8>, seed: &str, kind: &str, index: usize) {
     }
 }
 
-fn rebuild(raw: &[u8], plan: &Value, graph: &[u8]) -> Result<Vec<u8>> {
-    let src = sfc::source(raw)?;
+fn rebuild(raw: &[u8], plan: &Value, graph: &[u8], encoding: &str) -> Result<Vec<u8>> {
+    let src = sfc::source_encoded(raw, encoding)?;
     let mut out = src.header;
     let end = out.len();
     out[end - 4..].fill(0);
@@ -152,6 +152,7 @@ pub(super) fn stage(
                 edit.number,
                 body.as_deref(),
                 graph,
+                &source.encoding,
             )?)
         } else if let Some(layout) = layout {
             let tokens = if index == 0 {
@@ -159,12 +160,12 @@ pub(super) fn stage(
             } else {
                 byte_field(&Value::from(SCAN))?
             };
-            Some(rebuild(&raw, &blocks[index], &tokens)?)
+            Some(rebuild(&raw, &blocks[index], &tokens, &source.encoding)?)
         } else {
             None
         };
         if let Some(new) = next {
-            let view = sfc::block(&new)?;
+            let view = sfc::block_with_encoding(&new, &source.encoding)?;
             if view["topologyVerified"] != true {
                 return Err("候选 SFC 图形未通过核对".into());
             }
@@ -191,7 +192,7 @@ pub(super) fn stage(
             project::replace(&mut source.inner, &entry.id, &new)?;
             raw = new;
         }
-        sfc::append_fx_block(&mut expected, index, &raw)?;
+        sfc::append_fx_block(&mut expected, index, &raw, &source.encoding)?;
     }
     expected.extend_from_slice(&[5, 108, 1, 1, 5, 3, 0x34, 3]);
     let inner = source.inner.into_inner().into_inner();

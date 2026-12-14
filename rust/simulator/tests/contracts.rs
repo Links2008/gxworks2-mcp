@@ -94,6 +94,22 @@ fn validates_all_steps_before_mutation() {
     assert_eq!(r["ok"], false);
     assert_eq!(cpu.calls, 0);
 }
+
+#[test]
+fn forbidden_words_use_the_step_type_even_when_also_expected() {
+    let mut cpu = TestCpu::default();
+    cpu.x.insert("D9".into(), 65535);
+    let result = run(
+        &mut cpu,
+        "gx_simulator_verify",
+        json!({"confirm":true,
+        "steps":[{"expect":{"D9":-1},"types":{"D9":"int16"}}],"forbid":[{"D9":-1}]}),
+    );
+    assert_eq!(
+        result["trace"][0]["reason"], "forbidden_combination",
+        "{result}"
+    );
+}
 #[test]
 fn read_input_and_pulse_use_virtual_device_names() {
     let mut cpu = TestCpu::default();

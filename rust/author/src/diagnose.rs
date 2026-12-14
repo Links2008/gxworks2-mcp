@@ -30,7 +30,8 @@ fn point(s: &str) -> Res<(String, bool, i64, i64)> {
     }
     let (bit, lo, hi) = match f {
         "CN" if n >= 200 => (false, i32::MIN as i64, i32::MAX as i64),
-        "D" | "CN" | "TN" => (false, 0, 65535),
+        "D" => (false, -32768, 65535),
+        "CN" | "TN" => (false, 0, 65535),
         _ => (true, 0, 1),
     };
     let key = if oct {
@@ -85,7 +86,9 @@ impl Eval<'_> {
                 let high = format!("D{}", idx + 1);
                 point(&high)?;
                 self.points.insert(high.clone());
-                val = val.zip(self.v.get(&high)).map(|(lo, hi)| lo | (hi << 16))
+                val = val
+                    .zip(self.v.get(&high))
+                    .map(|(lo, hi)| (lo & 0xffff) | ((hi & 0xffff) << 16))
             }
             let Some(v) = val else { return Ok(None) };
             v
@@ -246,12 +249,41 @@ pub fn diagnose(
         comments,
         visited: 0,
     };
+    if !a["snapshot_types"].is_null()
+        && a["snapshot_types"].as_object().is_none_or(|types| {
+            types
+                .iter()
+                .any(|(key, typ)| !snap.contains_key(key) || !typ.is_string())
+        })
+    {
+        return Err("snapshot_types 只能为已提供的地址指定类型".into());
+    }
     for (s, v) in snap {
         let (k, _, lo, hi) = point(s)?;
-        let i = v
-            .as_i64()
-            .filter(|v| (lo..=hi).contains(v))
-            .ok_or("采样值无效")?;
+        let direct = a["snapshot_types"].get(s).and_then(Value::as_str);
+        let i = v.as_i64().ok_or("采样值无效")?;
+        let i = match direct {
+            Some("int32" | "uint32") if k.starts_with('D') => {
+                let valid = if direct == Some("int32") {
+                    i32::try_from(i).is_ok()
+                } else {
+                    u32::try_from(i).is_ok()
+                };
+                if !valid {
+                    return Err("双字采样值超界".into());
+                }
+                let next = format!("D{}", k[1..].parse::<u32>().map_err(|_| "无效 D 地址")? + 1);
+                point(&next)?;
+                if eval.v.insert(next, (i >> 16) & 65535).is_some() {
+                    return Err("双字快照地址重叠".into());
+                }
+                i & 65535
+            }
+            None if (lo..=hi).contains(&i) => i,
+            Some("int16") if k.starts_with('D') && i16::try_from(i).is_ok() => i,
+            Some("uint16") if k.starts_with('D') && u16::try_from(i).is_ok() => i,
+            _ => return Err("采样类型或数值无效".into()),
+        };
         if eval.v.insert(k, i).is_some() {
             return Err("重复采样地址".into());
         }
@@ -287,11 +319,40 @@ pub fn diagnose(
         })
         .map(|i| &i.op)
         .collect();
+    let grouped: Vec<_> = p
+        .iter()
+        .enumerate()
+        .filter_map(|(index, ins)| {
+            if il::contact(&ins.op).is_some() {
+                return None;
+            }
+            let dst = ins.args.last()?.to_ascii_uppercase();
+            let rest = dst.strip_prefix('K')?;
+            let digits = rest.as_bytes().first()?.checked_sub(b'0')?;
+            if !(1..=8).contains(&digits) || !rest[1..].starts_with(&target[..1]) {
+                return None;
+            }
+            let radix = if target.starts_with('Y') { 8 } else { 10 };
+            let target_no = u32::from_str_radix(&target[1..], radix).ok()?;
+            let pos = u32::from_str_radix(&rest[2..], radix);
+            if pos
+                .is_ok_and(|start| target_no < start || target_no - start >= u32::from(digits) * 4)
+            {
+                return None;
+            }
+            Some(json!({"line":index+1,"instruction":ins.body()}))
+        })
+        .collect();
     let actual = eval.v.get(&target);
     let (status, msg) = if eval.v.get("M8000") == Some(&0) {
         ("cpu_stopped", "快照显示CPU停止，需先核对运行状态。")
     } else if actual == Some(&1) {
         ("active", "采样逻辑输出为1；机械是否到位仍需现场反馈。")
+    } else if !grouped.is_empty() {
+        (
+            "unsupported_context",
+            "检测到包含目标的位组操作，需核对写入范围和扫描顺序。",
+        )
     } else if rows.is_empty() {
         (
             "no_writer",
@@ -339,6 +400,6 @@ pub fn diagnose(
         .filter(|d| !eval.v.contains_key(*d))
         .collect();
     Ok(
-        json!({"ok":true,"readOnly":true,"physicalPlc":false,"project":name,"programSha256":format!("{:x}",Sha256::digest(il::render(p))),"device":target,"actual":actual,"status":status,"summary":msg,"writers":rows,"requiredDevices":eval.points,"missingDevices":missing,"unsupportedInstructions":unsupported,"programMatchVerified":false,"sampling":{"source":"provided snapshot","sampledAt":null,"atomic":false},"limitations":["单次非原子采样，不能排除采样间瞬变。","未自动核对所选程序与模拟器实际程序版本。","不从逻辑快照认定硬件或机械故障。"]}),
+        json!({"ok":true,"readOnly":true,"physicalPlc":false,"project":name,"programSha256":format!("{:x}",Sha256::digest(il::render(p))),"device":target,"actual":actual,"status":status,"summary":msg,"writers":rows,"requiredDevices":eval.points,"missingDevices":missing,"groupedOperands":grouped,"unsupportedInstructions":unsupported,"programMatchVerified":false,"sampling":{"source":"provided snapshot","sampledAt":null,"atomic":false},"limitations":["单次非原子采样，不能排除采样间瞬变。","未自动核对所选程序与模拟器实际程序版本。","不从逻辑快照认定硬件或机械故障。"]}),
     )
 }

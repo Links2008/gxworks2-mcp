@@ -4,7 +4,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use gx_author::{logic_instructions, rung_instructions, Instruction};
 use gxw_reader::{
     project::Project,
-    sfc::{block as read_graph, body_il, retarget_jump, source, RetargetedJump, SfcSource},
+    sfc::{
+        block_with_encoding as read_graph, body_il, body_il_encoded, retarget_jump_encoded,
+        source_encoded, RetargetedJump, SfcSource,
+    },
 };
 use serde_json::{json, Value};
 use std::{
@@ -50,7 +53,7 @@ pub(crate) fn inspect_template(p: &mut Project) -> (Value, Result<BTreeMap<Strin
             if !permits.contains(&entry.id) {
                 return Err(format!("{} 的原生访问权限受限", entry.name));
             }
-            let parsed = source(&p.payload(entry)?)
+            let parsed = source_encoded(&p.payload(entry)?, &p.encoding)
                 .map_err(|error| format!("{} 读取失败：{error}", entry.name))?;
             if entry.name == "Block1.Program.pou" && STANDARD.encode(&parsed.graph) != SCAN {
                 return Err("Block1.Program.pou 的连续扫描块图形不匹配".into());
@@ -103,8 +106,8 @@ fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
             return Err(format!("{name} 无编辑权限"));
         }
         let bytes = p.payload(&entry)?;
-        let src = source(&bytes).map_err(|e| format!("{name}: {e}"))?;
-        let chart = read_graph(&bytes)?;
+        let src = source_encoded(&bytes, &p.encoding).map_err(|e| format!("{name}: {e}"))?;
+        let chart = read_graph(&bytes, &p.encoding)?;
         if chart["topologyVerified"] != true || chart["sourceReadback"] == false {
             return Err(format!("{name} 源码或拓扑未核验"));
         }
@@ -470,6 +473,7 @@ fn select_body(
     sources: &BTreeMap<String, SfcSource>,
     a: &Value,
     kind: BodyKind,
+    encoding: &str,
 ) -> Result<BodyEdit> {
     if sources.len() > 2 && a.get("to").is_some() {
         return Err("多块跳转改接尚未核验".into());
@@ -504,7 +508,9 @@ fn select_body(
                 .transpose()?;
             let jump = a
                 .get("to")
-                .map(|to| retarget_jump(selected, number, usize::from(state(to)?)))
+                .map(|to| {
+                    retarget_jump_encoded(selected, number, usize::from(state(to)?), encoding)
+                })
                 .transpose()?;
             if replacement.is_none() && jump.is_none() {
                 return Err("transition_edit 需要 when 或 to".into());
@@ -567,7 +573,7 @@ fn edit_blocks(
             .find(|e| !e.scrap && e.name == name)
             .cloned()
             .ok_or("缺少原生模板注册")?;
-        let chart = read_graph(&p.payload(&entry)?)?;
+        let chart = read_graph(&p.payload(&entry)?, &p.encoding)?;
         if chart["topologyVerified"] != true || chart["sourceReadback"] == false {
             return Err(format!("{name} 的拓扑或动作尚未完整核验"));
         }
@@ -734,16 +740,16 @@ pub(crate) fn preview_write(a: &Value) -> Result<Value> {
     };
     let mut project = Project::open(arg(a, "template_path")?)?;
     let sources = inspect_existing(&mut project)?;
-    let target = select_body(&sources, edit, kind)?;
+    let target = select_body(&sources, edit, kind, &project.encoding)?;
     let plans = edit_blocks(&mut project, &sources, Some(&target))?;
     let original = &sources[&target.block];
     let before = match target.kind {
         BodyKind::Action => &original.actions[&target.number].body,
         BodyKind::Transition => &original.transitions[&target.number].body,
     };
-    let before = body_il(before)?;
+    let before = body_il_encoded(before, &project.encoding)?;
     let after = match target.replacement.as_ref() {
-        Some(replacement) => body_il(&byte_field(&json!(replacement))?)?,
+        Some(replacement) => body_il_encoded(&byte_field(&json!(replacement))?, &project.encoding)?,
         None => before.clone(),
     };
     let mut result = json!({"ok":true,"valid":true,"dryRun":true,"nativeProcessCount":0,
@@ -784,7 +790,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     let sources = sources?;
     failure_report["stage"] = "layout".into();
     let (mut blocks, layout, edited_body) = if let Some((kind, edit)) = edit {
-        let selection = select_body(&sources, edit, kind)?;
+        let selection = select_body(&sources, edit, kind, &project.encoding)?;
         if sources.len() > 2 {
             let expected = preview_id(a, &project.fingerprint);
             if a["source_sha256"] != project.fingerprint || a["preview_id"] != expected {
@@ -909,6 +915,8 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
                         | "DeviceAssignment.dat"
                         | "ESCompiler.stg"
                         | "CallTree.dat"
+                        | "ProgramAnalysis.dat"
+                        | "DebugInformation.dat"
                         | "SystemLabel.sld"
                 )
             {
@@ -932,7 +940,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
                 return Err(format!("编辑器保存的 {full} 与候选源码不符"));
             }
         }
-        let mut actual = source(&raw)?;
+        let mut actual = source_encoded(&raw, &saved.encoding)?;
         let selection = edited_body.as_ref().filter(|edit| edit.block == full);
         if editor && selection.is_some() {
             let end = actual.header.len();
@@ -1001,9 +1009,10 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         Some(result) => byte_field(&result["program"])?,
         None => editor_program,
     };
-    if res.len() < 58
-        || u32::from_le_bytes(res[54..58].try_into().unwrap()) as usize != compiled.len()
-        || res.get(58..58 + compiled.len()) != Some(compiled.as_slice())
+    let header = gxw_reader::tokens::payload_offset(&res)?;
+    let start_code = header + 4;
+    if gxw_reader::project::word(&res, header)? != compiled.len()
+        || res.get(start_code..start_code + compiled.len()) != Some(compiled.as_slice())
     {
         return Err("MAIN.res 与独立 SFC 转换不一致".into());
     }

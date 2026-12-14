@@ -27,6 +27,45 @@ fn offline_read_receipts_match_original_tools() {
             let mut result = call(name, &args).unwrap().unwrap();
             result.as_object_mut().unwrap().remove("path");
             result.as_object_mut().unwrap().remove("readMs");
+            // The legacy reader stopped inside LD SM402. Check the exact gain,
+            // then compare every other field against the original receipts.
+            if matches!(
+                sample.as_str(),
+                "ChangeMapping_Q_a" | "MotionControl_JEC_FBs_Q_a"
+            ) && matches!(name.as_str(), "gx_gxw_inventory" | "gx_gxw_open")
+            {
+                let inventory = name == "gx_gxw_inventory";
+                let row = result[if inventory {
+                    "programStructure"
+                } else {
+                    "decodedPrograms"
+                }]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|r| r["name"] == "Sample.res")
+                .unwrap();
+                let body = if inventory { &mut row["decode"] } else { row };
+                assert_eq!(body["decoded"], false);
+                let (coverage, last) = if sample == "ChangeMapping_Q_a" {
+                    (0.001, "05")
+                } else {
+                    (0.0, "04")
+                };
+                assert_eq!(body["coverage"], coverage);
+                assert_eq!(
+                    body["stopReason"],
+                    format!("unknown record at 0x8 (bytes 05 4c 02 00 05 {last})")
+                );
+                if !inventory {
+                    assert_eq!(body["partialIl"], "LD SM402");
+                    assert_eq!(body["consumedBytes"], 8);
+                    body["partialIl"] = json!("");
+                    body["consumedBytes"] = json!(3);
+                }
+                body["coverage"] = json!(0.0);
+                body["stopReason"] = json!("LD operand unreadable at 0x3");
+            }
             result.sort_all_objects();
             let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&result).unwrap()));
             assert_eq!(

@@ -35,7 +35,7 @@ fn project(path: &Path) -> Value {
         } else if let Ok(data) = p.payload(&e) {
             if !gxw_reader::sfc::is_source(&data) {
                 row["status"] = json!("other_program");
-            } else if let Ok(b) = gxw_reader::sfc::block(&data) {
+            } else if let Ok(b) = gxw_reader::sfc::block_with_encoding(&data, &p.encoding) {
                 row["status"] = json!("sfc");
                 row["sourceReadback"] = json!(b["sourceReadback"] != false);
                 for key in ["scanBlock", "topologyVerified"] {

@@ -50,7 +50,7 @@ impl<'a> Reader<'a> {
             Ok(())
         }
     }
-    fn child(&mut self, require_decoded_body: bool) -> Result<&'a [u8]> {
+    fn child(&mut self, encoding: Option<&str>) -> Result<&'a [u8]> {
         self.expect(1)?;
         let n = self.u()?;
         let mut c = Reader::new(self.take(n)?);
@@ -60,8 +60,8 @@ impl<'a> Reader<'a> {
         c.expect(0)?;
         c.expect(0xffff_ffff)?;
         let body = &c.raw[c.pos..];
-        if require_decoded_body {
-            body_il(body)?;
+        if let Some(enc) = encoding {
+            body_il_encoded(body, enc)?;
         }
         self.expect(1)?;
         Ok(body)
@@ -84,7 +84,10 @@ pub fn is_source(raw: &[u8]) -> bool {
     r.name().is_ok() && r.name().is_ok() && r.take(42).is_ok() && r.u() == Ok(240)
 }
 pub fn body_il(body: &[u8]) -> Result<String> {
-    decode_body(body, "utf-8").map_err(|failure| failure.reason)
+    body_il_encoded(body, "utf-8")
+}
+pub fn body_il_encoded(body: &[u8], encoding: &str) -> Result<String> {
+    decode_body(body, encoding).map_err(|failure| failure.reason)
 }
 
 struct BodyFailure {
@@ -235,7 +238,10 @@ pub struct SfcSource {
     pub transitions: BTreeMap<usize, SfcTransition>,
 }
 pub fn source(raw: &[u8]) -> Result<SfcSource> {
-    read_source(raw, true)
+    source_encoded(raw, "utf-8")
+}
+pub fn source_encoded(raw: &[u8], encoding: &str) -> Result<SfcSource> {
+    read_source(raw, Some(encoding))
 }
 
 /// Prepare an existing, fully decoded FX block for conversion by the editor.
@@ -246,8 +252,9 @@ pub fn editor_candidate(
     number: usize,
     body: Option<&[u8]>,
     graph: Option<&[u8]>,
+    encoding: &str,
 ) -> Result<Vec<u8>> {
-    let src = source(raw)?;
+    let src = source_encoded(raw, encoding)?;
     let flag = src.header.len() - 4;
     if word(raw, flag)? > 1 {
         return Err("原生块转换标记未知".into());
@@ -291,7 +298,7 @@ pub fn editor_candidate(
             if zoom == Some(&name) {
                 position = Some(reader.pos);
             }
-            reader.child(false)?;
+            reader.child(None)?;
         }
         if !action {
             for _ in 0..reader.count()? {
@@ -308,7 +315,7 @@ pub fn editor_candidate(
                 if reader.u()? == number {
                     position = Some(reader.pos);
                 }
-                reader.child(false)?;
+                reader.child(None)?;
             }
         }
         let at = position.ok_or("缺少程序体登记")?;
@@ -320,7 +327,7 @@ pub fn editor_candidate(
         out[at + 8..at + 12].copy_from_slice(&size);
         out.splice(at + 28..at + 8 + old, bytes.iter().copied());
     }
-    if block(&out)?["topologyVerified"] != true {
+    if block_with_encoding(&out, encoding)?["topologyVerified"] != true {
         return Err("修改后拓扑无效".into());
     }
     Ok(out)
@@ -328,8 +335,8 @@ pub fn editor_candidate(
 
 /// Append the graph in native task order, interleaving the registered bodies.
 /// Used only as an independent comparison against the editor's MAIN.res.
-pub fn append_fx_block(out: &mut Vec<u8>, index: usize, raw: &[u8]) -> Result<()> {
-    let src = source(raw)?;
+pub fn append_fx_block(out: &mut Vec<u8>, index: usize, raw: &[u8], encoding: &str) -> Result<()> {
+    let src = source_encoded(raw, encoding)?;
     let mut reader = Reader::new(&src.graph);
     let index = u8::try_from(index).map_err(|_| "任务编号过大")?;
     out.extend_from_slice(&[5, 108, 1, 2, 5, 4, 0xdc, index, 4]);
@@ -366,7 +373,7 @@ pub fn append_fx_block(out: &mut Vec<u8>, index: usize, raw: &[u8]) -> Result<()
     Ok(())
 }
 
-fn read_source(raw: &[u8], require_decoded_bodies: bool) -> Result<SfcSource> {
+fn read_source(raw: &[u8], encoding: Option<&str>) -> Result<SfcSource> {
     let mut r = Reader::new(raw);
     r.name()?;
     r.name()?;
@@ -389,10 +396,7 @@ fn read_source(raw: &[u8], require_decoded_bodies: bool) -> Result<SfcSource> {
     let mut zooms = BTreeMap::new();
     for _ in 0..r.count()? {
         let key = r.name()?;
-        if zooms
-            .insert(key, r.child(require_decoded_bodies)?)
-            .is_some()
-        {
+        if zooms.insert(key, r.child(encoding)?).is_some() {
             return Err("SFC 动作体名称重复".into());
         }
     }
@@ -441,7 +445,7 @@ fn read_source(raw: &[u8], require_decoded_bodies: bool) -> Result<SfcSource> {
                 number,
                 SfcTransition {
                     name,
-                    body: r.child(require_decoded_bodies)?.to_vec(),
+                    body: r.child(encoding)?.to_vec(),
                 },
             )
             .is_some()
@@ -465,8 +469,8 @@ pub fn block(raw: &[u8]) -> Result<Value> {
     block_with_encoding(raw, "utf-8")
 }
 
-pub(crate) fn block_with_encoding(raw: &[u8], encoding: &str) -> Result<Value> {
-    let src = read_source(raw, false)?;
+pub fn block_with_encoding(raw: &[u8], encoding: &str) -> Result<Value> {
+    let src = read_source(raw, None)?;
     let (report, _) = describe_block(&src, encoding, None)?;
     Ok(report)
 }
@@ -637,7 +641,15 @@ pub fn retarget_jump(
     transition: usize,
     new_state: usize,
 ) -> Result<RetargetedJump> {
-    let (chart, operand) = describe_block(src, "utf-8", Some(transition))?;
+    retarget_jump_encoded(src, transition, new_state, "utf-8")
+}
+pub fn retarget_jump_encoded(
+    src: &SfcSource,
+    transition: usize,
+    new_state: usize,
+    encoding: &str,
+) -> Result<RetargetedJump> {
+    let (chart, operand) = describe_block(src, encoding, Some(transition))?;
     if chart["scanBlock"] == true
         || chart["topologyVerified"] != true
         || chart["sourceReadback"] == false
@@ -865,11 +877,18 @@ mod tests {
         let updated = retarget_jump(&src, 1, 21).unwrap();
         assert_eq!(updated.graph[pos], 21);
         assert_eq!(updated.previous_state, 1);
+        // The graph is valid even when its action comments are not UTF-8.
+        let action = src.actions.get_mut(&1).unwrap();
+        action.body = vec![3, 0, 3, 4, 0x90, 0, 4, 6, 0x82, 2, 0xd6, 0xd0, 6];
+        action.fragment_lengths = vec![action.body.len()];
+        assert!(retarget_jump_encoded(&src, 1, 21, "utf-8").is_err());
+        let localized = retarget_jump_encoded(&src, 1, 21, "gb18030").unwrap();
+        assert_eq!(localized.graph, updated.graph);
         src.graph[pos] = 0;
-        let (bad, _) = describe_block(&src, "utf-8", None).unwrap();
+        let (bad, _) = describe_block(&src, "gb18030", None).unwrap();
         assert_eq!(bad["topologyVerified"], false);
         assert!(bad["transitions"][1]["target"].is_null());
-        assert!(retarget_jump(&src, 1, 21).is_err());
+        assert!(retarget_jump_encoded(&src, 1, 21, "gb18030").is_err());
     }
     #[test]
     fn task_order_uses_registration_not_lexical_sort() {

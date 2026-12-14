@@ -224,12 +224,16 @@ fn read_st(args: &Value, project: Project) -> Result<Value> {
 pub fn read_file_program(args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let path = crate::required(args, "path")?;
-    if !std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gxw")) {
+    if !std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gxw"))
+    {
         return Err("请选择已有的 .gxw 文件".into());
     }
     let mut p = Project::open(path)?;
     let name = crate::string(args, "program", "")?;
-    let query = args.get("query").is_some() || args.get("cursor").is_some() || args.get("mode").is_some();
+    let query =
+        args.get("query").is_some() || args.get("cursor").is_some() || args.get("mode").is_some();
     let st_cpu = ST_CPUS.contains(&p.cpu.as_str());
     if query && st_cpu {
         return read_st(args, p);
@@ -237,10 +241,19 @@ pub fn read_file_program(args: &Value) -> Result<Value> {
     let Some(entry) = file_program(&p, name)? else {
         if !query && p.cpu == "FX3U/FX3UC" {
             let permits = p.permissions()?;
-            let sources: Vec<_> = p.entries.iter()
-                .filter(|e| !e.scrap && e.name.ends_with(".Program.pou") && permits.contains(&e.id))
-                .cloned().collect();
-            if sources.iter().any(|e| p.payload(e).is_ok_and(|raw| sfc::is_source(&raw))) {
+            let sources: Vec<_> = p
+                .entries
+                .iter()
+                .filter(|e| !e.scrap && e.kind() == "pou")
+                .cloned()
+                .collect();
+            if !sources.is_empty()
+                && sources.iter().all(|e| {
+                    e.name.ends_with(".Program.pou")
+                        && permits.contains(&e.id)
+                        && p.payload(e).is_ok_and(|raw| sfc::is_source(&raw))
+                })
+            {
                 let hash = p.fingerprint.clone();
                 let mut report = sfc::read_open(p, started)?;
                 report["sourceSha256"] = json!(hash);
@@ -248,8 +261,10 @@ pub fn read_file_program(args: &Value) -> Result<Value> {
             }
         }
         let programs = program_capabilities(&mut p);
-        return Ok(json!({"ok":!query,"path":path,"cpu":p.cpu,"sourceSha256":p.fingerprint,
-            "requiresProgram":true,"programs":programs}));
+        return Ok(
+            json!({"ok":!query,"path":path,"cpu":p.cpu,"sourceSha256":p.fingerprint,
+            "requiresProgram":true,"programs":programs}),
+        );
     };
     let raw = program_payload(&mut p, &entry)?;
     if entry.kind() == "pou" && st_cpu && st::decode(&raw).is_ok() {
@@ -272,31 +287,77 @@ pub fn read_file_program(args: &Value) -> Result<Value> {
         body["totalLines"] = json!(total);
         body["nextStart"] = json!(next);
     }
-    Ok(json!({"ok":true,"path":path,"program":entry.name,"cpu":p.cpu,
-        "sourceSha256":p.fingerprint,"body":body}))
+    Ok(
+        json!({"ok":true,"path":path,"program":entry.name,"cpu":p.cpu,
+        "sourceSha256":p.fingerprint,"body":body}),
+    )
 }
 
 pub struct LadderSource {
     pub block: String,
-    pub cpu: String,
     pub sha256: String,
-    pub instructions: Vec<gx_author::Instruction>,
-    pub comments: BTreeMap<String, String>,
+    pub snapshot: gx_author::workspace::ProgramSnapshot,
 }
 
 pub fn ladder_source(path: &str, block: &str) -> Result<LadderSource> {
     let mut p = Project::open(path)?;
-    let entry = file_program(&p, block)?.ok_or("请选择完整的梯形图程序块名称")?;
+    let entry = file_program(&p, block)?
+        .ok_or("请用 program 选择一个完整程序块名称，例如 Block.Program.pou")?;
     let raw = program_payload(&mut p, &entry)?;
     let body = decode(&p, &entry, &raw)?;
-    let il = body["il"].as_str()
-        .filter(|_| body["decoded"] == true && body["coverage"] == 1.0)
-        .ok_or("工具需要完整解码的梯形图或指令表")?;
-    let comments = p.comments()["comments"].as_object().into_iter().flatten()
-        .filter_map(|(name, label)| label.as_str().map(|label| (name.to_owned(), label.to_owned())))
+    if body["decoded"] != true || body["coverage"] != 1.0 {
+        return Err("需要完整解码的程序块".into());
+    }
+    let (instructions, chart) = if body["representation"] == "native-sfc-graph" {
+        if body["topologyVerified"] != true {
+            return Err("SFC 拓扑未核验".into());
+        }
+        let scan = body["scanBlock"] == true;
+        let mut instructions = Vec::new();
+        for step in body["steps"].as_array().ok_or("SFC 缺少步骤")? {
+            if !scan {
+                instructions.push(gx_author::Instruction::new(
+                    "STL",
+                    vec![step["state"].as_str().ok_or("缺少状态")?.to_owned()],
+                ));
+            }
+            instructions.extend(gx_author::parse_il(
+                step["il"].as_str().ok_or("动作未解码")?,
+            )?);
+        }
+        if !scan {
+            instructions.push(gx_author::Instruction::new("RET", vec![]));
+        }
+        instructions.push(gx_author::Instruction::new("END", vec![]));
+        let chart = json!({"steps":body["steps"],"transitions":body["transitions"],"scanBlock":scan,
+            "scope":"本块动作及其活动步。程序.il 用于分析，转移条件与跳转保存在此图形记录。","runnable":false});
+        (instructions, Some(chart))
+    } else {
+        (
+            gx_author::parse_il(body["il"].as_str().ok_or("请选择梯形图或 SFC 程序块")?)?,
+            None,
+        )
+    };
+    let comments = p.comments()["comments"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, label)| {
+            label
+                .as_str()
+                .map(|label| (name.to_owned(), label.to_owned()))
+        })
         .collect();
-    Ok(LadderSource { block: entry.name, cpu: p.cpu, sha256: p.fingerprint,
-        instructions: gx_author::parse_il(il)?, comments })
+    Ok(LadderSource {
+        block: entry.name,
+        sha256: p.fingerprint,
+        snapshot: gx_author::workspace::ProgramSnapshot {
+            cpu: p.cpu,
+            instructions,
+            comments,
+            chart,
+        },
+    })
 }
 pub fn read(name: &str, args: &Value) -> Result<Value> {
     let path = crate::required(args, "path")?;

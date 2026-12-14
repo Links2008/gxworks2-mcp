@@ -97,7 +97,18 @@ pub fn parse_line(input: &str) -> Res<Option<Ins>> {
         step = op.parse().ok();
         op = parts.next().unwrap()
     }
-    let mut x = Ins::new(&op.to_uppercase(), parts.map(str::to_owned).collect());
+    let mut x = Ins::new(
+        &op.to_ascii_uppercase(),
+        parts
+            .map(|arg| {
+                if DEVICE.is_match(arg) || CONTACT.is_match(arg) || arg.starts_with(['k', 'h']) {
+                    arg.to_ascii_uppercase()
+                } else {
+                    arg.to_owned()
+                }
+            })
+            .collect(),
+    );
     x.note = note;
     x.step = step;
     let min = if let Some((_, suffix)) = contact(&x.op) {
@@ -109,18 +120,7 @@ pub fn parse_line(input: &str) -> Res<Option<Ins>> {
     } else if x.coil()
         || matches!(
             x.op.as_str(),
-            "NOP"
-                | "MCR"
-                | "MCRB"
-                | "CJ"
-                | "CJP"
-                | "SCJ"
-                | "JMP"
-                | "CALL"
-                | "CALLP"
-                | "STL"
-                | "FOR"
-                | "WDT"
+            "MCR" | "MCRB" | "CJ" | "CJP" | "SCJ" | "JMP" | "CALL" | "CALLP" | "STL" | "FOR"
         )
     {
         1
@@ -151,7 +151,10 @@ pub fn render(p: &[Ins]) -> String {
     let mut rows = Vec::new();
     for x in p {
         if let Some(l) = &x.label {
-            rows.push(format!("{l}:"))
+            rows.push(format!("{l}:"));
+            if x.op == "NOP" && x.args.is_empty() && x.note.is_none() {
+                continue;
+            }
         }
         let mut body = x.body();
         if let Some(n) = &x.note {
@@ -194,7 +197,11 @@ pub fn action(op: &str) -> Option<(usize, usize, usize)> {
     })
 }
 fn operand(v: &Value, bits: usize) -> Res<String> {
-    let s = v.as_str().ok_or("invalid data operand")?;
+    let s = v
+        .as_str()
+        .ok_or("invalid data operand")?
+        .trim()
+        .to_ascii_uppercase();
     let (kind, num) = s.split_at_checked(1).ok_or("empty operand")?;
     let ok = match kind {
         "K" => num
@@ -219,7 +226,7 @@ fn operand(v: &Value, bits: usize) -> Res<String> {
     if !ok {
         return Err(format!("数据操作数无效或超出位宽: {s}"));
     }
-    Ok(s.to_ascii_uppercase())
+    Ok(s)
 }
 pub(crate) fn emit(base: &str, node: &Value, acc: &mut Vec<Ins>, depth: usize) -> Res<()> {
     if depth > 64 {
@@ -295,14 +302,14 @@ pub(crate) fn emit(base: &str, node: &Value, acc: &mut Vec<Ins>, depth: usize) -
             "fall" | "falling" => format!("{base}F"),
             _ => return Err("unknown contact operator".into()),
         };
-        acc.push(Ins::new(&code, vec![device.into()]));
+        acc.push(Ins::new(&code, vec![device.to_ascii_uppercase()]));
         return Ok(());
     }
     let device = node.as_str().ok_or("expected contact")?.trim();
     if !CONTACT.is_match(device) {
         return Err("invalid contact address".into());
     }
-    acc.push(Ins::new(base, vec![device.into()]));
+    acc.push(Ins::new(base, vec![device.to_ascii_uppercase()]));
     Ok(())
 }
 pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
@@ -362,7 +369,7 @@ pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
             if !DEVICE.is_match(s) {
                 return Err("invalid output device".into());
             }
-            let mut a = vec![s.into()];
+            let mut a = vec![s.to_ascii_uppercase()];
             if let Some(pre) = r.get("preset") {
                 if op != "OUT"
                     || !matches!(s.as_bytes()[0].to_ascii_uppercase(), b'T' | b'C')
@@ -370,7 +377,11 @@ pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
                 {
                     return Err("invalid timer/counter preset".into());
                 }
-                a.push(operand(pre, 16)?)
+                let wide = a[0]
+                    .strip_prefix('C')
+                    .and_then(|n| n.parse::<u16>().ok())
+                    .is_some_and(|n| (200..=255).contains(&n));
+                a.push(operand(pre, if wide { 32 } else { 16 })?)
             }
             a
         };

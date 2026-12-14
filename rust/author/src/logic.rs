@@ -120,6 +120,9 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
         emitted = false;
         if let Some((group, suffix)) = contact(&ins.op) {
             let comparison = suffix.contains(['<', '>', '=']);
+            if ins.args.len() < if comparison { 2 } else { 1 } {
+                return Err(format!("{} 缺少操作数，步号 {step}", ins.op));
+            }
             let name = if comparison {
                 format!("{} {suffix} {}", ins.args[0], ins.args[1])
             } else {
@@ -165,7 +168,7 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
                     return Err(format!("STL at step {step} with unjoined blocks"));
                 }
                 active = Some(Node::Leaf(Contact {
-                    device: ins.args[0].clone(),
+                    device: ins.args.first().ok_or("STL 缺少状态号")?.clone(),
                     negated: false,
                     edge: None,
                     bits: 16,

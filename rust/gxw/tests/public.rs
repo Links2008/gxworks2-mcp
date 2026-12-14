@@ -14,6 +14,128 @@ fn unknown_tool_is_not_claimed() {
 }
 
 #[test]
+fn variable_description_offsets_comments_and_cpu_routing() {
+    use gxw_reader::{project::Project, tokens};
+    let mut p = Project::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/gxworks2_mcp/data/fx3u-ladder.gxw"
+    ))
+    .unwrap();
+    for name in ["MAIN.Program.pou", "MAIN.res"] {
+        let entry = p.entries.iter().find(|e| e.name == name).unwrap().clone();
+        let raw = p.payload(&entry).unwrap();
+        let mut modified = Vec::new();
+        for label in ["变长工程名称", "Note"] {
+            modified.extend_from_slice(&((label.encode_utf16().count() + 1) as u32).to_le_bytes());
+            for word in label.encode_utf16().chain(Some(0)) {
+                modified.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        modified.extend_from_slice(&raw[tokens::payload_offset(&raw).unwrap() - 42..]);
+        let decoded = if name == "MAIN.res" {
+            tokens::main_res(&modified, &p.cpu, &p.encoding)
+        } else {
+            tokens::pou(&modified, &p.cpu, &p.encoding)
+        };
+        assert_eq!(decoded["il"], "END", "{decoded}");
+    }
+    let mut stream = vec![3, 0, 3, 4, 0x90, 1, 4, 66, 0x82, 62];
+    stream.extend([0xd6, 0xd0].repeat(31));
+    stream.extend([66, 3, 0x34, 3]);
+    let fx = tokens::decode_tokens(&stream, "fx3u", "gb18030");
+    assert!(fx["il"].as_str().unwrap().contains(&"中".repeat(31)));
+    assert_eq!(
+        tokens::decode_tokens(&stream, "FX3G", "gb18030")["decoded"],
+        false
+    );
+}
+
+#[test]
+fn chinese_network_trailer_is_decoded_only_when_complete() {
+    let mut payload = vec![3, 0, 3, 4, 0x90, 1, 4, 1, 0, 0, 0, 33, 0, 0, 0];
+    for code in "工位检测".encode_utf16().chain(Some(0)) {
+        payload.extend_from_slice(&code.to_le_bytes());
+    }
+    let mut record = 1u32.to_le_bytes().to_vec();
+    for _ in 0..2 {
+        record.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    }
+    record.extend([1, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]);
+    record.extend(payload);
+    let result = gxw_reader::tokens::pou(&record, "FX3U", "gb18030");
+    assert_eq!(result["il"], "LD M1\nEND", "{result}");
+    record.pop();
+    assert_eq!(
+        gxw_reader::tokens::pou(&record, "FX3U", "gb18030")["decoded"],
+        false
+    );
+}
+
+#[test]
+fn q_devices_keep_hexadecimal_addresses_and_separate_f_from_v() {
+    for (code, label) in [
+        (0x91, "SM26"),
+        (0x93, "F26"),
+        (0x94, "V26"),
+        (0xa9, "SD26"),
+        (0xa2, "DX1A"),
+        (0xa3, "DY1A"),
+        (0x9c, "X1A"),
+        (0xa0, "B1A"),
+        (0xb4, "W1A"),
+        (0xb0, "ZR1A"),
+    ] {
+        // Exercise the operand framing only, not instruction legality for a CPU.
+        let stream = [3, 0, 3, 4, code, 26, 4, 3, 0x34, 3];
+        let result = gxw_reader::tokens::decode_tokens(&stream, "Q03UDV", "utf-8");
+        assert_eq!(result["devices"], json!([label]), "{result}");
+    }
+}
+
+#[test]
+#[ignore = "requires GXW_SFC_SAMPLE with two programs"]
+fn mixed_file_requires_explicit_program_selection() {
+    use gxw_reader::{project::Project, read_file_program};
+    use std::io::Write;
+    let original = env::var("GXW_SFC_SAMPLE").unwrap();
+    let mut p = Project::open(&original).unwrap();
+    let mut simple = Project::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/gxworks2_mcp/data/fx3u-ladder.gxw"
+    ))
+    .unwrap();
+    let name = "Block1.Program.pou";
+    let entry = simple
+        .entries
+        .iter()
+        .find(|e| e.name == "MAIN.Program.pou")
+        .unwrap()
+        .clone();
+    let ladder = simple.payload(&entry).unwrap();
+    {
+        let entry = p.entries.iter().find(|e| e.name == name).unwrap();
+        let mut dest = p.inner.open_stream(&entry.id).unwrap();
+        dest.set_len(ladder.len() as u64).unwrap();
+        dest.write_all(&ladder).unwrap();
+    }
+    let inner = p.inner.into_inner().into_inner();
+    {
+        let mut dest = p.outer.open_stream("_hdb").unwrap();
+        dest.set_len(inner.len() as u64).unwrap();
+        dest.write_all(&inner).unwrap();
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("mixed.gxw");
+    fs::write(&file, p.outer.into_inner().into_inner()).unwrap();
+    let index = read_file_program(&json!({"path":file})).unwrap();
+    assert_eq!(index["requiresProgram"], true, "{index}");
+    let chosen = read_file_program(&json!({"path":file,"program":name})).unwrap();
+    assert_eq!(chosen["body"]["il"], "END");
+    let chart = read_file_program(&json!({"path":file,"program":"Block.Program.pou"})).unwrap();
+    assert_eq!(chart["body"]["topologyVerified"], true);
+}
+
+#[test]
 fn invalid_page_and_file_are_reported() {
     let result = run("gx_gxw_st_read", json!({"path":"x.gxw","limit":0}));
     assert_eq!(result["ok"], false);
@@ -184,6 +306,18 @@ fn unknown_action_keeps_the_real_chart_and_strict_writing_boundary() {
             (matches.len() == 1).then(|| (*number, matches[0], action.body.as_slice()))
         })
         .unwrap();
+    let mut annotated = body.to_vec();
+    annotated.extend([6, 0x82, 2, 0xd6, 0xd0, 6]);
+    let candidate =
+        sfc::editor_candidate(&raw, true, number, Some(&annotated), None, "gb18030").unwrap();
+    let chart = sfc::block_with_encoding(&candidate, "gb18030").unwrap();
+    assert_eq!(chart["transitions"], known["transitions"]);
+    assert!(chart["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["il"].as_str().is_some_and(|il| il.contains('中'))));
+    assert!(sfc::source_encoded(&candidate, "utf-8").is_err());
     let mut altered = raw.clone();
     altered[offset + 1] = 0xfe;
     let report = sfc::block(&altered).expect("retains the unchanged SFC chart");

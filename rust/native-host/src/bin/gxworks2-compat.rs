@@ -132,9 +132,10 @@ fn inspect(file: &Path, case: &str) -> Res<(Value, String)> {
         return Err("cpu_mismatch");
     }
     let main = stream(&mut p, "MAIN.res")?;
-    let size = word(&main, 54).map_err(|_| "resource_length")?;
+    let offset = tokens::payload_offset(&main).map_err(|_| "resource_header")?;
+    let size = word(&main, offset).map_err(|_| "resource_length")?;
     let bytes = main
-        .get(58..)
+        .get(offset + 4..)
         .and_then(|r| r.get(..size))
         .filter(|s| !s.is_empty())
         .ok_or("empty_resource")?;
@@ -152,7 +153,8 @@ fn inspect(file: &Path, case: &str) -> Res<(Value, String)> {
         }
         let mut blocks = vec![];
         for name in names {
-            let b = sfc::block(&stream(&mut p, &name)?).map_err(|_| "sfc_decode")?;
+            let b = sfc::block_with_encoding(&stream(&mut p, &name)?, &p.encoding)
+                .map_err(|_| "sfc_decode")?;
             if b["topologyVerified"] != true || b["sourceReadback"] == false {
                 return Err("sfc_unverified");
             }

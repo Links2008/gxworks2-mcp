@@ -117,6 +117,15 @@ fn streamable_http_initializes_and_lists_the_tools() {
             .unwrap(),
     );
 
+    let mut oversized = connect(port);
+    write!(
+        oversized,
+        "POST /mcp HTTP/1.0\r\nHost: localhost:{port}\r\nContent-Length: 16777217\r\n\r\n"
+    )
+    .unwrap();
+    let mut status = String::new();
+    BufReader::new(oversized).read_line(&mut status).unwrap();
+    assert!(status.contains("413"), "{status}");
     let post = |header: &str, body: Value| {
         let body = body.to_string();
         let mut socket = connect(port);

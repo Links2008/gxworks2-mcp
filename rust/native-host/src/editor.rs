@@ -404,6 +404,34 @@ impl App<'_> {
     fn click(&self, h: HWND, id: i32) -> Res<()> {
         self.post(self.button(h, id)?, BM_CLICK, 0)
     }
+    // BM_CLICK is posted asynchronously. While a result dialog is closing,
+    // its owner can still be disabled and ignore clicks on its radio buttons.
+    fn select_scope(&self, dialog: HWND, id: i32, failure: &'static str) -> Res<()> {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut posted = false;
+        while Instant::now() < deadline {
+            let dialogs = self.dialogs();
+            if !dialogs.contains(&dialog) {
+                return Err(failure);
+            }
+            let button = self.button(dialog, id)?;
+            if dialogs.len() == 1
+                && [dialog, button]
+                    .iter()
+                    .all(|h| unsafe { GetWindowLongW(*h, GWL_STYLE) as u32 & WS_DISABLED == 0 })
+            {
+                if checked(button) {
+                    return Ok(());
+                }
+                if !posted {
+                    self.post(button, BM_CLICK, 0)?;
+                    posted = true;
+                }
+            }
+            pause(75);
+        }
+        Err(failure)
+    }
     fn frame(&self) -> Option<HWND> {
         self.windows(None)
             .into_iter()
@@ -549,14 +577,11 @@ impl App<'_> {
         let mut restore_single = false;
         if sfc {
             let all = self.button(dialog, 12011)?;
-            restore_single = !checked(all) && checked(self.button(dialog, 12012)?);
-            if !checked(all) {
-                self.click(dialog, 12011)?;
-                pause(250);
+            restore_single = checked(self.button(dialog, 12012)?);
+            if restore_single == checked(all) {
+                return Err("check_scope_ambiguous");
             }
-            if !checked(all) {
-                return Err("all_blocks_not_selected");
-            }
+            self.select_scope(dialog, 12011, "all_blocks_not_selected")?;
             log["allBlocksSelected"] = json!(true);
         }
         let mut checks = vec![];
@@ -594,7 +619,13 @@ impl App<'_> {
                 {
                     let id = if self.button(answer, 2).is_ok() { 2 } else { 1 };
                     self.click(answer, id)?;
-                    pause(360);
+                    let until = Instant::now() + Duration::from_secs(6);
+                    while self.dialogs().contains(&answer) {
+                        if Instant::now() >= until {
+                            return Err("check_result_not_closed");
+                        }
+                        pause(80);
+                    }
                     break;
                 }
                 // Progress and result windows can overlap. A progress label is not a verdict.
@@ -608,16 +639,16 @@ impl App<'_> {
             pause(160)
         }
         log["checkNoErrors"] = json!(true);
+        if restore_single {
+            self.select_scope(dialog, 12012, "selection_restore_failed")?;
+            log["singleBlockRestored"] = json!(true);
+        }
         if self.dialogs().contains(&dialog) {
-            if restore_single {
-                self.click(dialog, 12012)?;
-                pause(180);
-                if !checked(self.button(dialog, 12012)?) {
-                    return Err("selection_restore_failed");
-                }
-            }
             self.click(dialog, 2)?;
-            pause(450)
+            let until = Instant::now() + Duration::from_secs(6);
+            while self.dialogs().contains(&dialog) && Instant::now() < until {
+                pause(80);
+            }
         }
         if !self.dialogs().is_empty() {
             return Err("check_not_closed");

@@ -39,6 +39,7 @@ pub fn mcp_command() -> Command {
         "GXWORKS2_MCP_TOOL_PROFILE",
         "GXWORKS2_MCP_PORT",
         "GXWORKS2_PLC_ALLOWLIST",
+        "GXWORKS2_MC_FX3U_ENDPOINTS",
         "GXWORKS2_PLC_REMOTE_CONTROL",
         "GXWORKS2_PLC_APPROVAL_FILE",
     ] {

@@ -1,8 +1,7 @@
 use crate::tools;
-use gx_author::{EvidenceStore, Workspace, workspace};
+use gx_author::{EvidenceStore, Workspace};
 use gxw_reader::{LadderSource, ladder_source};
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -13,32 +12,19 @@ fn text<'a>(args: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("{field} 必须提供"))
 }
 
-fn scratch(evidence: &EvidenceStore) -> Result<(TempDir, Workspace)> {
-    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let ws = Workspace::file_session(temporary.path(), evidence);
-    Ok((temporary, ws))
+fn scratch(evidence: &EvidenceStore) -> Workspace {
+    Workspace::file_session(&std::env::temp_dir(), evidence)
 }
 
-fn stage(ws: &mut Workspace, name: &str, path: &str, source: &LadderSource) -> Result<()> {
+fn stage(ws: &mut Workspace, name: &str, path: &str, source: LadderSource) -> Result<()> {
     ws.bind_source(
         name,
         std::path::Path::new(path),
         &source.block,
         &source.sha256,
     )?;
-    let _guard = ws.lock(name)?;
-    let folder = ws.project(name)?;
-    let (mut files, _, _) = workspace::staged_program(
-        &folder,
-        name,
-        &source.cpu,
-        &source.block,
-        &source.instructions,
-    )?;
-    if let Some(comments) = workspace::staged_comments(&folder, &source.comments)? {
-        files.push(("devices.csv".into(), comments));
-    }
-    workspace::install(&folder, &files, true, false)
+    ws.bind_snapshot(name, source.snapshot);
+    Ok(())
 }
 
 fn author(ws: &Workspace, tool: &str, args: &Value) -> Result<Value> {
@@ -54,9 +40,15 @@ fn selected(args: &Value, path_field: &str) -> Result<LadderSource> {
 
 pub fn diagnose(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let source = selected(args, "path")?;
-    let (_directory, mut ws) = scratch(evidence)?;
-    stage(&mut ws, "source", text(args, "path")?, &source)?;
-    let request = json!({"name":"source","device":args["device"],"snapshot":args["snapshot"]});
+    let mut ws = scratch(evidence);
+    let hash = source.sha256.clone();
+    let block = source.block.clone();
+    let chart = source.snapshot.chart.is_some();
+    stage(&mut ws, "source", text(args, "path")?, source)?;
+    let request = json!({"name":"source","device":args["device"],"snapshot":args["snapshot"],"snapshot_types":args["snapshot_types"]});
+    if args["snapshot"].is_null() && !args["snapshot_types"].is_null() {
+        return Err("snapshot_types 需要同时提供 snapshot".into());
+    }
     let mut result = if args["snapshot"].is_null() {
         ws.diagnose_live(&request, |devices| {
             tools::call("gx_simulator_read", &json!({"devices":devices}))
@@ -64,24 +56,32 @@ pub fn diagnose(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     } else {
         author(&ws, "gx_diagnose_output", &request)?
     };
-    result["sourceSha256"] = json!(source.sha256);
-    result["program"] = json!(source.block);
+    result["sourceSha256"] = json!(hash);
+    result["program"] = json!(block);
+    if chart {
+        result["analysisScope"] = json!("仅本块动作与当前活动步，实际转移和其他块写入需独立核对");
+        if result["status"] == "no_writer" {
+            result["status"] = json!("no_writer_in_block");
+        }
+    }
     Ok(result)
 }
 
 pub fn impact(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let before = selected(args, "before_path")?;
     let after = selected(args, "after_path")?;
-    let (_directory, mut ws) = scratch(evidence)?;
-    stage(&mut ws, "before", text(args, "before_path")?, &before)?;
-    stage(&mut ws, "after", text(args, "after_path")?, &after)?;
+    let mut ws = scratch(evidence);
+    let before_hash = before.sha256.clone();
+    let after_hash = after.sha256.clone();
+    stage(&mut ws, "before", text(args, "before_path")?, before)?;
+    stage(&mut ws, "after", text(args, "after_path")?, after)?;
     let mut request = json!({"before_name":"before","after_name":"after"});
     if let Some(limit) = args.get("limit") {
         request["limit"] = limit.clone();
     }
     let mut result = author(&ws, "gx_change_impact", &request)?;
-    result["beforeSourceSha256"] = json!(before.sha256);
-    result["afterSourceSha256"] = json!(after.sha256);
+    result["beforeSourceSha256"] = json!(before_hash);
+    result["afterSourceSha256"] = json!(after_hash);
     Ok(result)
 }
 
@@ -89,20 +89,23 @@ pub fn export(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let path = text(args, "path")?;
     let output = text(args, "output_path")?;
     let source = selected(args, "path")?;
-    let (_directory, mut ws) = scratch(evidence)?;
-    stage(&mut ws, "source", path, &source)?;
+    let mut ws = scratch(evidence);
     let label = std::path::Path::new(path)
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    let binding = json!({"file":label,"block":source.block,"sha256":source.sha256});
+    let mut binding = json!({"file":label,"block":source.block,"sha256":source.sha256});
+    if let Some(chart) = &source.snapshot.chart {
+        binding["sfc"] = chart.clone();
+    }
+    stage(&mut ws, "source", path, source)?;
     let mut result = ws.export_file_handover("source", output, &binding)?;
     result["sourceGxw"] = binding;
     Ok(result)
 }
 
 pub fn verify(args: &Value) -> Result<Value> {
-    let (_directory, mut ws) = scratch(&EvidenceStore::default())?;
+    let mut ws = scratch(&EvidenceStore::default());
     let mut result = author(&ws, "gx_handover_verify", &json!({"path":args["path"]}))?;
     if result["ok"] != true || args["source_path"].is_null() {
         return Ok(result);
@@ -111,11 +114,11 @@ pub fn verify(args: &Value) -> Result<Value> {
         .as_str()
         .ok_or("交接包缺少源 GXW 绑定")?;
     let source = ladder_source(text(args, "source_path")?, block)?;
-    stage(&mut ws, "source", text(args, "source_path")?, &source)?;
+    let matches_source = result["sourceGxw"]["sha256"] == source.sha256
+        && result["sourceGxw"].get("sfc") == source.snapshot.chart.as_ref();
+    stage(&mut ws, "source", text(args, "source_path")?, source)?;
     let (cpu, version) = ws.program_version("source")?;
-    let same = result["sourceGxw"]["sha256"] == source.sha256
-        && result["cpu"] == cpu
-        && result["programSha256"] == version;
+    let same = matches_source && result["cpu"] == cpu && result["programSha256"] == version;
     result["sourceMatch"] = json!(same);
     if !same {
         result["ok"] = json!(false);

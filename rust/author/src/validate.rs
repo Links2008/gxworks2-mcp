@@ -23,7 +23,7 @@ fn limit(cpu: &str, f: &str) -> Option<u64> {
     Some(match (cpu, f) {
         ("FX2N", "X" | "Y") => 184,
         ("FX3G", "X" | "Y") => 128,
-        ("FX3U", "X" | "Y") => 248,
+        ("FX3U", "X" | "Y") => 256,
         ("FX2N", "M") => 3072,
         ("FX3G" | "FX3U", "M") => 7680,
         ("FX2N", "S") => 1000,
@@ -160,13 +160,24 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
     let mut writers: BTreeMap<String, Vec<(&str, Option<&str>, usize)>> = BTreeMap::new();
     let mut state = None;
     let profile = family(cpu);
+    let fx = cpu.to_ascii_uppercase().starts_with("FX");
     let mut steps = HashSet::new();
     let mut timers: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
     for (i, ins) in p.iter().enumerate() {
         let line = Some(i + 1);
         match ins.op.as_str() {
             "CJ" | "CJP" | "JMP" | "SCJ" | "CALL" | "CALLP" => {
-                let t = &ins.args[0];
+                let Some(t) = ins.args.first() else {
+                    issue(
+                        &mut v,
+                        "error",
+                        "MISSING_OPERAND",
+                        "跳转或调用缺少目标",
+                        line,
+                        None,
+                    );
+                    continue;
+                };
                 if !t.bytes().all(|c| c.is_ascii_digit()) && !labels.contains(&t.to_uppercase()) {
                     issue(
                         &mut v,
@@ -199,15 +210,27 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
             ),
             "MCR" | "MCRB" => mcs -= 1,
             "STL" => {
-                state = Some(ins.args[0].as_str());
-                if !steps.insert(ins.args[0].as_str()) {
+                let Some(step) = ins.args.first() else {
+                    issue(
+                        &mut v,
+                        "error",
+                        "MISSING_OPERAND",
+                        "STL 缺少状态号",
+                        line,
+                        None,
+                    );
+                    state = None;
+                    continue;
+                };
+                state = Some(step.as_str());
+                if !steps.insert(step.as_str()) {
                     issue(
                         &mut v,
                         "warning",
                         "STL_STATE_DUPLICATE",
                         "同一状态在本程序中出现多个 STL 定义",
                         None,
-                        Some(&ins.args[0]),
+                        Some(step),
                     )
                 }
             }
@@ -342,7 +365,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
             None,
         )
     }
-    match build(p, cpu.to_uppercase().starts_with("FX")) {
+    match build(p, fx) {
         Err(e) => issue(&mut v, "error", "LOGIC_STRUCTURE", e, None, None),
         Ok(rs) => {
             for r in rs {
@@ -366,7 +389,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
         if sites.len() > 1 {
             let gated = sites.iter().all(|s| s.0 == "OUT" && s.1.is_some())
                 && sites.iter().map(|s| s.1).collect::<HashSet<_>>().len() == sites.len();
-            let (sev, code, msg) = if cpu.starts_with("FX")
+            let (sev, code, msg) = if fx
                 && device.starts_with('S')
                 && ops.iter().all(|o| matches!(*o, "SET" | "RST" | "OUT"))
             {
@@ -415,7 +438,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                 Some(&device),
             )
         }
-        if cpu.starts_with("FX") && device.starts_with('S') {
+        if fx && device.starts_with('S') {
             for (op, st, l) in &sites {
                 if let Some(src) = *st {
                     if matches!(*op, "OUT" | "SET") {

@@ -1,7 +1,7 @@
 use crate::{
     il::{self, Ins},
     logic::{self, Rung},
-    usage, validate, workspace, Res, Workspace,
+    usage, validate, Res, Workspace,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -118,9 +118,9 @@ pub fn trace(name: &str, p: &[Ins], rs: &[Rung], sites: &Sites, args: &Value) ->
                 .collect();
             let mut node = json!({"device":dev,"writes":[]});
             if writers.is_empty() {
-                node["boundary"] = if ["X", "TS", "TC", "SM", "T", "C"]
-                    .contains(&dev.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
-                {
+                node["boundary"] = if validate::address(dev).is_some_and(|(f, _, _)| {
+                    matches!(f.as_str(), "X" | "TS" | "TC" | "SM" | "TN" | "CN")
+                }) {
                     "external input / no program writer (X/T/C/SM family or HMI/PLC-wired)"
                 } else {
                     "never written by this program"
@@ -244,7 +244,7 @@ fn model(p: &[Ins]) -> Res<Model> {
             {
                 continue;
             }
-            if !il::DEVICE.is_match(a) {
+            if validate::address(a).is_none() {
                 m.unresolved.insert(a.clone());
             }
         }
@@ -306,14 +306,14 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     } else {
         (after, before)
     };
-    let _a = ws.lock(first)?;
+    let _a = ws.read_lock(first)?;
     let _b = if first.eq_ignore_ascii_case(last) {
         None
     } else {
-        Some(ws.lock(last)?)
+        ws.read_lock(last)?
     };
-    let (a_cpu, p) = workspace::read_program(&ws.project(before)?)?;
-    let (b_cpu, q) = workspace::read_program(&ws.project(after)?)?;
+    let (a_cpu, p) = ws.program(before)?;
+    let (b_cpu, q) = ws.program(after)?;
     if ![&a_cpu, &b_cpu].iter().all(|s| {
         matches!(
             s.to_ascii_uppercase().as_str(),
@@ -405,7 +405,9 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
             field,
             affected
                 .iter()
-                .filter(|d| families.contains(&d.trim_end_matches(|c: char| c.is_ascii_digit())))
+                .filter(|d| {
+                    validate::address(d).is_some_and(|(f, _, _)| families.contains(&f.as_str()))
+                })
                 .cloned()
                 .collect::<Vec<_>>(),
         );
@@ -413,7 +415,8 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     let regs: BTreeSet<_> = categories["affectedRegisters"]
         .iter()
         .chain(references.iter().filter(|d| {
-            ["D", "R", "W", "ZR"].contains(&d.trim_end_matches(|c: char| c.is_ascii_digit()))
+            validate::address(d)
+                .is_some_and(|(f, _, _)| matches!(f.as_str(), "D" | "R" | "W" | "ZR"))
         }))
         .cloned()
         .collect();
@@ -465,6 +468,19 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     v["beforeProject"] = before.into();
     v["afterProject"] = after.into();
     v["cpuTypes"] = json!({"before":a_cpu,"after":b_cpu});
+    let chart = |name: &str| ws.snapshots.get(name).and_then(|s| s.chart.as_ref());
+    if chart(before).is_some() || chart(after).is_some() {
+        let links = |name: &str| chart(name).map(|v| &v["transitions"]);
+        let changed = links(before) != links(after);
+        v["transitionChanges"] =
+            json!({"changed":changed,"before":links(before),"after":links(after)});
+        v["codeChanged"] = json!(changed || v["codeChanged"] == true);
+        if changed {
+            v["commentsOnly"] = json!(false);
+        }
+        v["analysisComplete"] = json!(false);
+        v["analysisScope"] = json!("已选 SFC 块的动作与转移差异，跨步时序需仿真核对");
+    }
     crate::handover::remember(ws, before, &a_cpu, &oh, "impact", "before", &v);
     crate::handover::remember(ws, after, &b_cpu, &nh, "impact", "after", &v);
     Ok(v)

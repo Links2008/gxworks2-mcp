@@ -115,14 +115,6 @@ pub(crate) fn history(raw: &[u8], id: &str, old: &[u8], new: &[u8]) -> Result<Ve
     }
     Ok(out.into_owned())
 }
-fn word(raw: &[u8], offset: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(
-        raw.get(offset..offset + 4)
-            .ok_or("工程流截断")?
-            .try_into()
-            .unwrap(),
-    ))
-}
 fn open(path: &Path) -> Result<Project> {
     Project::open(path.to_str().ok_or("工程路径编码无效")?)
 }
@@ -169,22 +161,17 @@ fn prepare_ladder(
         return Err("原生源码访问权限未确认".into());
     }
     let old = p.payload(&selected)?;
-    if old.len() < 103
-        || old[54] != 1
-        || word(&old, 55)? as usize != old.len() - 83
-        || word(&old, 59)? as usize != old.len() - 83
-    {
-        return Err("模板不符合简单梯形图源码格式".into());
-    }
-    let mut new = old[..79].to_vec();
+    let frame = tokens::simple_frame(&old)?;
+    let offset = frame.start - 25;
+    let mut new = old[..frame.start].to_vec();
     new.extend(token::encode(program, &p.encoding)?);
     new.extend_from_slice(&old[old.len() - 24..]);
-    let len = u32::try_from(new.len() - 83)
+    let len = u32::try_from(new.len() - offset - 29)
         .map_err(|_| "源码过大")?
         .to_le_bytes();
-    new[55..59].copy_from_slice(&len);
-    new[59..63].copy_from_slice(&len);
-    new[50..54].fill(0);
+    new[offset + 1..offset + 5].copy_from_slice(&len);
+    new[offset + 5..offset + 9].copy_from_slice(&len);
+    new[offset - 4..offset].fill(0);
     let decoded = tokens::pou(&new, cpu, &p.encoding);
     if decoded["decoded"] != true || decoded["coverage"] != 1.0 {
         return Err("无法完整读回准备写入的梯形图指令".into());
@@ -320,7 +307,7 @@ pub(crate) fn reviewable_ladder(project: &mut Project) -> Result<String> {
     if program
         .iter()
         .any(|i| matches!(i.op.as_str(), "STL" | "RET"))
-        || token::encode(&program, &project.encoding)? != raw[79..raw.len() - 24]
+        || token::encode(&program, &project.encoding)? != raw[tokens::simple_frame(&raw)?]
     {
         return Err("MAIN 源码超出普通梯形图的无损编码范围".into());
     }
@@ -421,9 +408,10 @@ pub fn verify_saved_mode(
     for (k, bytes) in &old {
         if bytes != &new[k] {
             let name = am.get(k).unwrap_or(k);
-            if editor && name == "MAIN.Program.pou" && bytes.len() >= 54 {
+            if editor && name == "MAIN.Program.pou" {
+                let offset = tokens::payload_offset(bytes)?;
                 let mut expected = bytes.clone();
-                expected[50..54].copy_from_slice(&1u32.to_le_bytes());
+                expected[offset - 4..offset].copy_from_slice(&1u32.to_le_bytes());
                 if expected == new[k] {
                     changed.insert(name.clone());
                     continue;

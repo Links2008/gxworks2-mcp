@@ -28,6 +28,8 @@ static OPS: LazyLock<BTreeMap<(String, usize), Vec<u8>>> = LazyLock::new(|| {
         }
     }
     ops.insert(("OUT".to_owned(), 2), vec![4, 0x21, 3, 4]);
+    ops.insert(("DDRVA".into(), 4), vec![5, 0x63, 0x11, 0x1d, 5]);
+    ops.insert(("WDT".into(), 0), vec![5, 0x61, 1, 0, 5]);
     ops
 });
 fn device(arg: &str) -> Result<(u8, u32)> {
@@ -42,6 +44,10 @@ fn device(arg: &str) -> Result<(u8, u32)> {
         ("TC", 192, 10),
         ("CS", 196, 10),
         ("CC", 195, 10),
+        ("SM", 0x91, 10),
+        ("SD", 0xa9, 10),
+        ("DX", 0xa2, 16),
+        ("DY", 0xa3, 16),
         ("SB", 161, 16),
         ("SW", 181, 16),
         ("ZR", 176, 16),
@@ -51,7 +57,9 @@ fn device(arg: &str) -> Result<(u8, u32)> {
         ("W", 180, 16),
         ("M", 144, 10),
         ("L", 146, 10),
-        ("F", 148, 10),
+        ("F", 0x93, 10),
+        ("V", 0xcd, 10),
+        ("Z", 0xcc, 10),
         ("S", 152, 10),
         ("D", 168, 10),
         ("R", 175, 10),
@@ -66,12 +74,14 @@ fn device(arg: &str) -> Result<(u8, u32)> {
     }
     Err(format!("尚无原生编码依据的操作数 {arg}"))
 }
-fn operand(op: &str, arg: &str) -> Result<(u8, Vec<u8>)> {
-    let wide = [
-        "DMOV", "DADD", "DSUB", "DMUL", "DDIV", "DCMP", "LDD", "ANDD", "ORD",
-    ]
-    .iter()
-    .any(|p| op.starts_with(p));
+fn operand(op: &str, arg: &str, counter32: bool) -> Result<(u8, Vec<u8>)> {
+    let wide = counter32
+        || [
+            "DINC", "DDEC", "DDRVI", "DDRVA", "DMOV", "DADD", "DSUB", "DMUL", "DDIV", "DCMP",
+            "LDD", "ANDD", "ORD",
+        ]
+        .iter()
+        .any(|p| op.starts_with(p));
     if let Some(num) = arg.strip_prefix('K') {
         let value: i32 = num.parse().map_err(|_| "无效 K 常量")?;
         if !wide && i16::try_from(value).is_err() {
@@ -113,7 +123,17 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
         if ins.label.is_some() {
             return Err("普通梯形图原生写入尚未验证标签编码".into());
         }
-        let first = ins.args.first().map(String::as_str).unwrap_or("");
+        let first = ins
+            .args
+            .first()
+            .map(String::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let counter32 = ins.op == "OUT"
+            && first
+                .strip_prefix('C')
+                .and_then(|n| n.parse::<u16>().ok())
+                .is_some_and(|n| (200..=255).contains(&n));
         let key = (ins.op.clone(), ins.args.len());
         let original = OPS
             .get(&key)
@@ -121,12 +141,12 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
         let opcode: &[u8] = match (ins.op.as_str(), first.chars().next()) {
             ("SET", Some('S')) => &[4, 0x23, 2, 4],
             ("RST", Some('S')) => &[4, 0x24, 2, 4],
-            ("RST", Some('T' | 'C')) => &[4, 0x24, 3, 4],
+            ("RST", Some('T' | 'C' | 'D' | 'Z' | 'V')) => &[4, 0x24, 3, 4],
             _ => original,
         };
         raw.extend_from_slice(opcode);
         for arg in &ins.args {
-            let (code, b) = operand(&ins.op, &arg.to_ascii_uppercase())?;
+            let (code, b) = operand(&ins.op, &arg.to_ascii_uppercase(), counter32)?;
             let n = (b.len() + 3) as u8;
             raw.extend_from_slice(&[n, code]);
             raw.extend_from_slice(&b);

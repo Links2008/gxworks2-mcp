@@ -48,7 +48,11 @@ impl Sessions {
 struct Lease(Uuid, Sessions);
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.1.writers.lock().unwrap().remove(&self.0);
+        self.1
+            .writers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&self.0);
     }
 }
 
@@ -59,7 +63,10 @@ async fn stream(State(state): State<Sessions>, headers: HeaderMap) -> Response {
     let id = Uuid::new_v4();
     let (tx, mut rx) = mpsc::channel::<String>(8);
     {
-        let mut active = state.writers.lock().unwrap();
+        let mut active = state
+            .writers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         if active.len() >= 64 {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -112,7 +119,13 @@ async fn message(
     else {
         return StatusCode::BAD_REQUEST;
     };
-    let Some(writer) = state.writers.lock().unwrap().get(&id).cloned() else {
+    let Some(writer) = state
+        .writers
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&id)
+        .cloned()
+    else {
         return StatusCode::NOT_FOUND;
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
@@ -139,6 +152,33 @@ pub async fn run(port: u16) -> std::io::Result<()> {
     axum::serve(listener, app).await
 }
 
+async fn bounded_request(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.method() != axum::http::Method::POST {
+        return next.run(request).await;
+    }
+    const LIMIT: usize = 16 * 1024 * 1024;
+    if request
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|n| n > LIMIT as u64)
+    {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let (parts, body) = request.into_parts();
+    match axum::body::to_bytes(body, LIMIT).await {
+        Ok(bytes) => {
+            next.run(axum::extract::Request::from_parts(parts, bytes.into()))
+                .await
+        }
+        Err(_) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    }
+}
+
 pub async fn run_streamable(port: u16) -> std::io::Result<()> {
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -157,6 +197,8 @@ pub async fn run_streamable(port: u16) -> std::io::Result<()> {
         Arc::new(LocalSessionManager::default()),
         config,
     );
-    let app = Router::new().route_service("/mcp", service);
+    let app = Router::new()
+        .route_service("/mcp", service)
+        .layer(axum::middleware::from_fn(bounded_request));
     axum::serve(listener, app).await
 }

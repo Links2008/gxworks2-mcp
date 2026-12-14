@@ -27,7 +27,7 @@
     "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}
   },
   {
-    "name":"gx_change_impact","title":"分析 GXW 改动影响","description":"比较两个 GXW 梯形图版本，核对受影响的软元件及复测条件。",
+    "name":"gx_change_impact","title":"分析 GXW 改动影响","description":"比较两个 GXW 版本的梯形图或指定 SFC 块。多块请填 program。",
     "inputSchema":{"type":"object","required":["before_path","after_path"],"additionalProperties":false,"properties":{
       "before_path":{"type":"string"},"after_path":{"type":"string"},"program":{"type":"string"},
       "limit":{"type":"integer","minimum":1,"maximum":200}
@@ -35,9 +35,9 @@
     "annotations":{"readOnlyHint":true,"openWorldHint":false}
   },
   {
-    "name":"gx_diagnose_output","title":"定位 GXW 输出条件","description":"读取已解码的梯形图并定位输出条件。可提供 snapshot，省略时读取当前虚拟 CPU 的采样。",
+    "name":"gx_diagnose_output","title":"定位 GXW 输出条件","description":"定位梯形图或指定 SFC 块的输出条件。可提供 snapshot，省略时读取当前虚拟 CPU 的采样。",
     "inputSchema":{"type":"object","required":["path","device"],"additionalProperties":false,"properties":{
-      "path":{"type":"string"},"program":{"type":"string"},"device":{"type":"string"},"snapshot":{"type":"object"}
+      "path":{"type":"string"},"program":{"type":"string"},"device":{"type":"string"},"snapshot":{"type":"object"},"snapshot_types":{"type":"object","additionalProperties":{"enum":["int16","uint16","int32","uint32"]},"description":"按 D 地址指定快照类型，双字占相邻两个字。"}
     }},
     "annotations":{"readOnlyHint":true,"openWorldHint":false}
   },
@@ -49,7 +49,7 @@
     "annotations":{"readOnlyHint":false,"openWorldHint":false}
   },
   {
-    "name":"gx_handover_export","title":"导出工程交接包","description":"从完整解码的 GXW 梯形图生成交接 ZIP，绑定源 GXW 指纹。目标 ZIP 必须是新文件。",
+    "name":"gx_handover_export","title":"导出工程交接包","description":"导出梯形图或指定 SFC 块的交接资料，包含源指纹及本会话近期证据。目标 ZIP 必须是新文件。",
     "inputSchema":{"type":"object","required":["path","output_path"],"additionalProperties":false,"properties":{
       "path":{"type":"string"},"program":{"type":"string"},"output_path":{"type":"string"}
     }},

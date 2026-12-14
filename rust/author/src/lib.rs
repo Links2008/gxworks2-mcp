@@ -16,6 +16,7 @@ pub use il::Ins as Instruction;
 use serde_json::{json, Value};
 pub use sfc::compile as compile_stl;
 use std::{collections::BTreeMap, path::PathBuf};
+pub use validate::address as device_address;
 pub use validate::validate as validate_instructions;
 pub use workspace::Workspace;
 pub fn logic_instructions(condition: &Value) -> Result<Vec<Instruction>, String> {
@@ -143,18 +144,26 @@ pub fn current_workspace() -> Result<Workspace, String> {
 }
 impl Workspace {
     pub fn export_file_handover(&self, name: &str, output: &str, source: &Value) -> Res<Value> {
-        let root = self.project(name)?;
-        let _lock = self.lock(name)?;
-        let (cpu, program) = workspace::read_program(&root)?;
+        let _lock = self.read_lock(name)?;
+        let (cpu, program) = self.program(name)?;
         let rungs = logic::build(&program, true)?;
         let sites = usage(&program, false);
-        handover::export(self, name, &cpu, &program, &rungs, &sites, output, Some(source))
+        handover::export(
+            self,
+            name,
+            &cpu,
+            &program,
+            &rungs,
+            &sites,
+            output,
+            Some(source),
+        )
     }
 
     pub fn program_version(&self, name: &str) -> Res<(String, String)> {
         use sha2::{Digest, Sha256};
-        let _lock = self.lock(name)?;
-        let (cpu, p) = workspace::read_program(&self.project(name)?)?;
+        let _lock = self.read_lock(name)?;
+        let (cpu, p) = self.program(name)?;
         if p.is_empty() {
             return Err("程序源文件为空，不能绑定仿真验证版本".into());
         }
@@ -193,12 +202,11 @@ impl Workspace {
         sample: impl FnOnce(&[String]) -> Res<Value>,
     ) -> Res<Value> {
         let name = text(args, "name", "")?;
-        let root = self.project(name)?;
-        let _lock = self.lock(name)?;
-        let (cpu, p) = workspace::read_program(&root)?;
+        let _lock = self.read_lock(name)?;
+        let (cpu, p) = self.program(name)?;
         let rs = logic::build(&p, true)?;
         let sites = usage(&p, false);
-        let comments = workspace::device_comments(&root)?;
+        let comments = self.comments(name)?;
         let mut req = args.clone();
         req["snapshot"] = json!({});
         let first = diagnose::diagnose(name, &cpu, &p, &rs, &sites, &comments, &req)?;
@@ -250,8 +258,11 @@ impl Workspace {
                 .unwrap_or_else(|e| json!({"valid":false,"runnable":false,"error":e})));
         }
         let name = text(a, "name", "")?;
+        if self.snapshots.contains_key(name) && tool != "gx_diagnose_output" {
+            return Err("只读工程快照仅用于分析".into());
+        }
         let root = self.project(name)?;
-        let _lock = self.lock(name)?;
+        let _lock = self.read_lock(name)?;
         if matches!(tool, "gx_program_prepare" | "gx_program_create") {
             let prepare = tool == "gx_program_prepare";
             let cpu = text(a, "cpu", if prepare { "" } else { "Q" })?;
@@ -327,7 +338,7 @@ impl Workspace {
             workspace::install(&root, &files, !exists, exists)?;
             return Ok(json!({"project":report,"il":il::render(&p),"ascii":meta["ascii"]}));
         }
-        let (cpu, p) = workspace::read_program(&root)?;
+        let (cpu, p) = self.program(name)?;
         if matches!(tool, "gx_program_slice" | "gx_program_patch") {
             return edits::edit(tool, &root, name, &cpu, a);
         }
@@ -398,7 +409,10 @@ impl Workspace {
             }
             return Ok(data);
         }
-        let rungs = logic::build(&p, false)?;
+        let rungs = logic::build(
+            &p,
+            self.snapshots.get(name).is_some_and(|s| s.chart.is_some()),
+        )?;
         let (ascii, logic, blocks) = logic::views(&rungs);
         if tool == "gx_program_read" {
             let include = text(a, "include", "il,ascii,logic")?
@@ -446,18 +460,20 @@ impl Workspace {
             return analysis::trace(name, &p, &rungs, &sites, a);
         }
         if tool == "gx_handover_export" {
-            return handover::export(self, name, &cpu, &p, &rungs, &sites, text(a, "path", "")?, None);
-        }
-        if tool == "gx_diagnose_output" {
-            let result = diagnose::diagnose(
+            return handover::export(
+                self,
                 name,
                 &cpu,
                 &p,
                 &rungs,
                 &sites,
-                &workspace::device_comments(&root)?,
-                a,
-            )?;
+                text(a, "path", "")?,
+                None,
+            );
+        }
+        if tool == "gx_diagnose_output" {
+            let result =
+                diagnose::diagnose(name, &cpu, &p, &rungs, &sites, &self.comments(name)?, a)?;
             if let Some(version) = result["programSha256"].as_str() {
                 handover::remember(self, name, &cpu, version, "diagnostic", "current", &result);
             }

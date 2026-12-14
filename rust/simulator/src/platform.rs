@@ -156,7 +156,10 @@ fn registered_engine(actual: &Path) -> bool {
             let Ok(k) = uninstall.open_subkey(sub) else {
                 continue;
             };
-            if k.get_value::<String, _>("DisplayName").ok().as_deref() != Some("GX Works2") {
+            if !k
+                .get_value::<String, _>("DisplayName")
+                .is_ok_and(|s| s.to_ascii_lowercase().contains("gx works2"))
+            {
                 continue;
             }
             let Ok(root) = k.get_value::<String, _>("InstallLocation") else {
@@ -345,7 +348,11 @@ pub(crate) fn installation_status(root: Option<&str>) -> Value {
     let backend = std::env::var("GXWORKS2_SIMULATOR_BACKEND").unwrap_or_else(|_| "builtin".into());
     let files = (|| {
         let root = PathBuf::from(root.ok_or("未发现 GX Works2 安装根目录")?);
-        let folder = if root.join("GD2.exe").is_file() { root } else { root.join("GPPW2") };
+        let folder = if root.join("GD2.exe").is_file() {
+            root
+        } else {
+            root.join("GPPW2")
+        };
         for (relative, hash) in [
             ("GD2.exe", GD2),
             ("GX Simulator2/FXCPU/FXSimRun2.exe", ENGINE),
@@ -357,7 +364,9 @@ pub(crate) fn installation_status(root: Option<&str>) -> Value {
     })();
     let suggestion = match (files.is_ok(), backend.as_str(), mx_registered) {
         (false, _, _) => "当前可使用离线读取和预览。仿真需要已验收的 GX Works2 引擎。",
-        (true, "mx", false) => "可切换 GXWORKS2_SIMULATOR_BACKEND=builtin，或安装 32 位 MX Component。",
+        (true, "mx", false) => {
+            "可切换 GXWORKS2_SIMULATOR_BACKEND=builtin，或安装 32 位 MX Component。"
+        }
         (true, "mx" | "builtin", _) => "启动虚拟 CPU 后通过 gx_simulator_status 核对会话。",
         _ => "将 GXWORKS2_SIMULATOR_BACKEND 设置为 builtin 或 mx。",
     };
@@ -405,6 +414,55 @@ fn dialogs(owner: u32) -> Vec<Window> {
         .filter(|w| w.visible && w.pid == owner && w.kind == "#32770")
         .collect()
 }
+fn transfer_complete(log: &str) -> Result<bool> {
+    let mut finished = false;
+    let mut completed = false;
+    for row in log.lines() {
+        let Some((name, status)) = row.rsplit_once([':', '：']) else {
+            continue;
+        };
+        let name = name.trim().to_lowercase();
+        let status = status.trim().to_lowercase();
+        if ["错误", "失败", "error", "failed", "failure"]
+            .iter()
+            .any(|s| status.starts_with(s))
+        {
+            return Err(format!("仿真传输失败：{row}"));
+        }
+        completed |= matches!(
+            status.as_str(),
+            "完成" | "completed" | "complete" | "successfully completed"
+        );
+        finished |= matches!(name.as_str(), "plc写入" | "write to plc" | "plc write")
+            && matches!(status.as_str(), "结束" | "end" | "finished" | "completed");
+    }
+    Ok(completed && finished)
+}
+
+#[test]
+fn transfer_matches_result_fields() {
+    assert!(transfer_complete("程序 (错误处理) 写入 : 完成\r\nPLC写入 : 结束\r\n").unwrap());
+    assert!(transfer_complete("Program (failure) : Completed\nWrite to PLC : End").unwrap());
+    assert!(transfer_complete("程序 写入 : 失败\nPLC写入 : 结束").is_err());
+    assert!(!transfer_complete("PLC写入 : 结束").unwrap());
+}
+
+fn monitoring(frame: &Window) -> bool {
+    windows(Some(frame.h))
+        .iter()
+        .filter(|v| v.pid == frame.pid)
+        .any(|v| {
+            let title = v.title.to_lowercase();
+            title.starts_with('[')
+                && title.split_once(']').is_some_and(|(_, mode)| {
+                    let mode = mode.trim_start();
+                    mode.starts_with("监视")
+                        || mode.starts_with("monitor")
+                        || mode.starts_with("監視")
+                })
+        })
+}
+
 pub fn start() -> Result<Value> {
     let (w, expected) = frame()?;
     if !dialogs(w.pid).is_empty() {
@@ -427,10 +485,13 @@ pub fn start() -> Result<Value> {
         for dlg in dialogs(w.pid) {
             // A native conversion/transfer progress window can precede the
             // final virtual transfer report. Observe only and wait for it to close.
-            if dlg.title == "进度状态" {
+            if matches!(
+                dlg.title.as_str(),
+                "进度状态" | "Progress Status" | "Progress"
+            ) {
                 continue;
             }
-            if dlg.title != "PLC写入" {
+            if !matches!(dlg.title.as_str(), "PLC写入" | "Write to PLC" | "PLC Write") {
                 return Err(format!("仿真启动出现未知对话框：{}", dlg.title));
             }
             if acknowledged == Some(dlg.h) {
@@ -443,10 +504,7 @@ pub fn start() -> Result<Value> {
                 let mut buf = [0u16; 8192];
                 let _ = message(&log, 0x000d, buf.len(), buf.as_mut_ptr() as isize)?;
                 let text = utf16(&buf);
-                if text.contains("错误") || text.contains("失败") {
-                    return Err(text);
-                }
-                if text.contains("PLC写入 : 结束") && text.contains("完成") {
+                if transfer_complete(&text)? {
                     let Some(engine) = Engine::detect()? else {
                         continue;
                     };
@@ -459,12 +517,7 @@ pub fn start() -> Result<Value> {
                 }
             }
         }
-        if !collected.is_empty()
-            && dialogs(w.pid).is_empty()
-            && windows(Some(w.h))
-                .iter()
-                .any(|c| c.pid == w.pid && c.title.contains("[PRG]监视"))
-        {
+        if !collected.is_empty() && dialogs(w.pid).is_empty() && monitoring(&w) {
             if let Some(e) = Engine::detect()? {
                 if e.path != expected {
                     return Err("仿真实例未匹配本次启动".into());
@@ -493,10 +546,7 @@ pub fn stop() -> Result<Value> {
         return Err("保留当前工程/对话框，无法确认仿真停止目标".into());
     }
     panel(&e)?;
-    if !windows(Some(w.h))
-        .iter()
-        .any(|c| c.pid == w.pid && c.title.contains("[PRG]监视"))
-    {
+    if !monitoring(&w) {
         return Err("工程未处于仿真监视".into());
     }
     e.check()?;

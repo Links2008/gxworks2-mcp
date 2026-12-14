@@ -195,6 +195,7 @@ fn expectations(v: &Value, types: &Value) -> Result<(Values, Vec<Point>)> {
     Ok((expected, pp))
 }
 struct Step {
+    forbidden: Vec<Values>,
     inputs: Inputs,
     expect: Values,
     points: Vec<Point>,
@@ -208,14 +209,14 @@ enum Kind {
     Read(Vec<Point>),
     Inputs(Inputs),
     Press(Point, u64),
-    Verify(Vec<Step>, Vec<Values>, u64),
+    Verify(Vec<Step>, u64),
 }
 impl Request {
     pub(crate) fn writes_inputs(&self) -> bool {
         match &self.0 {
             Kind::Read(_) => false,
             Kind::Inputs(_) | Kind::Press(_, _) => true,
-            Kind::Verify(steps, _, _) => steps.iter().any(|step| !step.inputs.is_empty()),
+            Kind::Verify(steps, _) => steps.iter().any(|step| !step.inputs.is_empty()),
         }
     }
     pub fn parse(tool: &str, a: &Value) -> Result<Self> {
@@ -252,10 +253,14 @@ impl Request {
                 if forbid.len() > 32 {
                     return Err("禁止组合须为至多32个对象".into());
                 }
-                let forbids: Vec<_> = forbid
+                let forbidden = forbid
                     .iter()
-                    .map(|f| expectations(f, &Value::Null))
-                    .collect::<Result<_>>()?;
+                    .map(|v| {
+                        v.as_object()
+                            .filter(|o| !o.is_empty() && o.len() <= 256)
+                            .ok_or_else(|| "禁止组合需要非空地址表".to_owned())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 let mut all = vec![];
                 let mut budget = 0;
                 for step in a["steps"]
@@ -284,14 +289,36 @@ impl Request {
                             inp = inputs(v)?
                         }
                     }
-                    let (expect, mut pp) = expectations(&step["expect"], &step["types"])?;
-                    for (_, extra) in &forbids {
-                        for p in extra {
-                            if step["types"].get(&p.source).is_some() {
-                                return Err("禁止组合与带类型地址不能重叠".into());
-                            }
-                            if !pp.iter().any(|q| q.source == p.source) {
-                                pp.push(p.clone())
+                    let types = &step["types"];
+                    let mut addresses = step["expect"]
+                        .as_object()
+                        .ok_or("每步必须有期望值")?
+                        .clone();
+                    for rule in &forbidden {
+                        for (addr, v) in *rule {
+                            addresses.entry(addr.clone()).or_insert_with(|| v.clone());
+                        }
+                    }
+                    points(&addresses.keys().cloned().collect::<Vec<_>>(), types)?;
+                    let subset = |map: &serde_json::Map<String, Value>| -> Value {
+                        Value::Object(
+                            map.keys()
+                                .filter_map(|k| types.get(k).map(|t| (k.clone(), t.clone())))
+                                .collect(),
+                        )
+                    };
+                    let (expect, mut pp) = expectations(
+                        &step["expect"],
+                        &subset(step["expect"].as_object().unwrap()),
+                    )?;
+                    let mut forbids = vec![];
+                    for rule in &forbidden {
+                        let (values, extra) =
+                            expectations(&Value::Object((*rule).clone()), &subset(rule))?;
+                        forbids.push(values);
+                        for point in extra {
+                            if !pp.iter().any(|q| q.source == point.source) {
+                                pp.push(point);
                             }
                         }
                     }
@@ -312,6 +339,7 @@ impl Request {
                         .unwrap_or("");
                     budget += timeout + hold;
                     all.push(Step {
+                        forbidden: forbids,
                         inputs: inp,
                         expect,
                         points: pp,
@@ -324,7 +352,7 @@ impl Request {
                 if budget > 60000 {
                     return Err("验证等待预算不能超过60秒".into());
                 }
-                Kind::Verify(all, forbids.into_iter().map(|(f, _)| f).collect(), sample)
+                Kind::Verify(all, sample)
             }
             _ => return Err("unknown simulator data operation".into()),
         };
@@ -355,7 +383,7 @@ pub fn execute_with(b: &mut dyn Backend, req: Request) -> Result<Value> {
             result?;
             Ok(json!({"ok":true,"pid":pid,"device":p.source,"released":true,"physicalPlc":false}))
         }
-        Kind::Verify(steps, forbid, sample) => {
+        Kind::Verify(steps, sample) => {
             let begin = Instant::now();
             let mut trace = vec![];
             let mut timeline = VecDeque::new();
@@ -393,7 +421,8 @@ pub fn execute_with(b: &mut dyn Backend, req: Request) -> Result<Value> {
                             truncated = true
                         }
                     }
-                    let blocked = forbid
+                    let blocked = step
+                        .forbidden
                         .iter()
                         .find(|p| p.iter().all(|(k, v)| values.get(k) == Some(v)));
                     if blocked.is_some() {
@@ -401,14 +430,13 @@ pub fn execute_with(b: &mut dyn Backend, req: Request) -> Result<Value> {
                     }
                     let equal = step.expect.iter().all(|(k, v)| values.get(k) == Some(v));
                     if matched.is_none() {
-                        if dt > step.timeout as f64 {
-                            break ("timeout", values, None);
-                        }
                         if equal {
                             if dt + 0.001 < (step.min as f64) {
                                 break ("too_early", values, None);
                             }
                             matched = Some(time)
+                        } else if dt >= step.timeout as f64 {
+                            break ("timeout", values, None);
                         }
                     } else if !equal {
                         break ("hold_broken", values, None);
@@ -418,7 +446,13 @@ pub fn execute_with(b: &mut dyn Backend, req: Request) -> Result<Value> {
                     }) {
                         break ("passed", values, None);
                     }
-                    thread::sleep(Duration::from_millis(sample));
+                    let remaining = match matched {
+                        Some(start) => {
+                            Duration::from_millis(step.hold).saturating_sub(start.elapsed())
+                        }
+                        None => Duration::from_millis(step.timeout).saturating_sub(now.elapsed()),
+                    };
+                    thread::sleep(Duration::from_millis(sample).min(remaining));
                 };
                 ok = reason == "passed";
                 trace.push(json!({"step":index,"label":step.label,"passed":ok,"reason":reason,"expected":step.expect,"actual":values,"samples":n,"matchedAtMs":matched.map(|t|(t.duration_since(now).as_secs_f64()*100000.).round()/100.),"elapsedMs":elapsed(now),"forbidden":blocked}));

@@ -165,8 +165,16 @@ fn probe_with(args: &Value, allowed: &str) -> Value {
     report
 }
 
-fn address(text: &str) -> Result<Value, String> {
-    let v = super::device::describe(&json!({"device":text}))?;
+fn fx3u_endpoint(args: &Value) -> bool {
+    let host = args["host"].as_str().unwrap_or("127.0.0.1").trim();
+    let transport = args["transport"].as_str().unwrap_or("tcp").trim();
+    let port = args["port"].as_u64().unwrap_or(5000);
+    let key = format!("{transport}://{host}:{port}");
+    std::env::var("GXWORKS2_MC_FX3U_ENDPOINTS")
+        .is_ok_and(|list| list.split(',').any(|s| s.trim().eq_ignore_ascii_case(&key)))
+}
+fn address(text: &str, fx: bool) -> Result<Value, String> {
+    let v = super::device::describe_profile(&json!({"device":text}), fx)?;
     if let Some(e) = v["error"].as_str() {
         return Err(e.into());
     }
@@ -214,11 +222,11 @@ pub fn find_ports(args: &Value) -> Result<Value, String> {
     )
 }
 
-fn range(text: &str) -> Result<(Value, u64), String> {
+fn range(text: &str, fx: bool) -> Result<(Value, u64), String> {
     for sep in ["..", "~", ":", "-"] {
         if let Some((left, right)) = text.split_once(sep) {
-            let first = address(left)?;
-            let end = address(right)?;
+            let first = address(left, fx)?;
+            let end = address(right, fx)?;
             if first["family"] != end["family"] || first["bit"] != end["bit"] {
                 return Err("range endpoints differ".into());
             }
@@ -237,9 +245,9 @@ fn range(text: &str) -> Result<(Value, u64), String> {
         if n == 0 {
             return Err("count must be positive".into());
         }
-        return Ok((address(first)?, n));
+        return Ok((address(first, fx)?, n));
     }
-    Ok((address(text)?, 1))
+    Ok((address(text, fx)?, 1))
 }
 
 fn read_range(connection: &mut Connection, device: &Value, count: u64) -> Result<Vec<u16>, String> {
@@ -297,7 +305,7 @@ fn read_with(args: &Value, allowed: &str) -> Value {
         let devices = args["devices"].as_str().ok_or("devices must be a string")?;
         let mut connection = endpoint(args, 3.0, allowed)?.connect()?;
         for spec in devices.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            let (device, count) = range(spec)?;
+            let (device, count) = range(spec, fx3u_endpoint(args))?;
             let values = read_range(&mut connection, &device, count)?;
             let hex = if device["kind"] == "word" {
                 json!(
@@ -347,7 +355,10 @@ impl ApprovedCommand {
             operation["action"] = json!(action);
             return Ok(Self::Cpu { action });
         }
-        let device = address(args["device"].as_str().ok_or("device must be a string")?)?;
+        let device = address(
+            args["device"].as_str().ok_or("device must be a string")?,
+            operation["cpu"] == "FX3U",
+        )?;
         if device["read_only"] == true || !device["bit"].is_null() {
             return Err("需要可写的独立位软元件或整字地址".into());
         }
@@ -433,12 +444,16 @@ impl ApprovedCommand {
                 let reply = conn.request(cmd, 0, data)?;
                 let mut report = json!({"action":action,"end_code":0,"payload":reply.iter().map(|b|format!("{b:02x}")).collect::<String>()});
                 if matches!(action.as_str(), "run" | "stop") {
-                    report["verified"] = match read_range(&mut conn, &address("SM0")?, 1) {
-                        Ok(v) => {
-                            json!({"sm0":v[0],"state":if v[0]!=0{"RUN"}else{"STOP or switch in STOP"},
-                            "note":"SM0 is the CPU operation-status relay; remote RUN can complete normally while the physical RUN/STOP switch keeps the CPU stopped"})
+                    let fx = op["cpu"] == "FX3U";
+                    let monitor = if fx { "M8000" } else { "SM0" };
+                    report["verified"] = match read_range(&mut conn, &address(monitor, fx)?, 1) {
+                        Ok(v) if fx => {
+                            json!({"device":monitor,"value":v[0],"state":if v[0]!=0 {"RUN"} else {"STOP"}})
                         }
-                        Err(e) => json!({"error":e}),
+                        Ok(v) => {
+                            json!({"sm0":v[0],"state":"unknown","note":"仅返回 SM0 采样。当前端点没有已确认的运行状态映射。"})
+                        }
+                        Err(e) => json!({"error":e,"state":"unknown"}),
                     };
                 }
                 Ok(report)
@@ -455,6 +470,9 @@ pub fn operator_command(tool: &str, args: &Value) -> Value {
     let mut op = json!({"tool":tool,"host":args["host"].as_str().unwrap_or("127.0.0.1").trim(),
         "port":args.get("port").cloned().unwrap_or(json!(5000)),
         "transport":args["transport"].as_str().unwrap_or("tcp").trim().to_lowercase()});
+    if fx3u_endpoint(args) {
+        op["cpu"] = json!("FX3U");
+    }
     let cmd = match ApprovedCommand::parse(tool, args, &mut op) {
         Ok(c) => c,
         Err(e) => return json!({"ok":false,"error":e}),
@@ -517,6 +535,14 @@ mod tests {
         peer.join().unwrap();
     }
 
+    #[test]
+    fn fx_io_is_octal_and_stn_is_word() {
+        assert_eq!(address("X10", true).unwrap()["index"], 8);
+        assert_eq!(address("X10", false).unwrap()["index"], 16);
+        assert!(address("Y08", true).is_err());
+        assert_eq!(range("Y7..Y10", true).unwrap().1, 2);
+        assert_eq!(address("STN20", false).unwrap()["kind"], "word");
+    }
     #[test]
     fn typed_batch_uses_one_connection_and_hashes_no_padding() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

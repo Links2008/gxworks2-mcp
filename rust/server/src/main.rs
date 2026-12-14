@@ -74,6 +74,7 @@ impl ServerHandler for Server {
                 Some(json!({"field":issue.field,"expected":issue.expected})),
             ));
         }
+        let tool_has_output_schema = tool.output_schema.is_some();
         let profile = self.profile;
         let evidence = self.evidence.clone();
         let response = tokio::task::spawn_blocking(move || {
@@ -96,7 +97,9 @@ impl ServerHandler for Server {
             other => other.to_string(),
         };
         let mut result = CallToolResult::success(vec![ContentBlock::text(text.clone())]);
-        result.structured_content = Some(json!({"result": text}));
+        if tool_has_output_schema {
+            result.structured_content = Some(json!({"result": text}));
+        }
         Ok(result.into())
     }
 }

@@ -14,7 +14,15 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub struct ProgramSnapshot {
+    pub cpu: String,
+    pub instructions: Vec<Ins>,
+    pub comments: std::collections::BTreeMap<String, String>,
+    pub chart: Option<Value>,
+}
+
 pub struct Workspace {
+    pub(crate) snapshots: std::collections::BTreeMap<String, ProgramSnapshot>,
     pub root: PathBuf,
     pub(crate) evidence: EvidenceStore,
     file_sources: std::collections::BTreeMap<String, EvidenceKey>,
@@ -176,12 +184,16 @@ impl Workspace {
         Self {
             evidence: LEGACY_EVIDENCE.clone(),
             file_sources: Default::default(),
+            snapshots: Default::default(),
             root: std::path::absolute(root.as_ref())
                 .unwrap_or_else(|_| root.as_ref().to_path_buf()),
         }
     }
     pub fn file_session(root: &Path, evidence: &EvidenceStore) -> Self {
-        Self { evidence: evidence.clone(), ..Self::new(root) }
+        Self {
+            evidence: evidence.clone(),
+            ..Self::new(root)
+        }
     }
 
     pub fn bind_source(&mut self, name: &str, path: &Path, block: &str, sha: &str) -> Res<()> {
@@ -194,12 +206,37 @@ impl Workspace {
         Ok(())
     }
 
+    pub fn bind_snapshot(&mut self, name: &str, source: ProgramSnapshot) {
+        self.snapshots.insert(name.to_string(), source);
+    }
+    pub(crate) fn read_lock(&self, name: &str) -> Res<Option<File>> {
+        if self.snapshots.contains_key(name) {
+            Ok(None)
+        } else {
+            self.lock(name).map(Some)
+        }
+    }
+    pub(crate) fn program(&self, name: &str) -> Res<(String, Vec<Ins>)> {
+        match self.snapshots.get(name) {
+            Some(s) => Ok((s.cpu.clone(), s.instructions.clone())),
+            None => read_program(&self.project(name)?),
+        }
+    }
+    pub(crate) fn comments(&self, name: &str) -> Res<std::collections::BTreeMap<String, String>> {
+        match self.snapshots.get(name) {
+            Some(s) => Ok(s.comments.clone()),
+            None => device_comments(&self.project(name)?),
+        }
+    }
     pub(crate) fn evidence_key(&self, name: &str) -> Res<EvidenceKey> {
         if let Some(key) = self.file_sources.get(name) {
             return Ok(key.clone());
         }
         Ok(EvidenceKey {
-            path: self.project(name)?.canonicalize().map_err(|e| e.to_string())?,
+            path: self
+                .project(name)?
+                .canonicalize()
+                .map_err(|e| e.to_string())?,
             block: String::new(),
             source_hash: String::new(),
         })

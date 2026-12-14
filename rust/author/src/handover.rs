@@ -41,10 +41,14 @@ pub(crate) struct EvidenceKey {
 }
 
 #[derive(Clone, Default)]
-pub struct EvidenceStore(Arc<Mutex<VecDeque<(EvidenceKey, Value)>>>);
+pub struct EvidenceStore(Arc<Mutex<RecentEvidence>>);
+#[derive(Default)]
+struct RecentEvidence {
+    records: VecDeque<(EvidenceKey, Value)>,
+    evicted: u64,
+}
 
-pub(crate) static LEGACY_EVIDENCE: LazyLock<EvidenceStore> =
-    LazyLock::new(EvidenceStore::default);
+pub(crate) static LEGACY_EVIDENCE: LazyLock<EvidenceStore> = LazyLock::new(EvidenceStore::default);
 fn unique() -> String {
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -59,22 +63,31 @@ fn unique() -> String {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-pub fn remember(ws: &Workspace, name: &str, cpu: &str, version: &str, kind: &str, role: &str, data: &Value)->Option<String> {
+pub fn remember(
+    ws: &Workspace,
+    name: &str,
+    cpu: &str,
+    version: &str,
+    kind: &str,
+    role: &str,
+    data: &Value,
+) -> Option<String> {
     if serde_json::to_vec(data).map_or(true, |x| x.len() > 131072) {
         return None;
     }
     let key = ws.evidence_key(name).ok()?;
-    let id=unique();
+    let id = unique();
     let mut r = json!({"id":id,"cpu":cpu,"programSha256":version,"kind":kind,"role":role,"createdUtc":chrono::Utc::now().to_rfc3339(),"result":data});
     if !key.source_hash.is_empty() {
         r["sourceSha256"] = json!(key.source_hash);
         r["block"] = json!(key.block);
     }
     let mut records = ws.evidence.0.lock().unwrap_or_else(|e| e.into_inner());
-    if records.len() >= 32 {
-        records.pop_front();
+    if records.records.len() >= 32 {
+        records.records.pop_front();
+        records.evicted = records.evicted.saturating_add(1);
     }
-    records.push_back((key, r));
+    records.records.push_back((key, r));
     Some(id)
 }
 fn json_bytes(v: Value) -> Vec<u8> {
@@ -108,20 +121,25 @@ pub fn export(
     let version = digest(il.as_bytes());
     let root = ws.project(name)?;
     let key = ws.evidence_key(name)?;
-    let (evidence, excluded) = {
+    let (evidence, excluded, evicted) = {
         let guard = ws.evidence.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut matching = vec![];
         let mut excluded = 0;
-        for (k, v) in guard.iter().filter(|(k, _)| k.path == key.path && k.block == key.block) {
-            if k.source_hash == key.source_hash && v["cpu"] == cpu && v["programSha256"] == version {
+        for (k, v) in guard
+            .records
+            .iter()
+            .filter(|(k, _)| k.path == key.path && k.block == key.block)
+        {
+            if k.source_hash == key.source_hash && v["cpu"] == cpu && v["programSha256"] == version
+            {
                 matching.push(v.clone())
             } else {
                 excluded += 1
             }
         }
-        (matching, excluded)
+        (matching, excluded, guard.evicted)
     };
-    let comments = workspace::device_comments(&root)?;
+    let comments = ws.comments(name)?;
     let mut labels = BTreeMap::new();
     for (n, label) in &comments {
         if let Some(k) = crate::validate::canonical(n) {
@@ -167,19 +185,25 @@ pub fn export(
         .map_err(|e| e.to_string())?
     }
     let reset:Vec<_>=rs.iter().filter(|r|matches!(r.ins.op.as_str(),"SET"|"RST")).map(|r|json!({"line":r.steps.1+1,"instruction":r.ins.body(),"condition":r.node.as_ref().map(|n|n.display(false)).unwrap_or("None".into()),"comment":r.ins.note.as_deref().unwrap_or("[待填写]")})).collect();
-    let mut info = json!({"project":name,"cpu":cpu,"programSha256":version,"deviceComments":comments});
+    let mut info =
+        json!({"project":name,"cpu":cpu,"programSha256":version,"deviceComments":comments});
     if let Some(source) = source {
         info["sourceGxw"] = source.clone();
     }
+    let scope = if info["sourceGxw"]["sfc"].is_object() {
+        "\n本包仅分析指定 SFC 块。程序.il 仅展示活动步及动作，禁止用作可执行程序。转移与跳转请查看程序信息.json 的 sourceGxw.sfc。"
+    } else {
+        ""
+    };
     let mut data:BTreeMap<&str,Vec<u8>>=BTreeMap::from([
         ("程序.il",il.into_bytes()),("程序信息.json",json_bytes(info)),
         ("I_O清单.csv",csv.into_inner().map_err(|e|e.to_string())?),("软元件引用.json",json_bytes(json!(sites))),
         ("步骤与置复位.json",json_bytes(json!({"sfc":crate::sfc_view(p,rs),"setReset":reset,"note":"未发现STL时不编造步骤；置复位用途与报警含义须按工艺确认。"}))),
         ("静态检查.json",json_bytes(crate::validate::validate(p,cpu))),("归档证据.json",json_bytes(json!(evidence))),
         ("现场信息.json",json_bytes(json!({"设备/工位":"[待填写]","接线版本":"[待填写]","调试人员":"[待填写]","复核人员":"[待填写]","现场验收":"[待评定]"}))),
-        ("交付说明.txt",format!("调试交付资料\n程序：{name}\nCPU：{cpu}\n代码SHA256：{version}\n生成UTC：{now}\n当前版本归档证据：{}条\n现场验收：[待评定]。",evidence.len()).into_bytes())]);
+        ("交付说明.txt",format!("调试交付资料\n程序：{name}\nCPU：{cpu}\n代码SHA256：{version}\n生成UTC：{now}\n当前版本归档证据：{}条\n本会话累计淘汰 {evicted} 条，重连后需重新采集。{scope}\n现场验收：[待评定]。",evidence.len()).into_bytes())]);
     let hashes: BTreeMap<_, _> = data.iter().map(|(k, v)| (*k, digest(v))).collect();
-    data.insert(MANIFEST,json_bytes(json!({"project":name,"cpu":cpu,"programSha256":version,"createdUtc":now,"evidenceCount":evidence.len(),"excludedVersionRecords":excluded,"evidenceScope":"仅本MCP进程捕获的匹配版本近期记录","programMatchVerified":false,"acceptance":"待评定","files":hashes})));
+    data.insert(MANIFEST,json_bytes(json!({"project":name,"cpu":cpu,"programSha256":version,"createdUtc":now,"evidenceCount":evidence.len(),"excludedVersionRecords":excluded,"evictedRecords":evicted,"evidenceScope":"仅当前会话的匹配版本近期记录，最多32条，重连后重新采集","programMatchVerified":false,"acceptance":"待评定","files":hashes})));
     if data.values().map(Vec::len).sum::<usize>() > MAX as usize {
         return Err("资料超过16MiB".into());
     }
@@ -216,7 +240,7 @@ pub fn export(
     }
     tmp.persist_noclobber(&path).map_err(|e| e.to_string())?;
     Ok(
-        json!({"ok":true,"path":path,"sha256":digest(&bytes),"files":FILES,"programSha256":version,"evidenceCount":evidence.len(),"excludedVersionRecords":excluded,
+        json!({"ok":true,"path":path,"sha256":digest(&bytes),"files":FILES,"programSha256":version,"evidenceCount":evidence.len(),"excludedVersionRecords":excluded,"evictedRecords":evicted,
         "programModified":false,"simulatorAccessed":false,"physicalPlc":false,"acceptance":"待评定"}),
     )
 }
@@ -243,10 +267,7 @@ fn unpack(bytes: &[u8]) -> Res<BTreeMap<String, Vec<u8>>> {
         let member = z.by_index_raw(i).map_err(|e| e.to_string())?;
         let size = member.size();
         let filename = member.name().to_owned();
-        if member.encrypted()
-            || !FILES.contains(&filename.as_str())
-            || !names.insert(filename)
-        {
+        if member.encrypted() || !FILES.contains(&filename.as_str()) || !names.insert(filename) {
             return Err("ZIP 成员无效".into());
         }
         if size > MAX - total {
@@ -323,17 +344,20 @@ pub fn verify(ws: &Workspace, path: &str, name: &str) -> Res<Value> {
         matched = Some(manifest["cpu"] == cpu && hash == sha);
         current = json!({"project":name,"cpu":cpu,"programSha256":sha})
     }
-    let mut result = json!({"ok":matched!=Some(false),"status":if matched==Some(false){"workspace_mismatch"}else{"verified"},"path":path,"sha256":digest(&bytes),"checkedFiles":10,"integrityVerified":true,"project":manifest["project"],"cpu":manifest["cpu"],"programSha256":hash,"evidenceCount":records.len(),"workspaceMatch":matched,"workspaceVersion":current,"signatureVerified":false,"programMatchVerified":false,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false,"acceptance":"待评定"});
+    let mut result = json!({"ok":matched!=Some(false),"status":if matched==Some(false){"workspace_mismatch"}else{"verified"},"path":path,"sha256":digest(&bytes),"checkedFiles":10,"integrityVerified":true,"project":manifest["project"],"cpu":manifest["cpu"],"programSha256":hash,"evidenceCount":records.len(),"evictedRecords":manifest["evictedRecords"].as_u64().unwrap_or(0),"workspaceMatch":matched,"workspaceVersion":current,"signatureVerified":false,"programMatchVerified":false,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false,"acceptance":"待评定"});
     if let Some(source) = info.get("sourceGxw") {
-        if !source["block"].as_str().is_some_and(|name| !name.is_empty())
-            || !source["sha256"].as_str().is_some_and(|hash| {
-                hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
-            })
+        if !source["block"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+            || !source["sha256"]
+                .as_str()
+                .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
         {
             return Err("归档的 GXW 来源记录无效".into());
         }
-        if records.iter().any(|record| record["block"] != source["block"]
-            || record["sourceSha256"] != source["sha256"]) {
+        if records.iter().any(|record| {
+            record["block"] != source["block"] || record["sourceSha256"] != source["sha256"]
+        }) {
             return Err("归档证据与 GXW 程序块或文件版本不一致".into());
         }
         result["sourceGxw"] = source.clone();

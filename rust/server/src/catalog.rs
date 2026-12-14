@@ -78,6 +78,8 @@ impl Profile {
 }
 
 fn core_contract(mut tool: Tool) -> Tool {
+    // Core tools return one JSON text block. Legacy clients keep their declared result envelope.
+    tool.output_schema = None;
     let schema = Arc::make_mut(&mut tool.input_schema);
     schema.insert("additionalProperties".into(), json!(false));
     match tool.name.as_ref() {

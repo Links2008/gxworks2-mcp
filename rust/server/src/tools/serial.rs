@@ -43,8 +43,32 @@ fn decode(data: &[u8], baud: u32) -> Value {
     out
 }
 
+fn read_frame(
+    mut read: impl FnMut(&mut [u8], u32) -> std::io::Result<usize>,
+) -> std::io::Result<Vec<u8>> {
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 32];
+    let mut received = 0;
+    while received < 8 && started.elapsed().as_millis() < 1000 {
+        let left = 1000u32
+            .saturating_sub(started.elapsed().as_millis() as u32)
+            .max(1);
+        let n = read(&mut buf[received..], left)?;
+        if n == 0 {
+            break;
+        }
+        received += n;
+        if buf[0] != 2 {
+            break;
+        }
+    }
+    Ok(buf[..received].to_vec())
+}
+
+type ExchangeResult = Result<(Vec<u8>, Option<String>), (&'static str, std::io::Error)>;
+
 #[cfg(windows)]
-fn exchange(name: &str, baud: u32) -> Result<Vec<u8>, (&'static str, std::io::Error)> {
+fn exchange(name: &str, baud: u32) -> ExchangeResult {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use std::{io, mem, ptr};
     use windows_sys::Win32::{
@@ -83,7 +107,7 @@ fn exchange(name: &str, baud: u32) -> Result<Vec<u8>, (&'static str, std::io::Er
             Ok(())
         }
     };
-    let transact = || -> io::Result<Vec<u8>> {
+    let transact = || -> io::Result<(Vec<u8>, Option<String>)> {
         unsafe {
             let mut old: DCB = mem::zeroed();
             old.DCBlength = mem::size_of::<DCB>() as u32;
@@ -95,8 +119,8 @@ fn exchange(name: &str, baud: u32) -> Result<Vec<u8>, (&'static str, std::io::Er
             d.ByteSize = 7;
             d.Parity = EVENPARITY;
             d.StopBits = ONESTOPBIT;
-            // fBinary and fParity, with the flow-control bits cleared.
-            d._bitfield = 3;
+            // Assert DTR/RTS while probing. Neither line is used for hardware flow control.
+            d._bitfield = 3 | (1 << 4) | (1 << 12);
             let waits = COMMTIMEOUTS {
                 ReadIntervalTimeout: 80,
                 ReadTotalTimeoutMultiplier: 0,
@@ -122,23 +146,32 @@ fn exchange(name: &str, baud: u32) -> Result<Vec<u8>, (&'static str, std::io::Er
                         "incomplete read request",
                     ));
                 }
-                let mut buf = [0; 32];
-                let mut n = 0;
-                check(ReadFile(raw, buf.as_mut_ptr(), 32, &mut n, ptr::null_mut()))?;
-                Ok(buf[..n as usize].to_vec())
+                read_frame(|buf, left| {
+                    let mut timeouts = waits;
+                    timeouts.ReadTotalTimeoutConstant = left;
+                    check(SetCommTimeouts(raw, &timeouts))?;
+                    let mut n = 0;
+                    check(ReadFile(
+                        raw,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                        &mut n,
+                        ptr::null_mut(),
+                    ))?;
+                    Ok(n as usize)
+                })
             })();
             let restore = check(SetCommState(raw, &old));
             let time = check(SetCommTimeouts(raw, &old_time));
-            restore?;
-            time?;
-            result
+            let warning = restore.and(time).err().map(|e| e.to_string());
+            result.map(|data| (data, warning))
         }
     };
     transact().map_err(|e| ("serial_io_error", e))
 }
 
 #[cfg(not(windows))]
-fn exchange(_: &str, _: u32) -> Result<Vec<u8>, (&'static str, std::io::Error)> {
+fn exchange(_: &str, _: u32) -> ExchangeResult {
     Err((
         "driver_unavailable",
         std::io::Error::other("Windows required"),
@@ -152,7 +185,7 @@ pub fn probe(args: &Value) -> Result<Value, String> {
 fn probe_with(
     args: &Value,
     inventory: impl FnOnce() -> Result<Value, String>,
-    mut exchange: impl FnMut(&str, u32) -> Result<Vec<u8>, (&'static str, std::io::Error)>,
+    mut exchange: impl FnMut(&str, u32) -> ExchangeResult,
 ) -> Result<Value, String> {
     let port = args["port"]
         .as_str()
@@ -211,14 +244,21 @@ fn probe_with(
     let mut attempts = Vec::new();
     for baud in speeds {
         let attempt = match exchange(&port, baud) {
-            Ok(bytes) => decode(&bytes, baud),
+            Ok((bytes, warning)) => {
+                let mut result = decode(&bytes, baud);
+                if let Some(warning) = warning {
+                    result["restoreWarning"] = json!(warning);
+                }
+                result
+            }
             Err((status, e)) => json!({
             "baud":baud,"status":status,"errorCode":e.raw_os_error(),"message":e.to_string()}),
         };
-        let again = matches!(
-            attempt["status"].as_str(),
-            Some("no_response" | "invalid_response")
-        );
+        let again = attempt["restoreWarning"].is_null()
+            && matches!(
+                attempt["status"].as_str(),
+                Some("no_response" | "invalid_response")
+            );
         attempts.push(attempt);
         if !again {
             break;
@@ -242,6 +282,24 @@ fn probe_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fragmented_response_and_restore_warning() {
+        let mut parts = [&b"\x023"[..], &b"41"[..], &b"2\x03CD"[..]].into_iter();
+        let bytes = read_frame(|buf, _| {
+            let part = parts.next().unwrap();
+            buf[..part.len()].copy_from_slice(part);
+            Ok(part.len())
+        })
+        .unwrap();
+        let report = probe_with(
+            &json!({"port":"COM7"}),
+            || Ok(json!({"ports":[{"port":"COM7"}]})),
+            |_, _| Ok((bytes.clone(), Some("restore failed".into()))),
+        )
+        .unwrap();
+        assert_eq!(report["connected"], true);
+        assert_eq!(report["restoreWarning"], "restore failed");
+    }
     #[test]
     fn checksummed_two_byte_read_only() {
         let sum = READ_D8001[1..9].iter().fold(0u8, |s, &v| s.wrapping_add(v));
@@ -289,12 +347,15 @@ mod tests {
             |port, baud| {
                 assert_eq!(port, "COM7");
                 seen.push(baud);
-                Ok(match baud {
-                    9600 => vec![],
-                    19200 => vec![6],
-                    38400 => b"\x023412\x03CD".to_vec(),
-                    _ => panic!("excess retry"),
-                })
+                Ok((
+                    match baud {
+                        9600 => vec![],
+                        19200 => vec![6],
+                        38400 => b"\x023412\x03CD".to_vec(),
+                        _ => panic!("excess retry"),
+                    },
+                    None,
+                ))
             },
         )
         .unwrap();
@@ -312,7 +373,7 @@ mod tests {
                 || Ok(json!({"ports":[{"port":"COM7"}]})),
                 |_, _| {
                     if rejected {
-                        Ok(vec![0x15])
+                        Ok((vec![0x15], None))
                     } else {
                         Err(("port_unavailable", std::io::Error::from_raw_os_error(5)))
                     }

@@ -6,6 +6,13 @@
 
 通过服务环境变量 `GXWORKS2_COMPILE_BACKEND` 显式选择 `direct-dll` 或 `isolated-editor`。编辑器操作可与已有 GD2 窗口共存，开始时须退出仿真器。安装根目录和 GPPW2 子目录均可用于 `GXWORKS2_INSTALL_ROOT`。编辑器另存限可编辑、Project.gd2 为空的受支持工程。编译结果以源文件比对、MAIN.res 校验及重开回执为准。1.615 与 1.635 尚待对应安装实测。[反馈兼容性问题](https://github.com/Links2008/gxworks2-mcp/issues/new)
 
+### 读回、诊断与验收
+
+- 多块混合工程按返回的清单指定完整的 `program`。对完整解码的 FX3U SFC 块，诊断只解释活动步和本块动作。影响分析另报 `transitionChanges`，跨块行为需人工复核。交接包的 `程序.il` 只用于阅读，原图步骤与转移在 `程序信息.json` 的 `sourceGxw.sfc` 中。
+- 诊断可传有符号 D 字。双字示例为 `{"snapshot":{"D0":-70000,"M20":0},"snapshot_types":{"D0":"int32"}}`，按低字在前拆分。证据只保留当前会话最近 32 条，导出时按源指纹与程序块筛选。`evictedRecords` 统计本会话累计淘汰量，重连前请导出。
+- Core 响应通过 `content[0].text` 返回一份 JSON，legacy 保留原有响应契约。HTTP POST 上限为 16 MiB。
+- 仅在确认端点型号后设置 `GXWORKS2_MC_FX3U_ENDPOINTS`，值为逗号分隔的完整 URI，例如 `tcp://127.0.0.1:5556`。匹配的端点按 FX 八进制解释 X/Y，运行状态回读 M8000，授权内容也需包含 `"cpu":"FX3U"`。此设置不授予写权限。未匹配时仅报告 SM0 原值，状态为 `unknown`。
+
 ## 既有版本说明 0.2.0-alpha.3
 
 1.635 和 1.615 新增隔离编辑器测试配置。先下载 [GX Works2 兼容性测试包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.3/GXWorks2-Compatibility-Test-1.635-1.615-Windows-x64.zip)，解压后运行 gxworks2-compat.exe。程序在本地注册安装、编辑器版本、组件架构和离线菜单核对通过后，仅处理哈希固定的合成样本。支持简体中文及英文菜单识别。其他版本或菜单未匹配时保留离线检查。报告中的 fullSuitePassed 仅针对四个样本，不能用于激活原生 DLL 接口。

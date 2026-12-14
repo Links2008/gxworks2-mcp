@@ -109,7 +109,7 @@ fn populate_native_charts() -> Result<()> {
             assert_eq!(data.get(70..74), Some(&[1u8, 0, 0, 0][..]));
         }
         if i < 2 {
-            let src = source(&data)?;
+            let src = source_encoded(&data, &p.encoding)?;
             let bytes = &data[src.header.len() + 8..][..16 + src.graph.len() + src.cache.len()];
             if i == 0 {
                 frame = STANDARD.encode(bytes);

@@ -103,6 +103,18 @@ fn default_core_catalog_is_compact_and_hides_legacy_calls() {
     );
     client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let listing = client.request(1, "tools/list", json!({}));
+    let wire = client.request(
+        27,
+        "tools/call",
+        json!({"name":"gx_device_describe","arguments":{"device":"STN2"}}),
+    );
+    assert!(wire["result"]["structuredContent"].is_null(), "{wire}");
+    assert!(
+        wire["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("word")
+    );
     let tools = listing["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 20);
     assert!(serde_json::to_vec(&listing).unwrap().len() <= 22_500);
@@ -227,6 +239,21 @@ fn core_file_tools_share_a_source_without_a_workspace_project() {
     assert_eq!(verified["sourceMatch"], true, "{verified}");
     assert_eq!(&verified["sourceGxw"]["sha256"], sha);
     assert_eq!(verified["evidenceCount"], 3, "{verified}");
+    for id in 50..81 {
+        let result = client.tool(
+            id,
+            "gx_diagnose_output",
+            json!({"path":source,"device":"M20","snapshot":{"M20":0}}),
+        );
+        assert_eq!(result["ok"], true);
+    }
+    let retained = client.tool(
+        81,
+        "gx_handover_export",
+        json!({"path":source,"output_path":dir.path().join("近期.zip")}),
+    );
+    assert_eq!(retained["evidenceCount"], 32, "{retained}");
+    assert_eq!(retained["evictedRecords"], 2, "{retained}");
     let copy = dir.path().join("同内容副本.gxw");
     std::fs::copy(&source, &copy).unwrap();
     let backup = client.tool(
@@ -496,6 +523,11 @@ fn operator_approval_is_bound_and_consumed_on_loopback() {
 
 #[test]
 fn remote_run_checks_enablement_and_reads_the_simulated_contact() {
+    for fx in [false, true] {
+        check_loopback_status(fx);
+    }
+}
+fn check_loopback_status(fx: bool) {
     use std::io::Read;
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     tcp.set_nonblocking(true).unwrap();
@@ -503,8 +535,11 @@ fn remote_run_checks_enablement_and_reads_the_simulated_contact() {
     let allow = format!("tcp://127.0.0.1:{port}");
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("run.json");
-    let operation = json!({"tool":"plc_remote_control","host":"127.0.0.1",
+    let mut operation = json!({"tool":"plc_remote_control","host":"127.0.0.1",
         "port":port,"transport":"tcp","action":"run"});
+    if fx {
+        operation["cpu"] = json!("FX3U");
+    }
     let arguments = json!({"port":port,"action":"run","confirm":true,"allow_write":true});
     std::fs::write(&file, operation.to_string()).unwrap();
     let mut disabled = Client::start_with(&[
@@ -522,6 +557,7 @@ fn remote_run_checks_enablement_and_reads_the_simulated_contact() {
         std::io::ErrorKind::WouldBlock
     );
     let mut enabled = Client::start_with(&[
+        ("GXWORKS2_MC_FX3U_ENDPOINTS", if fx { &allow } else { "" }),
         ("GXWORKS2_PLC_ALLOWLIST", &allow),
         ("GXWORKS2_PLC_REMOTE_CONTROL", "1"),
         ("GXWORKS2_PLC_APPROVAL_FILE", file.to_str().unwrap()),
@@ -548,7 +584,12 @@ fn remote_run_checks_enablement_and_reads_the_simulated_contact() {
             .unwrap();
         let mut read = [0; 21];
         stream.read_exact(&mut read).unwrap();
-        assert_eq!(&read[11..], &[1, 4, 1, 0, 0, 0, 0, 0x91, 1, 0]);
+        let expected = if fx {
+            [1, 4, 1, 0, 0x40, 0x1f, 0, 0x90, 1, 0]
+        } else {
+            [1, 4, 1, 0, 0, 0, 0, 0x91, 1, 0]
+        };
+        assert_eq!(&read[11..], &expected);
         stream
             .write_all(&[0xd0, 0, 0, 0xff, 0xff, 3, 0, 3, 0, 0, 0, 0])
             .unwrap();
@@ -556,8 +597,13 @@ fn remote_run_checks_enablement_and_reads_the_simulated_contact() {
     let result = enabled.tool(1, "plc_remote_control", arguments.clone());
     peer.join().unwrap();
     assert_eq!(result["end_code"], 0, "{result}");
-    assert_eq!(result["verified"]["sm0"], 0, "{result}");
-    assert_eq!(result["verified"]["state"], "STOP or switch in STOP");
+    if fx {
+        assert_eq!(result["verified"]["device"], "M8000", "{result}");
+        assert_eq!(result["verified"]["state"], "STOP");
+    } else {
+        assert_eq!(result["verified"]["sm0"], 0, "{result}");
+        assert_eq!(result["verified"]["state"], "unknown");
+    }
     assert!(!file.exists());
     assert_eq!(
         enabled.tool(2, "plc_remote_control", arguments)["ok"],
@@ -974,6 +1020,8 @@ fn compile_save_reopen_over_stdio() {
         assert!(!invalid_target.exists());
 
         let condition_file = tmp.path().join("定向修改转移.gxw");
+        let diagnostic=core.tool(51,"gx_diagnose_output",json!({"path":out,"program":"Block.Program.pou","device":"M20","snapshot":{"S20":1,"X2":0,"M20":0}}));
+        assert_eq!(diagnostic["status"], "blocked", "{diagnostic}");
         let chart = core.tool(10, "gx_project_read", json!({"path":out}));
         assert_eq!(
             chart["sourceSha256"],
@@ -1003,6 +1051,25 @@ fn compile_save_reopen_over_stdio() {
         assert_eq!(std::fs::read(&out).unwrap(), original_gxw);
         let changed_conditions =
             gxw_reader::sfc::source(&program_bytes(&condition_file, "Block.Program.pou")).unwrap();
+        let impact = core.tool(
+            52,
+            "gx_change_impact",
+            json!({"before_path":out,"after_path":condition_file,"program":"Block.Program.pou"}),
+        );
+        assert_eq!(impact["transitionChanges"]["changed"], true, "{impact}");
+        let bundle = tmp.path().join("SFC交接.zip");
+        let export = core.tool(
+            53,
+            "gx_handover_export",
+            json!({"path":out,"program":"Block.Program.pou","output_path":bundle}),
+        );
+        assert_eq!(export["evidenceCount"], 2, "{export}");
+        let verified = core.tool(
+            54,
+            "gx_handover_verify",
+            json!({"path":bundle,"source_path":out}),
+        );
+        assert_eq!(verified["sourceMatch"], true, "{verified}");
         assert_eq!(changed_conditions.header, baseline_block.header);
         assert_eq!(changed_conditions.graph, baseline_block.graph);
         assert_eq!(changed_conditions.cache, baseline_block.cache);
