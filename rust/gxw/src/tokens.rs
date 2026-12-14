@@ -221,7 +221,7 @@ fn il(insts: &[Inst]) -> String {
 }
 fn devices(insts: &[Inst]) -> Vec<String> {
     static PAT: OnceLock<regex::Regex> = OnceLock::new();
-    let re = PAT.get_or_init(|| regex::Regex::new(r"^(?:K[1-8])?(?:[XYBW]|SB|SW|DX|DY|ZR|[A-Z]{1,3})[0-9A-F]+(?:\.[0-9A-F])?(?:[ZV][0-7])?$").unwrap());
+    let re = PAT.get_or_init(|| regex::Regex::new(r"^(?:K[1-8])?(?:[XYBWMLFVSDRZTC]|SB|SW|DX|DY|ZR|SM|SD|ST[NSC]|[TC][NSC])[0-9A-F]+(?:\.[0-9A-F])?(?:[ZV][0-7])?$").unwrap());
     let mut found = std::collections::HashSet::new();
     insts
         .iter()
@@ -229,6 +229,23 @@ fn devices(insts: &[Inst]) -> Vec<String> {
         .filter(|s| re.is_match(s) && found.insert(s.as_str()))
         .cloned()
         .collect()
+}
+#[test]
+fn constants_and_leading_comments() {
+    let ins = Inst {
+        name: "MOV".into(),
+        operands: ["K100", "H00FF", "H1A", "K4M10", "D9Z0", "Y17", "W1C"]
+            .map(String::from)
+            .to_vec(),
+        comment: String::new(),
+    };
+    assert_eq!(devices(&[ins]), ["K4M10", "D9Z0", "Y17", "W1C"]);
+    let stream = [
+        6, 0x82, 2, 0xd6, 0xd0, 6, 3, 0, 3, 4, 0x90, 4, 4, 3, 0x34, 3,
+    ];
+    let report = decode_tokens(&stream, "FX3U", "gb18030");
+    assert_eq!(report["decoded"], true);
+    assert!(report["il"].as_str().unwrap().contains("中"));
 }
 pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Option<String>) {
     let cpu = cpu.to_ascii_uppercase();
@@ -242,6 +259,7 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
         &tables().0
     };
     let mut out: Vec<Inst> = vec![];
+    let mut leading = String::new();
     let mut pos = 0;
     while pos < stream.len() {
         let n = stream[pos] as usize;
@@ -264,7 +282,7 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
             out.push(Inst {
                 name: name.clone(),
                 operands,
-                comment: String::new(),
+                comment: std::mem::take(&mut leading),
             });
             continue;
         }
@@ -278,13 +296,14 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
                     Some("comment cannot be decoded with the project code page".into()),
                 );
             };
-            let Some(last) = out.last_mut() else {
-                return (out, pos, Some("comment without an instruction".into()));
-            };
-            if !last.comment.is_empty() {
-                last.comment.push(' ');
+            let comment = out
+                .last_mut()
+                .map(|i| &mut i.comment)
+                .unwrap_or(&mut leading);
+            if !comment.is_empty() {
+                comment.push(' ');
             }
-            last.comment.push_str(&text);
+            comment.push_str(&text);
             pos += n;
             continue;
         }
@@ -299,6 +318,9 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
             pos,
             Some(format!("unknown record at {pos:#x} (bytes {bytes})")),
         );
+    }
+    if !leading.is_empty() {
+        return (out, pos, Some("comment without an instruction".into()));
     }
     let stop = (!out
         .iter()

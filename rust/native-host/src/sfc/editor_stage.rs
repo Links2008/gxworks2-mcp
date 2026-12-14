@@ -92,7 +92,9 @@ fn rebuild(raw: &[u8], plan: &Value, graph: &[u8], encoding: &str) -> Result<Vec
     let seed = sha(raw);
     let numbers = plan["actionNumbers"].as_array().ok_or("缺少动作清单")?;
     let bodies = plan["bodies"].as_array().ok_or("缺少程序体")?;
-    let (actions, transitions) = bodies.split_at(numbers.len());
+    let (actions, transitions) = bodies
+        .split_at_checked(numbers.len())
+        .ok_or("动作清单与程序体数量不一致")?;
     word(&mut out, actions.len());
     for (i, row) in actions.iter().enumerate() {
         identifier(&mut out, &seed, "zoom", i);
@@ -110,7 +112,14 @@ fn rebuild(raw: &[u8], plan: &Value, graph: &[u8], encoding: &str) -> Result<Vec
     word(&mut out, transitions.len());
     for (i, row) in transitions.iter().enumerate() {
         identifier(&mut out, &seed, "transition", i);
-        word(&mut out, i);
+        let id = row["number"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or("转移编号无效")?;
+        if row["kind"] != "transition" || usize::from(id) != i {
+            return Err("转移登记与图形顺序不一致".into());
+        }
+        word(&mut out, usize::from(id));
         child(&mut out, &byte_field(&row["body"])?);
     }
     out.extend_from_slice(&src.tail);
@@ -160,7 +169,12 @@ pub(super) fn stage(
             } else {
                 byte_field(&Value::from(SCAN))?
             };
-            Some(rebuild(&raw, &blocks[index], &tokens, &source.encoding)?)
+            Some(rebuild(
+                &raw,
+                blocks.get(index).ok_or("SFC 重建块缺失")?,
+                &tokens,
+                &source.encoding,
+            )?)
         } else {
             None
         };

@@ -38,14 +38,27 @@ fn number(value: &Value, key: &str) -> Result<u16> {
         .ok_or_else(|| format!("无效字段 {key}"))
 }
 fn output(input: &[u8], len: usize) -> Result<Vec<u8>> {
-    if len > 65536 {
+    if len > 65536 || len > input.len() {
         return Err("原生返回尺寸超界".into());
     }
     Ok(input[..len].to_vec())
 }
-fn replace(buffer: &mut [u8], bytes: &[u8]) {
+fn replace(buffer: &mut [u8], bytes: &[u8]) -> Result<()> {
+    if bytes.len() > buffer.len() {
+        return Err("SFC 写入超过缓冲区".into());
+    }
     buffer.fill(0);
     buffer[..bytes.len()].copy_from_slice(bytes);
+    Ok(())
+}
+#[test]
+fn bounded_native_copy() {
+    let mut b = [9; 3];
+    assert!(replace(&mut b, &[0; 4]).is_err());
+    assert_eq!(b, [9; 3]);
+    assert!(output(&b, 4).is_err());
+    replace(&mut b, &[1, 2]).unwrap();
+    assert_eq!(b, [1, 2, 0]);
 }
 fn encode(lib: &Library, p: P, buffer: &mut [u8]) -> Result<Vec<u8>> {
     let f = export!(lib,ConvertSFCToPcode,P,P,*mut u32,*mut u32=>u32);
@@ -347,7 +360,7 @@ pub fn run(
         let mut r = 0;
         code("InitializeCm", unsafe { init(p, &mut r) }, r)?;
         if let Some(tokens) = block.get("tokens") {
-            replace(&mut storage[7], &bytes(tokens)?);
+            replace(&mut storage[7], &bytes(tokens)?)?;
             code("DecodeSource", unsafe { decode(p, pointers[7], &mut r) }, r)?;
         } else {
             let symbols = block["symbols"].as_array().ok_or("缺少图形")?;
@@ -363,7 +376,7 @@ pub fn run(
         let bodies = block["bodies"].as_array().ok_or("缺少程序体")?;
         for row in bodies {
             let token = bytes(&row["body"])?;
-            replace(&mut storage[5], &token);
+            replace(&mut storage[5], &token)?;
             let f = match row["kind"].as_str() {
                 Some("action") => write_action,
                 Some("transition") => write_cond,
@@ -390,7 +403,7 @@ pub fn run(
         )?;
         let compiled = encode(&lib, p, &mut storage[7])?;
         code("ClearForReadback", unsafe { init(p, &mut r) }, r)?;
-        replace(&mut storage[7], &compiled);
+        replace(&mut storage[7], &compiled)?;
         code(
             "DecodeCompiled",
             unsafe { decode(p, pointers[7], &mut r) },

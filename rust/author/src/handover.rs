@@ -257,7 +257,9 @@ fn unpack(bytes: &[u8]) -> Res<BTreeMap<String, Vec<u8>>> {
                     == bytes.len()
         })
         .ok_or("invalid ZIP end record")?;
-    if u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]) != 10 || z.len() != FILES.len() {
+    if usize::from(u16::from_le_bytes([bytes[end + 10], bytes[end + 11]])) != FILES.len()
+        || z.len() != FILES.len()
+    {
         return Err("资料文件缺失、重复或包含未知路径".into());
     }
     let mut names = BTreeSet::new();
@@ -294,6 +296,7 @@ fn unpack(bytes: &[u8]) -> Res<BTreeMap<String, Vec<u8>>> {
 }
 pub fn verify(ws: &Workspace, path: &str, name: &str) -> Res<Value> {
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    workspace::regular(&path)?;
     let mut bytes = Vec::new();
     fs::File::open(&path)
         .map_err(|e| e.to_string())?
@@ -311,7 +314,7 @@ pub fn verify(ws: &Workspace, path: &str, name: &str) -> Res<Value> {
     let records = evidence.as_array().ok_or("invalid evidence")?;
     let hashes = manifest["files"]
         .as_object()
-        .filter(|v| v.len() == 9)
+        .filter(|v| v.len() + 1 == FILES.len())
         .ok_or("invalid manifest file list")?;
     for (k, v) in files.iter().filter(|(k, _)| k.as_str() != MANIFEST) {
         if hashes.get(k).and_then(Value::as_str) != Some(&digest(v)) {
@@ -344,7 +347,7 @@ pub fn verify(ws: &Workspace, path: &str, name: &str) -> Res<Value> {
         matched = Some(manifest["cpu"] == cpu && hash == sha);
         current = json!({"project":name,"cpu":cpu,"programSha256":sha})
     }
-    let mut result = json!({"ok":matched!=Some(false),"status":if matched==Some(false){"workspace_mismatch"}else{"verified"},"path":path,"sha256":digest(&bytes),"checkedFiles":10,"integrityVerified":true,"project":manifest["project"],"cpu":manifest["cpu"],"programSha256":hash,"evidenceCount":records.len(),"evictedRecords":manifest["evictedRecords"].as_u64().unwrap_or(0),"workspaceMatch":matched,"workspaceVersion":current,"signatureVerified":false,"programMatchVerified":false,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false,"acceptance":"待评定"});
+    let mut result = json!({"ok":matched!=Some(false),"status":if matched==Some(false){"workspace_mismatch"}else{"verified"},"path":path,"sha256":digest(&bytes),"checkedFiles":FILES.len(),"integrityVerified":true,"project":manifest["project"],"cpu":manifest["cpu"],"programSha256":hash,"evidenceCount":records.len(),"evictedRecords":manifest["evictedRecords"].as_u64().unwrap_or(0),"workspaceMatch":matched,"workspaceVersion":current,"signatureVerified":false,"programMatchVerified":false,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false,"acceptance":"待评定"});
     if let Some(source) = info.get("sourceGxw") {
         if !source["block"]
             .as_str()

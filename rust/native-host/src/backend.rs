@@ -31,11 +31,58 @@ pub(crate) fn use_editor(root: &Path) -> Result<bool> {
 }
 
 #[cfg(windows)]
+#[test]
+fn rejects_unsafe_names() {
+    let dir = Path::new("C:/test");
+    for n in [
+        "CON", "com2.txt", "LPT1", "abc.", "abc ", "bad|", "a:b", "bad?", "x*", "..", "NUL",
+    ] {
+        assert!(editor_path(dir, n).is_err(), "{n}");
+    }
+    assert!(editor_path(dir, &"长".repeat(200)).is_err());
+    assert!(editor_path(dir, "装配线").is_ok());
+}
+#[cfg(windows)]
+fn editor_path(dir: &Path, name: &str) -> Result<std::path::PathBuf> {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|p| {
+        stem.strip_prefix(p).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    if name.trim().is_empty()
+        || name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"/\:"*?<>|"#.contains(c))
+        || reserved
+    {
+        return Err("工程名不是有效的 Windows 文件名，已拒绝自动重命名".into());
+    }
+    let copy = dir.join(format!("{name}.gxw"));
+    if copy.to_string_lossy().encode_utf16().count() > 196 {
+        return Err("编辑器临时路径超过 196 字符，请缩短工程名称或临时目录".into());
+    }
+    Ok(copy)
+}
+#[cfg(windows)]
 pub(crate) fn compile(
     root: &Path,
     staged: &Path,
     saved: &Path,
     sfc: bool,
+    rebuild_all: bool,
     log: &mut Value,
 ) -> Result<()> {
     let start = std::time::Instant::now();
@@ -45,20 +92,17 @@ pub(crate) fn compile(
         return Err("隔离编辑器自检与安装不匹配".into());
     }
     log["backend"] = json!("isolated-editor");
-    log["editorFingerprint"] = status["editorFingerprint"].clone();
     log["directBridgeUsed"] = json!(false);
     log["workspaceVersion"] = status["editorVersion"].clone();
     log["stage"] = json!("editor-compile");
     let local = staged.parent().ok_or("缺少临时目录")?.join("editor");
     fs::create_dir(&local).map_err(|e| e.to_string())?;
+    // GD2 derives the internal .prj registration from the file stem on save.
     let project = gxw_reader::project::Project::open(staged.to_str().ok_or("临时路径无效")?)?;
-    if project.name.is_empty() || project.name.contains(['/', '\\', ':', '"', '\0']) {
-        return Err("编辑器工程名称无效".into());
-    }
-    let copy = local.join(format!("{}.gxw", project.name));
+    let copy = editor_path(&local, &project.name)?;
     fs::copy(staged, &copy).map_err(|e| e.to_string())?;
     log["first"] = json!({});
-    desktop.pass(root, &copy, sfc, true, &mut log["first"])?;
+    desktop.pass(root, &copy, sfc, true, rebuild_all, &mut log["first"])?;
     fs::copy(&copy, saved).map_err(|e| e.to_string())?;
     log["checkStatus"] = json!("accepted");
     log["saveStatus"] = json!("saved");
@@ -68,7 +112,7 @@ pub(crate) fn compile(
     let second = saved.with_file_name("reopened.gxw");
     fs::write(&second, &bytes).map_err(|e| e.to_string())?;
     log["reopen"] = json!({});
-    desktop.pass(root, &second, sfc, false, &mut log["reopen"])?;
+    desktop.pass(root, &second, sfc, false, false, &mut log["reopen"])?;
     if fs::read(second).map_err(|e| e.to_string())? != bytes
         || fs::read(saved).map_err(|e| e.to_string())? != bytes
     {
@@ -82,7 +126,7 @@ pub(crate) fn compile(
     Ok(())
 }
 #[cfg(not(windows))]
-pub(crate) fn compile(_: &Path, _: &Path, _: &Path, _: bool, _: &mut Value) -> Result<()> {
+pub(crate) fn compile(_: &Path, _: &Path, _: &Path, _: bool, _: bool, _: &mut Value) -> Result<()> {
     Err("隔离编辑器需要 Windows".into())
 }
 

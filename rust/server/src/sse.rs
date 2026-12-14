@@ -29,21 +29,21 @@ struct Sessions {
 }
 impl Sessions {
     fn accepts(&self, headers: &HeaderMap) -> bool {
-        let valid = [
-            format!("127.0.0.1:{}", self.port),
-            format!("localhost:{}", self.port),
-        ];
-        let host_ok = headers
-            .get("host")
-            .and_then(|s| s.to_str().ok())
-            .is_some_and(|h| valid.iter().any(|v| v == h));
-        let origin_ok = headers.get("origin").is_none_or(|o| {
-            o.to_str()
-                .ok()
-                .is_some_and(|o| valid.iter().any(|v| o == format!("http://{v}")))
-        });
-        host_ok && origin_ok
+        accepts(self.port, headers)
     }
+}
+fn accepts(port: u16, headers: &HeaderMap) -> bool {
+    let valid = [format!("127.0.0.1:{}", port), format!("localhost:{}", port)];
+    let host_ok = headers
+        .get("host")
+        .and_then(|s| s.to_str().ok())
+        .is_some_and(|h| valid.iter().any(|v| v == h));
+    let origin_ok = headers.get("origin").is_none_or(|o| {
+        o.to_str()
+            .ok()
+            .is_some_and(|o| valid.iter().any(|v| o == format!("http://{v}")))
+    });
+    host_ok && origin_ok
 }
 struct Lease(Uuid, Sessions);
 impl Drop for Lease {
@@ -153,9 +153,17 @@ pub async fn run(port: u16) -> std::io::Result<()> {
 }
 
 async fn bounded_request(
+    State(port): State<u16>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    let headers = request.headers();
+    if headers.get_all("host").iter().count() != 1
+        || headers.get_all("origin").iter().count() > 1
+        || !accepts(port, headers)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if request.method() != axum::http::Method::POST {
         return next.run(request).await;
     }
@@ -199,6 +207,6 @@ pub async fn run_streamable(port: u16) -> std::io::Result<()> {
     );
     let app = Router::new()
         .route_service("/mcp", service)
-        .layer(axum::middleware::from_fn(bounded_request));
+        .layer(axum::middleware::from_fn_with_state(port, bounded_request));
     axum::serve(listener, app).await
 }

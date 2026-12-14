@@ -229,7 +229,14 @@ fn one(root: &Path, dir: &Path, case: &str, digest: &str, run: bool, log: &mut V
     // No document supplied by the caller can reach the editor.
     let desktop = editor::Desktop::new(false)?;
     log["first"] = json!({});
-    desktop.pass(root, &input, sfc, true, &mut log["first"])?;
+    desktop.pass(
+        root,
+        &input,
+        sfc,
+        true,
+        sfc && case != "S6B",
+        &mut log["first"],
+    )?;
     let (after, output) = inspect(&input, case)?;
     if expect != after {
         return Err("source_or_topology_changed");
@@ -259,7 +266,7 @@ fn one(root: &Path, dir: &Path, case: &str, digest: &str, run: bool, log: &mut V
     let second = tmp.path().join(format!("R{case}.gxw"));
     fs::write(&second, &saved).map_err(|_| "copy_saved")?;
     log["reopen"] = json!({});
-    desktop.pass(root, &second, sfc, false, &mut log["reopen"])?;
+    desktop.pass(root, &second, sfc, false, false, &mut log["reopen"])?;
     if fs::read(&second).map_err(|_| "reopen_read")? != saved {
         return Err("reopen_mutated_copy");
     }
@@ -358,7 +365,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("测试期间安装环境变化，请重测".into());
         }
-        editor::record_success(&current)?;
+        editor::record_success(&current, &result["cases"])?;
         result["summary"]["editorBackendVerified"] = json!(true);
     }
     result["feedbackUrl"] = json!(

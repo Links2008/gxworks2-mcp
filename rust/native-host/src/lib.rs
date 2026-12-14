@@ -48,6 +48,7 @@ pub fn installation_report(explicit: &str) -> Value {
 
 pub fn installation_status() -> Value {
     let mut status = installation_report("");
+    status.as_object_mut().unwrap().remove("editorFingerprint");
     status["ready"] = json!(status["compileBackend"] != "unavailable");
     status
 }
@@ -148,7 +149,7 @@ fn ladder(
         let editor = backend::use_editor(&installed)?;
         if editor {
             project::verify_editor_access(&input)?;
-            backend::compile(&installed, &input, &saved, false, report)?;
+            backend::compile(&installed, &input, &saved, false, false, report)?;
         } else {
             report["backend"] = json!("direct-dll");
             let built = runtime::call(

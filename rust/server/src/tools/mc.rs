@@ -165,13 +165,38 @@ fn probe_with(args: &Value, allowed: &str) -> Value {
     report
 }
 
-fn fx3u_endpoint(args: &Value) -> bool {
+fn parse_profiles(config: &str) -> Result<Vec<String>, String> {
+    config.split(',').map(|entry|{
+        let invalid="GXWORKS2_MC_FX3U_ENDPOINTS 格式无效，请使用逗号分隔的 tcp://IPv4:端口 或 udp://IPv4:端口";
+        let (protocol,endpoint)=entry.trim().split_once("://").ok_or(invalid)?;
+        let endpoint=endpoint.parse::<std::net::SocketAddrV4>().map_err(|_|invalid)?;
+        let protocol=protocol.to_ascii_lowercase();
+        let uri=format!("{protocol}://{endpoint}");
+        super::approval::allowed(&endpoint.ip().to_string(),endpoint.port(),&protocol,&uri).map_err(|_|invalid)?;
+        Ok(uri)
+    }).collect()
+}
+fn profiles() -> Result<Vec<String>, String> {
+    match std::env::var("GXWORKS2_MC_FX3U_ENDPOINTS") {
+        Ok(value) => parse_profiles(&value),
+        Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
+        Err(_) => Err("GXWORKS2_MC_FX3U_ENDPOINTS 编码无效".into()),
+    }
+}
+pub(crate) fn profile_status() -> Value {
+    match profiles() {
+        Ok(entries) => {
+            json!({"valid":true,"fx3uEndpoints":entries.len(),"setting":"GXWORKS2_MC_FX3U_ENDPOINTS","fxXYRadix":8,"defaultXYRadix":16})
+        }
+        Err(error) => json!({"valid":false,"error":error}),
+    }
+}
+fn fx3u_endpoint(args: &Value) -> Result<bool, String> {
     let host = args["host"].as_str().unwrap_or("127.0.0.1").trim();
     let transport = args["transport"].as_str().unwrap_or("tcp").trim();
     let port = args["port"].as_u64().unwrap_or(5000);
     let key = format!("{transport}://{host}:{port}");
-    std::env::var("GXWORKS2_MC_FX3U_ENDPOINTS")
-        .is_ok_and(|list| list.split(',').any(|s| s.trim().eq_ignore_ascii_case(&key)))
+    Ok(profiles()?.iter().any(|s| s.eq_ignore_ascii_case(&key)))
 }
 fn address(text: &str, fx: bool) -> Result<Value, String> {
     let v = super::device::describe_profile(&json!({"device":text}), fx)?;
@@ -303,9 +328,10 @@ fn read_with(args: &Value, allowed: &str) -> Value {
     let mut reads = json!({});
     let mut run = || -> Result<(), String> {
         let devices = args["devices"].as_str().ok_or("devices must be a string")?;
+        let fx = fx3u_endpoint(args)?;
         let mut connection = endpoint(args, 3.0, allowed)?.connect()?;
         for spec in devices.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            let (device, count) = range(spec, fx3u_endpoint(args))?;
+            let (device, count) = range(spec, fx)?;
             let values = read_range(&mut connection, &device, count)?;
             let hex = if device["kind"] == "word" {
                 json!(
@@ -470,7 +496,11 @@ pub fn operator_command(tool: &str, args: &Value) -> Value {
     let mut op = json!({"tool":tool,"host":args["host"].as_str().unwrap_or("127.0.0.1").trim(),
         "port":args.get("port").cloned().unwrap_or(json!(5000)),
         "transport":args["transport"].as_str().unwrap_or("tcp").trim().to_lowercase()});
-    if fx3u_endpoint(args) {
+    let fx = match fx3u_endpoint(args) {
+        Ok(v) => v,
+        Err(e) => return json!({"ok":false,"error":e,"written":0}),
+    };
+    if fx {
         op["cpu"] = json!("FX3U");
     }
     let cmd = match ApprovedCommand::parse(tool, args, &mut op) {
@@ -537,6 +567,15 @@ mod tests {
 
     #[test]
     fn fx_io_is_octal_and_stn_is_word() {
+        for invalid in [
+            "",
+            "tcp://127.0.0.1:0",
+            "127.0.0.1:5000",
+            "udp://127.0.0.1:5000,broken",
+            "http://127.0.0.1:1",
+        ] {
+            assert!(parse_profiles(invalid).is_err());
+        }
         assert_eq!(address("X10", true).unwrap()["index"], 8);
         assert_eq!(address("X10", false).unwrap()["index"], 16);
         assert!(address("Y08", true).is_err());

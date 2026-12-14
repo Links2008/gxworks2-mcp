@@ -103,7 +103,7 @@ fn environment() -> Result<Value, String> {
     let workspace = gx_author::current_workspace()?;
     Ok(
         json!({"ok":true,"toolProfile":"core","workspace":workspace.root,
-        "offline":{"read":true,"preview":true},"nativeCompile":native,"simulator":simulator}),
+        "offline":{"read":true,"preview":true},"nativeCompile":native,"simulator":simulator,"mcAddressing":tools::mc::profile_status()}),
     )
 }
 

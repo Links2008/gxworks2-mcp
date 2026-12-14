@@ -146,6 +146,39 @@ fn registered_engine(actual: &Path) -> bool {
         return false;
     };
     for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+        for (key, field) in [
+            (
+                r"SOFTWARE\MITSUBISHI\SWnDN-GPPW2\CurrentVersion",
+                "InstallPath",
+            ),
+            (r"SOFTWARE\MITSUBISHI\SWnDN-GPPW2\App", "File Location"),
+        ] {
+            if let Ok(value) = hklm
+                .open_subkey_with_flags(key, KEY_READ | view)
+                .and_then(|k| k.get_value::<String, _>(field))
+            {
+                let path = PathBuf::from(value.trim().trim_matches('"'));
+                let dir = if path
+                    .file_name()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("GD2.exe"))
+                {
+                    path.parent().unwrap_or(&path)
+                } else {
+                    &path
+                };
+                if dir.is_absolute()
+                    && [dir.to_owned(), dir.join("GPPW2")].iter().any(|d| {
+                        d.join("GX Simulator2/FXCPU/FXSimRun2.exe")
+                            .canonicalize()
+                            .ok()
+                            .as_ref()
+                            == Some(&actual)
+                    })
+                {
+                    return true;
+                }
+            }
+        }
         let Ok(uninstall) = hklm.open_subkey_with_flags(
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
             KEY_READ | view,

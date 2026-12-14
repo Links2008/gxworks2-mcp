@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 
 mod approval;
 mod device;
-mod mc;
+pub(crate) mod mc;
 mod ports;
 mod serial;
 

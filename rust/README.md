@@ -6,12 +6,18 @@
 
 通过服务环境变量 `GXWORKS2_COMPILE_BACKEND` 显式选择 `direct-dll` 或 `isolated-editor`。编辑器操作可与已有 GD2 窗口共存，开始时须退出仿真器。安装根目录和 GPPW2 子目录均可用于 `GXWORKS2_INSTALL_ROOT`。编辑器另存限可编辑、Project.gd2 为空的受支持工程。编译结果以源文件比对、MAIN.res 校验及重开回执为准。1.615 与 1.635 尚待对应安装实测。[反馈兼容性问题](https://github.com/Links2008/gxworks2-mcp/issues/new)
 
+升级后须重新执行完整自检。记录由 Windows 当前用户保护，绑定安装目录、组件指纹、样本哈希和四项回执，仅用于兼容性判断。同一账户下能运行任意代码的程序仍可能干预本地记录。隔离编译期间请勿在其他 GX Works2 窗口修改全局转换选项。原生桥等待时间默认为 60 秒，可通过 `GXWORKS2_NATIVE_TIMEOUT_SECS` 设置为 5 至 300 秒。
+
+新建双块图形先转换已修改源码，再执行全部程序编译。定向修改保留单块转换，最终均对照独立生成的 MAIN.res 程序内容并重开核验。临时项目保留原工程名，遇到保留名、非法字符或过长路径时拒绝另存。
+
+仿真与编辑器分别核验。MX Component 只切换数据访问方式，编辑器四项自检不能证明仿真引擎兼容。
+
 ### 读回、诊断与验收
 
 - 多块混合工程按返回的清单指定完整的 `program`。对完整解码的 FX3U SFC 块，诊断只解释活动步和本块动作。影响分析另报 `transitionChanges`，跨块行为需人工复核。交接包的 `程序.il` 只用于阅读，原图步骤与转移在 `程序信息.json` 的 `sourceGxw.sfc` 中。
 - 诊断可传有符号 D 字。双字示例为 `{"snapshot":{"D0":-70000,"M20":0},"snapshot_types":{"D0":"int32"}}`，按低字在前拆分。证据只保留当前会话最近 32 条，导出时按源指纹与程序块筛选。`evictedRecords` 统计本会话累计淘汰量，重连前请导出。
 - Core 响应通过 `content[0].text` 返回一份 JSON，legacy 保留原有响应契约。HTTP POST 上限为 16 MiB。
-- 仅在确认端点型号后设置 `GXWORKS2_MC_FX3U_ENDPOINTS`，值为逗号分隔的完整 URI，例如 `tcp://127.0.0.1:5556`。匹配的端点按 FX 八进制解释 X/Y，运行状态回读 M8000，授权内容也需包含 `"cpu":"FX3U"`。此设置不授予写权限。未匹配时仅报告 SM0 原值，状态为 `unknown`。
+- 可从 `gx_workspace_status.mcAddressing` 检查配置。端点配置格式错误时拒绝按地址读写。仅在确认端点型号后设置 `GXWORKS2_MC_FX3U_ENDPOINTS`，值为逗号分隔的完整 URI，例如 `tcp://127.0.0.1:5556`。匹配的端点按 FX 八进制解释 X/Y，运行状态回读 M8000，授权内容也需包含 `"cpu":"FX3U"`。此设置不授予写权限。未匹配时仅报告 SM0 原值，状态为 `unknown`。
 
 ## 既有版本说明 0.2.0-alpha.3
 

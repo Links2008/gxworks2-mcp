@@ -1,4 +1,27 @@
 use super::*;
+#[test]
+#[ignore = "requires GXWORKS2_SFC_TEST_TEMPLATE"]
+fn edited_block_permits_only_the_compile_flag() {
+    let mut p = Project::open(&std::env::var("GXWORKS2_SFC_TEST_TEMPLATE").unwrap()).unwrap();
+    let entry = p
+        .entries
+        .iter()
+        .find(|e| e.name == "Block.Program.pou")
+        .unwrap()
+        .clone();
+    let mut before = p.payload(&entry).unwrap();
+    let at = source_encoded(&before, &p.encoding).unwrap().header.len() - 4;
+    before[at..at + 4].fill(0);
+    let mut after = before.clone();
+    after[at] = 1;
+    assert!(only_conversion_flag(&before, &after, &p.encoding));
+    assert!(!only_conversion_flag(&after, &before, &p.encoding));
+    after[at] = 2;
+    assert!(!only_conversion_flag(&before, &after, &p.encoding));
+    after[at] = 1;
+    after[at + 4] ^= 1;
+    assert!(!only_conversion_flag(&before, &after, &p.encoding));
+}
 fn example() -> Value {
     serde_json::from_str(include_str!("../tests/fixtures/native-sequence.json")).unwrap()
 }

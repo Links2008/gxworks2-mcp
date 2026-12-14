@@ -542,7 +542,8 @@ fn installation() -> Value {
     use winreg::{enums::*, RegKey};
     let mut dirs = vec![];
     if let Some(root) = std::env::var_os("GXWORKS2_INSTALL_ROOT") {
-        dirs.push(PathBuf::from(root).join("GPPW2"))
+        dirs.push(PathBuf::from(&root).join("GPPW2"));
+        dirs.push(PathBuf::from(root));
     }
     let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
     for access in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
@@ -612,12 +613,30 @@ fn paste(session: &Session, il: &str) -> Result<Value> {
         }
         std::ptr::copy_nonoverlapping(content.as_ptr(), dst, content.len());
         GlobalUnlock(h);
-        if OpenClipboard(session.frame.0) == 0 {
+        let owner = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if owner.is_null() || OpenClipboard(owner) == 0 {
+            if !owner.is_null() {
+                DestroyWindow(owner);
+            }
             windows_sys::Win32::Foundation::GlobalFree(h);
             return Err("剪贴板被占用".into());
         }
         let transferred = EmptyClipboard() != 0 && !SetClipboardData(13, h).is_null();
         CloseClipboard();
+        DestroyWindow(owner);
         if !transferred {
             windows_sys::Win32::Foundation::GlobalFree(h);
             return Err("剪贴板写入失败".into());

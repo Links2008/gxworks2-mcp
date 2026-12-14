@@ -383,6 +383,64 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
                 .or_insert(json!({"kind":"conservative_context"}));
         }
     }
+    // Step numbers are local to a chart. Follow both versions so removed
+    // branches and newly reachable actions both contribute retest candidates.
+    let chart = |name: &str| ws.snapshots.get(name).and_then(|s| s.chart.as_ref());
+    for (current, other) in [(chart(before), chart(after)), (chart(after), chart(before))] {
+        let Some(chart) = current else { continue };
+        let Some(edges) = chart["transitions"].as_array() else {
+            continue;
+        };
+        let mut reachable = BTreeSet::new();
+        let mut links: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for edge in edges {
+            let Some(from) = edge["source"].as_u64() else {
+                continue;
+            };
+            let to = edge["target"].as_u64();
+            if let Some(id) = to {
+                links.entry(from).or_default().push(id);
+            }
+            if !other
+                .and_then(|v| v["transitions"].as_array())
+                .is_some_and(|v| v.contains(edge))
+            {
+                reachable.insert(from);
+                reachable.extend(to);
+            }
+        }
+        let mut next: VecDeque<_> = reachable.iter().copied().collect();
+        while let Some(id) = next.pop_front() {
+            for &to in links.get(&id).into_iter().flatten() {
+                if reachable.insert(to) {
+                    next.push_back(to);
+                }
+            }
+        }
+        for step in chart["steps"].as_array().into_iter().flatten() {
+            if !step["number"]
+                .as_u64()
+                .is_some_and(|n| reachable.contains(&n))
+            {
+                continue;
+            }
+            let Some(state) = step["state"].as_str() else {
+                continue;
+            };
+            reasons
+                .entry(state.to_owned())
+                .or_insert(json!({"kind":"transition_reachability"}));
+            let action = il::parse(step["il"].as_str().unwrap_or(""))?;
+            for (device, sites) in usage(&action, false) {
+                if sites
+                    .iter()
+                    .any(|s| s["kind"].as_str().is_some_and(|s| s.contains('W')))
+                {
+                    graph.entry(state.to_owned()).or_default().insert(device);
+                }
+            }
+        }
+    }
     let mut queue: VecDeque<_> = reasons.keys().cloned().collect();
     while let Some(k) = queue.pop_front() {
         for dest in graph.get(&k).into_iter().flatten() {
@@ -468,7 +526,6 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     v["beforeProject"] = before.into();
     v["afterProject"] = after.into();
     v["cpuTypes"] = json!({"before":a_cpu,"after":b_cpu});
-    let chart = |name: &str| ws.snapshots.get(name).and_then(|s| s.chart.as_ref());
     if chart(before).is_some() || chart(after).is_some() {
         let links = |name: &str| chart(name).map(|v| &v["transitions"]);
         let changed = links(before) != links(after);

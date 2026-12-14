@@ -79,6 +79,10 @@ fn editor_real_generate() {
     let view = gxw_reader::sfc::read_project(output.to_str().unwrap()).unwrap();
     assert_eq!(view["topologyVerified"], true);
     assert_eq!(result["transitions"], 4);
+    assert_eq!(
+        result["nativeProjectCompile"]["first"]["commands"],
+        json!([1183, 1185])
+    );
     let mut edit = json!({"template_path":output,"path":tmp.path().join("again.gxw"),
         "confirm":true,"action_edit":{"block":"Block.Program.pou","action_number":20,
         "rungs":[{"out":"M86","logic":"X6"}]}});
@@ -90,4 +94,36 @@ fn editor_real_generate() {
     println!("{again}");
     assert_eq!(again["ok"], true);
     assert_eq!(again["unchangedBlocks"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "requires the two-block fixture and registered GX Works2"]
+fn editor_real_wide_jump() {
+    let samples = PathBuf::from(std::env::var_os("GXW_EDITOR_SAMPLES").unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let mut source = tmp.path().join("wide.gxw");
+    let spec = json!({"initial":"S0","steps":[
+        {"state":"S0","transitions":[{"to":"S300","when":"X0"},{"to":"S30","when":"X1"}]},
+        {"state":"S300","actions":[{"out":"Y0","logic":"X2"}],"transitions":[{"to":"S30","when":"X3"}]},
+        {"state":"S30","transitions":[{"to":"S0","when":"X4"}]}
+    ]});
+    let created = invoke(
+        "gx_sfc_write",
+        &json!({"path":source,"confirm":true,"template_path":samples.join("S2.gxw"),"spec":spec}),
+    );
+    assert_eq!(created["ok"], true, "{created}");
+    for state in ["S300", "S0"] {
+        let file = tmp.path().join(format!("to-{state}.gxw"));
+        let mut edit = json!({"template_path":source,"path":file,"confirm":true,"transition_edit":{
+            "block":"Block.Program.pou","transition_number":3,"to":state,"when":"X5"}});
+        let preview = gx_native_host::preview_sfc_write(&edit).unwrap();
+        edit["source_sha256"] = preview["sourceSha256"].clone();
+        edit["preview_id"] =
+            gx_native_host::sfc_preview_id(&edit, preview["sourceSha256"].as_str().unwrap()).into();
+        let saved = invoke("gx_sfc_write", &edit);
+        assert_eq!(saved["compiledReadback"], true, "{saved}");
+        assert_eq!(saved["transitionTargetAfter"], state);
+        assert_eq!(saved["nativeProjectCompile"]["reopenStatus"], "verified");
+        source = file;
+    }
 }

@@ -33,7 +33,7 @@ fn limit(cpu: &str, f: &str) -> Option<u64> {
         ("FX3G", "T") => 320,
         ("FX3U", "T") => 512,
         ("FX2N" | "FX3G" | "FX3U", "C") => 256,
-        ("FX2N" | "FX3G", "V" | "Z") => 8,
+        ("FX2N" | "FX3G" | "FX3U", "V" | "Z") => 8,
         ("FX3G", "R") => 24000,
         ("FX3U", "R") => 32768,
         ("Q" | "L" | "FX5U", "X" | "Y" | "M" | "L" | "R" | "S" | "B" | "W") => {
@@ -323,7 +323,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                     continue;
                 }
             }
-            let strict = matches!(profile, "FX2N" | "FX3G");
+            let strict = matches!(profile, "FX2N" | "FX3G") || matches!(f, "V" | "Z");
             match limit(profile, f) {
                 Some(max) if n >= max => issue(
                     &mut v,

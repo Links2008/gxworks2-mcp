@@ -25,29 +25,147 @@ fn receipt_path(root: &Path) -> Res<std::path::PathBuf> {
     let root = root.canonicalize().map_err(|_| "installation_root")?;
     let id = gxw_reader::project::sha(root.to_string_lossy().to_lowercase().as_bytes());
     Ok(std::path::PathBuf::from(home)
-        .join("GXWorks2-MCP/editor-v1")
+        .join("GXWorks2-MCP/editor-v2")
         .join(id))
 }
 
-pub(crate) fn verified(root: &Path, fingerprint: &str) -> bool {
-    receipt_path(root)
-        .ok()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .is_some_and(|s| s == fingerprint)
+// DPAPI protects integrity at rest for the current Windows account. This is
+// a compatibility receipt, not an authorization boundary against that account.
+fn protect(bytes: &[u8], seal: bool) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Security::Cryptography::*;
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len().try_into().map_err(|_| "receipt_size")?,
+        pbData: bytes.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    unsafe {
+        let ok = if seal {
+            CryptProtectData(
+                &input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
+        if ok == 0 || out.pbData.is_null() {
+            return Err("无法验证本用户的自检记录".into());
+        }
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        windows_sys::Win32::Foundation::LocalFree(out.pbData.cast());
+        Ok(v)
+    }
 }
-
-pub fn record_success(status: &Value) -> Result<(), String> {
-    if status["editorTestEligible"] != true || status["menuVerified"] != true {
-        return Err("不满足编辑器自检条件".into());
+fn regular_receipt(path: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    for item in path.ancestors().take(3) {
+        match fs::symlink_metadata(item) {
+            Ok(m)
+                if m.file_attributes() & 0x400 != 0
+                    || (item == path && (!m.is_file() || m.len() > 65536)) =>
+            {
+                return Err("自检记录路径不安全".into())
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+fn valid_cases(cases: &Value) -> bool {
+    let Some(rows) = cases.as_array() else {
+        return false;
+    };
+    let expected = [
+        (
+            "L",
+            "145a12ac7d8b38d6fafe35504dfbca9c4ab019ff254f489e018511f973e3ab78",
+            "modified_ladder_compiled",
+        ),
+        (
+            "S2",
+            "fa04d0b4061b171a8e8b2003508c27ed25adeb82015d62de0c036cb8149346fa",
+            "precompiled_resource_preserved",
+        ),
+        (
+            "S6",
+            "0ee9805faf2d623be678c28436db7daf3d78fbdbd772f6a528430581dbe77f29",
+            "precompiled_resource_preserved",
+        ),
+        (
+            "S6B",
+            "7e0bc2d06c77c42ee79af50f4e1535329de6b7e76ab263aa5fbd9aeb9eedb6b0",
+            "sfc_source_change_compiled",
+        ),
+    ];
+    rows.len() == expected.len()
+        && rows.iter().zip(expected).all(|(v, (label, hash, proof))| {
+            v["sample"] == label
+                && v["inputSha256"] == hash
+                && v["result"] == "editor_roundtrip_pass"
+                && v["compileProof"] == proof
+                && v["readVerified"] == true
+                && v["first"]["saveObserved"] == true
+                && v["first"]["conversionCommand"]
+                    == if matches!(label, "S2" | "S6") {
+                        1185
+                    } else {
+                        1183
+                    }
+                && ["first", "reopen"]
+                    .iter()
+                    .all(|key| v[*key]["checkNoErrors"] == true && v[*key]["exitCode"] == 0)
+        })
+}
+pub(crate) fn verified(root: &Path, fingerprint: &str) -> bool {
+    let Ok(path) = receipt_path(root) else {
+        return false;
+    };
+    if regular_receipt(&path).is_err() {
+        return false;
+    }
+    let Some(record) = fs::read(&path)
+        .ok()
+        .filter(|v| v.len() <= 65536)
+        .and_then(|v| protect(&v, false).ok())
+        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+    else {
+        return false;
+    };
+    record["version"] == 2
+        && record["install"] == path.file_name().unwrap().to_string_lossy().as_ref()
+        && record["fingerprint"] == fingerprint
+        && valid_cases(&record["cases"])
+}
+pub fn record_success(status: &Value, cases: &Value) -> Result<(), String> {
+    if status["editorTestEligible"] != true || status["menuVerified"] != true || !valid_cases(cases)
+    {
+        return Err("四项自检证据不完整".into());
     }
     let path = receipt_path(Path::new(status["root"].as_str().ok_or("安装目录缺失")?))?;
-    let fingerprint = status["editorFingerprint"]
-        .as_str()
-        .ok_or("编辑器指纹缺失")?;
+    regular_receipt(&path)?;
+    let data = json!({"version":2,"install":path.file_name().unwrap().to_string_lossy(),"fingerprint":status["editorFingerprint"].as_str().ok_or("缺少安装指纹")?,"cases":cases});
+    let bytes = protect(data.to_string().as_bytes(), true)?;
     let dir = path.parent().ok_or("自检目录缺失")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    regular_receipt(&path)?;
     let temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    fs::write(temp.path(), fingerprint).map_err(|e| e.to_string())?;
+    fs::write(temp.path(), bytes).map_err(|e| e.to_string())?;
     temp.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -125,11 +243,12 @@ fn norm(s: &str) -> String {
         .to_lowercase()
 }
 // Only use offline commands whose localized labels and numeric resource IDs agree.
-pub fn verified_menus(root: &Path) -> Vec<String> {
+pub fn verified_menus(root: &Path) -> (Vec<String>, Vec<String>) {
     let mut verified = Vec::new();
+    let mut skipped = Vec::new();
     unsafe {
         let Ok(files) = fs::read_dir(root.join("GPPW2")) else {
-            return verified;
+            return (verified, skipped);
         };
         for file in files.flatten() {
             let path = file.path();
@@ -149,36 +268,45 @@ pub fn verified_menus(root: &Path) -> Vec<String> {
                 LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
             );
             if lib.is_null() {
-                return vec![];
+                skipped.push(lang.to_owned());
+                continue;
             }
             let menu = LoadMenuW(lib, 128usize as *const u16);
-            let mut flags = 0;
+            let flags = menu_flags(menu);
             if !menu.is_null() {
-                for i in 0..GetMenuItemCount(menu) {
-                    let sub = GetSubMenu(menu, i);
-                    if sub.is_null() {
-                        continue;
-                    }
-                    for k in 0..GetMenuItemCount(sub) {
-                        let mut b = [0u16; 300];
-                        GetMenuStringW(sub, k as u32, b.as_mut_ptr(), 300, MF_BYPOSITION);
-                        let text = norm(&label(&b));
-                        flags |= menu_flag(GetMenuItemID(sub, k), &text);
-                    }
-                }
                 DestroyMenu(menu);
             }
             FreeLibrary(lib);
             if flags != 15 {
-                return vec![];
+                skipped.push(lang.to_owned());
+                continue;
             }
             verified.push(lang.to_owned());
         }
     }
     verified.sort();
-    verified
+    skipped.sort();
+    (verified, skipped)
 }
 
+unsafe fn menu_flags(menu: HMENU) -> u8 {
+    if menu.is_null() {
+        return 0;
+    }
+    let mut flags = 0;
+    for i in 0..GetMenuItemCount(menu) {
+        let sub = GetSubMenu(menu, i);
+        if sub.is_null() {
+            continue;
+        }
+        for k in 0..GetMenuItemCount(sub) {
+            let mut b = [0u16; 300];
+            GetMenuStringW(sub, k as u32, b.as_mut_ptr(), 300, MF_BYPOSITION);
+            flags |= menu_flag(GetMenuItemID(sub, k), &norm(&label(&b)));
+        }
+    }
+    flags
+}
 fn menu_flag(id: u32, name: &str) -> u8 {
     let name = name.trim_end_matches("...").trim_end_matches('…');
     match (id, name) {
@@ -246,12 +374,14 @@ impl Desktop {
         file: &Path,
         sfc: bool,
         save: bool,
+        rebuild_all: bool,
         log: &mut Value,
     ) -> Res<()> {
         available(self.allow_editor)?;
         let app = unsafe { self.start(root, file) }?;
         let began = Instant::now();
-        let mut result = app.inspect(file, sfc, save, log);
+        let require_menu = !verified_menus(root).1.is_empty();
+        let mut result = app.inspect(file, sfc, save, rebuild_all, require_menu, log);
         if let Err(err) = app.close(log) {
             log["cleanup"] = json!(err);
             if result.is_ok() {
@@ -480,6 +610,9 @@ impl App<'_> {
             log["settingsUnchanged"] = json!(true);
         } else if stage == "close"
             && (s.contains("部分处理未能正常结束")
+                || s.contains("一部の処理が正常に終了しませんでした")
+                || s.contains("部份處理未能正常結束")
+                || s.contains("일부 처리가 정상적으로 종료하지 않았습니다")
                 || s.contains("some operation ended incorrectly"))
         {
             log["exitWarning"] = json!(28379);
@@ -498,7 +631,15 @@ impl App<'_> {
         pause(360);
         Ok(())
     }
-    fn inspect(&self, file: &Path, sfc: bool, save: bool, log: &mut Value) -> Res<()> {
+    fn inspect(
+        &self,
+        file: &Path,
+        sfc: bool,
+        save: bool,
+        rebuild_all: bool,
+        require_menu: bool,
+        log: &mut Value,
+    ) -> Res<()> {
         log["stage"] = json!("open");
         let deadline = Instant::now() + Duration::from_secs(28);
         let h = loop {
@@ -527,26 +668,54 @@ impl App<'_> {
             pause(130);
         };
         log["opened"] = json!(true);
+        if require_menu && unsafe { menu_flags(GetMenu(h)) } != 15 {
+            return Err("active_menu_unverified");
+        }
         if save {
             log["stage"] = json!("convert");
             available(true)?;
-            self.post(
-                h,
-                WM_COMMAND,
-                if sfc && !self.desktop.allow_editor && file.file_stem().unwrap() != "S6B" {
-                    1185
-                } else {
-                    1183
-                },
-            )?;
-            log["conversionRequested"] = json!(true);
-            pause(1300);
-            let converted = Instant::now();
-            while !self.dialogs().is_empty() {
-                if converted.elapsed() > Duration::from_secs(10) {
-                    return Err("conversion_dialog");
+            // Materialize dirty source before rebuilding every program. On 1.620
+            // a rebuild alone may keep the previous MAIN.res for a new chart.
+            let commands: &[usize] = if rebuild_all { &[1183, 1185] } else { &[1183] };
+            log["commands"] = json!(commands);
+            for &command in commands {
+                self.post(h, WM_COMMAND, command)?;
+                log["conversionCommand"] = json!(command);
+                log["conversionRequested"] = json!(true);
+                let converted = Instant::now();
+                let mut idle = None;
+                loop {
+                    if converted.elapsed() > Duration::from_secs(45) {
+                        return Err("conversion_dialog");
+                    }
+                    if !self.owns(h) || !self.alive() {
+                        return Err("editor_closed");
+                    }
+                    let mut result = 0;
+                    if self.dialogs().is_empty()
+                        && unsafe {
+                            GetWindowLongW(h, GWL_STYLE) as u32 & WS_DISABLED == 0
+                                && SendMessageTimeoutW(
+                                    h,
+                                    WM_NULL,
+                                    0,
+                                    0,
+                                    SMTO_ABORTIFHUNG,
+                                    400,
+                                    &mut result,
+                                ) != 0
+                        }
+                    {
+                        if idle.get_or_insert_with(Instant::now).elapsed()
+                            >= Duration::from_millis(1500)
+                        {
+                            break;
+                        }
+                    } else {
+                        idle = None;
+                    }
+                    pause(200);
                 }
-                pause(200);
             }
         }
         log["stage"] = json!("program_check");
@@ -628,6 +797,29 @@ impl App<'_> {
                     }
                     break;
                 }
+                if [
+                    "发现错误",
+                    "个错误",
+                    "错误数",
+                    "个警告",
+                    "errors found",
+                    "error(s)",
+                    "warning(s)",
+                    "エラーがあり",
+                    "個錯誤",
+                    "오류가 있",
+                ]
+                .iter()
+                .any(|m| s.contains(m))
+                {
+                    log["checkFailure"] = json!(s.chars().take(512).collect::<String>());
+                    if self.button(answer, 1).is_ok() {
+                        self.click(answer, 1)?;
+                    } else if self.button(answer, 2).is_ok() {
+                        self.click(answer, 2)?;
+                    }
+                    return Err("program_check_failed");
+                }
                 // Progress and result windows can overlap. A progress label is not a verdict.
                 if !s.is_empty() {
                     log["pendingCheckDialog"] = json!(true);
@@ -659,7 +851,9 @@ impl App<'_> {
                 .and_then(|v| v.modified())
                 .map_err(|_| "metadata")?;
             self.post(h, WM_COMMAND, 1026)?;
-            let end = Instant::now() + Duration::from_secs(24);
+            let end = Instant::now() + Duration::from_secs(45);
+            let mut last = None;
+            let mut stable = Instant::now();
             loop {
                 if let Some(d) = self.dialogs().first() {
                     if !self.message(*d).is_empty() {
@@ -670,8 +864,19 @@ impl App<'_> {
                     .is_ok_and(|now| now != old)
                     && !text(h).is_empty()
                 {
-                    pause(650);
-                    break;
+                    let fingerprint = fs::metadata(file)
+                        .ok()
+                        .and_then(|m| Some((m.len(), m.modified().ok()?)));
+                    if fingerprint != last || fingerprint.is_none() {
+                        last = fingerprint;
+                        stable = Instant::now();
+                    } else if stable.elapsed() >= Duration::from_millis(850)
+                        && gxw_reader::project::Project::open(file.to_str().ok_or("path_encoding")?)
+                            .is_ok()
+                        && self.dialogs().is_empty()
+                    {
+                        break;
+                    }
                 }
                 if Instant::now() > end {
                     return Err("save_not_observed");
@@ -719,6 +924,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_plaintext_and_altered_receipts() {
+        let raw = b"fake-fingerprint";
+        assert!(protect(raw, false).is_err());
+        let mut sealed = protect(raw, true).unwrap();
+        assert_eq!(protect(&sealed, false).unwrap(), raw);
+        let last = sealed.len() - 1;
+        sealed[last] ^= 1;
+        assert!(protect(&sealed, false).is_err());
+        assert!(!valid_cases(&json!([{}, {}, {}, {}])));
+    }
+    #[test]
+    fn unknown_language_does_not_discard_other_resources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("GPPW2");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("GD2_RC_9876.dll"), b"not a menu").unwrap();
+        let (known, unknown) = verified_menus(tmp.path());
+        assert!(known.is_empty());
+        assert_eq!(unknown, ["9876"]);
+    }
+    #[test]
     fn localized_commands_require_the_right_id_and_caption() {
         assert_eq!(menu_flag(1026, &norm("上書き保存(&S)")), 1);
         assert_eq!(menu_flag(1124, &norm("程式檢查(&G)...")), 2);
@@ -748,7 +974,8 @@ mod tests {
         let desktop = Desktop::new(false).unwrap();
         let app = unsafe { desktop.start(&root, &observer) }.unwrap();
         let mut info = json!({});
-        app.inspect(&observer, false, false, &mut info).unwrap();
+        app.inspect(&observer, false, false, false, false, &mut info)
+            .unwrap();
         let frame = app.frame().unwrap();
         let title = text(frame);
         assert!(title.contains("observer.gxw"));

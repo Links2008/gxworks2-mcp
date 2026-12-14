@@ -118,11 +118,22 @@ pub fn read(path: &Path) -> Res<(Vec<Ins>, usize, Vec<Vec<String>>)> {
     } else if let Ok(s) = std::str::from_utf8(&raw) {
         s.trim_start_matches('\u{feff}').into()
     } else {
-        let (s, _, bad) = encoding_rs::SHIFT_JIS.decode(&raw);
-        if bad {
-            return Err("cannot decode program CSV".into());
+        let chinese =
+            encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(&raw);
+        let japanese =
+            encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(&raw);
+        let header = |s: &str, labels: &[&str]| {
+            s.lines()
+                .take(4)
+                .any(|line| labels.iter().take(3).all(|word| line.contains(word)))
+        };
+        match (chinese, japanese) {
+            (Some(zh), _) if header(&zh, &ZH) => zh.into_owned(),
+            (_, Some(ja)) if header(&ja, &JA) => ja.into_owned(),
+            (Some(s), None) | (None, Some(s)) => s.into_owned(),
+            (Some(a), Some(b)) if a == b => a.into_owned(),
+            _ => return Err("CSV 编码不明确，请另存为 UTF-8 或带 BOM 的 UTF-16".into()),
         }
-        s.into_owned()
     };
     let records = ReaderBuilder::new()
         .delimiter(b'\t')

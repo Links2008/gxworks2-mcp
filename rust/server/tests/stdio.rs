@@ -557,7 +557,10 @@ fn check_loopback_status(fx: bool) {
         std::io::ErrorKind::WouldBlock
     );
     let mut enabled = Client::start_with(&[
-        ("GXWORKS2_MC_FX3U_ENDPOINTS", if fx { &allow } else { "" }),
+        (
+            "GXWORKS2_MC_FX3U_ENDPOINTS",
+            if fx { &allow } else { "udp://127.0.0.1:5556" },
+        ),
         ("GXWORKS2_PLC_ALLOWLIST", &allow),
         ("GXWORKS2_PLC_REMOTE_CONTROL", "1"),
         ("GXWORKS2_PLC_APPROVAL_FILE", file.to_str().unwrap()),
@@ -1057,6 +1060,23 @@ fn compile_save_reopen_over_stdio() {
             json!({"before_path":out,"after_path":condition_file,"program":"Block.Program.pou"}),
         );
         assert_eq!(impact["transitionChanges"]["changed"], true, "{impact}");
+        for state in ["S0", "S20"] {
+            assert!(
+                impact["affectedSteps"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(state)),
+                "{impact}"
+            );
+        }
+        assert!(
+            impact["retestRecommendations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["kind"] == "sequence"),
+            "{impact}"
+        );
         let bundle = tmp.path().join("SFC交接.zip");
         let export = core.tool(
             53,

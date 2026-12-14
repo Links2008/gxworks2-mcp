@@ -469,6 +469,19 @@ fn body_source_preserved(original: &SfcSource, saved: &SfcSource, edit: &BodyEdi
     }
 }
 
+fn only_conversion_flag(before: &[u8], after: &[u8], encoding: &str) -> bool {
+    let Ok(source) = source_encoded(before, encoding) else {
+        return false;
+    };
+    let end = source.header.len();
+    end >= 4
+        && end <= before.len()
+        && before.len() == after.len()
+        && before[..end - 4] == after[..end - 4]
+        && before[end - 4..end] == [0; 4]
+        && after[end - 4..end] == [1, 0, 0, 0]
+        && before[end..] == after[end..]
+}
 fn select_body(
     sources: &BTreeMap<String, SfcSource>,
     a: &Value,
@@ -846,7 +859,14 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
             layout.as_ref(),
             &blocks,
         )?;
-        crate::backend::compile(&installed, &candidate, &output, true, failure_report)?;
+        crate::backend::compile(
+            &installed,
+            &candidate,
+            &output,
+            true,
+            edited_body.is_none(),
+            failure_report,
+        )?;
         None
     } else {
         editor_program = Vec::new();
@@ -936,7 +956,11 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         let raw = saved.payload(&entry)?;
         if let Some(staged) = &staged {
             let staged_raw = staged.get(&entry.id).ok_or("候选程序块缺失")?;
-            if &raw != staged_raw {
+            let modified =
+                layout.is_some() || edited_body.as_ref().is_some_and(|e| e.block == full);
+            if &raw != staged_raw
+                && !(modified && only_conversion_flag(staged_raw, &raw, &saved.encoding))
+            {
                 return Err(format!("编辑器保存的 {full} 与候选源码不符"));
             }
         }
@@ -944,7 +968,9 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         let selection = edited_body.as_ref().filter(|edit| edit.block == full);
         if editor && selection.is_some() {
             let end = actual.header.len();
-            if end == sources[&full].header.len() && actual.header[end - 4..] == [0, 0, 0, 0] {
+            if end == sources[&full].header.len()
+                && matches!(actual.header[end - 4..], [0, 0, 0, 0] | [1, 0, 0, 0])
+            {
                 actual.header[end - 4..].copy_from_slice(&sources[&full].header[end - 4..]);
             }
         }

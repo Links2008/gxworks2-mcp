@@ -343,6 +343,25 @@ pub(crate) fn verify_editor_access(path: &Path) -> Result<()> {
 pub fn verify_saved(candidate: &Path, saved: &Path) -> Result<(Vec<u8>, Vec<String>)> {
     verify_saved_mode(candidate, saved, false)
 }
+#[test]
+fn project_timestamp_follows_variable_fields() {
+    for name in ["", "装配工位 A"] {
+        let mut b = Vec::new();
+        for field in [name, "FX3U/FX3UC", "说明"] {
+            b.extend(((field.encode_utf16().count() + 1) as u32).to_le_bytes());
+            for c in field.encode_utf16().chain(Some(0)) {
+                b.extend(c.to_le_bytes());
+            }
+        }
+        let pos = b.len() + 22;
+        b.extend([0; 60]);
+        let mut after = b.clone();
+        after[pos + 15] = 1;
+        assert!(editor_metadata("工程.prj", &b, &after));
+        after[pos + 16] = 1;
+        assert!(!editor_metadata("工程.prj", &b, &after));
+    }
+}
 pub(crate) fn editor_metadata(name: &str, old: &[u8], new: &[u8]) -> bool {
     match name {
         "Gppw2.gpj" | "CallTree.dat" => true,
@@ -354,10 +373,18 @@ pub(crate) fn editor_metadata(name: &str, old: &[u8], new: &[u8]) -> bool {
                 && matches!((old[20], new[20]), (1, 2) | (2, 1))
         }
         _ if name.ends_with(".prj") => {
-            old.len() >= 76
+            let mut pos = 0;
+            for _ in 0..3 {
+                if gxw_reader::project::text_field(old, &mut pos, Some(8192)).is_err() {
+                    return false;
+                }
+            }
+            // Three counted strings, 22 fixed bytes, then a 16-byte SYSTEMTIME.
+            let start = pos + 22;
+            old.len() >= start + 16
                 && new.len() == old.len()
-                && old[..60] == new[..60]
-                && old[76..] == new[76..]
+                && old[..start] == new[..start]
+                && old[start + 16..] == new[start + 16..]
         }
         _ => false,
     }

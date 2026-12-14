@@ -8,7 +8,7 @@
 
 测试包在隔离桌面使用内置样本。1.620.0.1 已完成基准测试，1.635 和 1.615 仍待实测。测试结果不会自动启用对应版本的 DLL 编译接口。
 
-当前开发版 alpha.4 增加隔离编辑器编译后端。配套测试包的四项自检通过后，MCP 可用独立桌面的 GX Works2 编译副本、检查程序和重开核验。用 `gx_workspace_status` 查看实际选择的 `nativeCompile.compileBackend`。上方 alpha.3 测试包仅采集诊断，启用新后端需要配套的 alpha.4 自检程序。[自检和反馈方法](rust/compat/README.md#从自检到编译)
+当前开发版 alpha.4 增加隔离编辑器编译后端。升级后请重新运行配套的四项自检。通过后，MCP 可用独立桌面的 GX Works2 编译副本、检查程序和重开核验。运行期间请避免同时修改 GX Works2 全局转换选项。用 `gx_workspace_status` 查看实际选择的 `nativeCompile.compileBackend`。上方 alpha.3 测试包仅采集诊断。[自检和反馈方法](rust/compat/README.md#从自检到编译)
 
 > **升级提醒**　旧版生成或改接过跳转的 FX SFC 工程，请核对每个跳转指向的实际 S 状态号，尤其是初始步不为 S0 的块。升级后需重新预览，已有工程不会自动修复。
 

@@ -1,4 +1,4 @@
-先确定 PLC 型号、语言、输入输出、互锁和复位条件。需要地址规划、模式审查或工艺验收时，先用 gx_skill_list 和 gx_skill_read 读取对应工程指导。
+隔离编译须在本机完成四项自检，禁止伪造或复制自检记录。先确定 PLC 型号、语言、输入输出、互锁和复位条件。需要地址规划、模式审查或工艺验收时，先用 gx_skill_list 和 gx_skill_read 读取对应工程指导。
 
 FX3U/FX3UC 梯形图一次提交完整 il 或 rungs 给 gx_build_ladder。dry_run=true 可以检查编码、注释和串联触点数，按 start 与 limit 查看回路。确认后沿用同一输入，指定新 path 并生成。FX2N/FX3G 的基础校验和 CSV 使用 gx_program_prepare。结构化数据指令使用 instruction 与 operands。比较条件使用 compare，位宽为 16 或 32。
 

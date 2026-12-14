@@ -48,21 +48,37 @@ fn read_frame(
 ) -> std::io::Result<Vec<u8>> {
     let started = std::time::Instant::now();
     let mut buf = [0u8; 32];
-    let mut received = 0;
-    while received < 8 && started.elapsed().as_millis() < 1000 {
+    let mut frame = Vec::with_capacity(8);
+    let mut noise = None;
+    while started.elapsed().as_millis() < 1000 {
         let left = 1000u32
             .saturating_sub(started.elapsed().as_millis() as u32)
             .max(1);
-        let n = read(&mut buf[received..], left)?;
+        let n = read(&mut buf, left)?;
         if n == 0 {
-            break;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            continue;
         }
-        received += n;
-        if buf[0] != 2 {
-            break;
+        for &byte in &buf[..n] {
+            if byte == 0x15 {
+                return Ok(vec![byte]);
+            }
+            if byte == 2 {
+                frame.clear();
+            } else if frame.is_empty() {
+                noise = Some(byte);
+                continue;
+            }
+            frame.push(byte);
+            if frame.len() == 8 {
+                return Ok(frame);
+            }
         }
     }
-    Ok(buf[..received].to_vec())
+    if frame.is_empty() {
+        frame.extend(noise);
+    }
+    Ok(frame)
 }
 
 type ExchangeResult = Result<(Vec<u8>, Option<String>), (&'static str, std::io::Error)>;
@@ -284,7 +300,7 @@ mod tests {
     use super::*;
     #[test]
     fn fragmented_response_and_restore_warning() {
-        let mut parts = [&b"\x023"[..], &b"41"[..], &b"2\x03CD"[..]].into_iter();
+        let mut parts = [&b"\x00\x023"[..], &b""[..], &b"41"[..], &b"2\x03CD\x00"[..]].into_iter();
         let bytes = read_frame(|buf, _| {
             let part = parts.next().unwrap();
             buf[..part.len()].copy_from_slice(part);

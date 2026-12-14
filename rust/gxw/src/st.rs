@@ -123,9 +123,9 @@ fn patterns() -> &'static [Regex; 5] {
     static RES: OnceLock<[Regex; 5]> = OnceLock::new();
     RES.get_or_init(|| {
         [
-            Regex::new(r#"(?i)//|\(\*|/\*|['"]|(?:16|8|2)#[0-9a-f_]+|[\pL\pN_]+"#).unwrap(),
+            Regex::new(r#"(?i)//|\(\*|/\*|['"]|(?:t|time|ltime|d|date|tod|time_of_day|dt|date_and_time)#[+-]?[0-9][0-9a-z_.:-]*|(?:u?[sld]?int|bool|byte|[dl]?word|l?real)#(?:true|false|[+-]?(?:(?:16|8|2)#[0-9a-f_]+|[\d_]+(?:\.[\d_]+)?(?:e[+-]?\d+)?))|(?:16|8|2)#[0-9a-f_]+|[\pL\pN_]+"#).unwrap(),
             Regex::new(r"\(\*|\*\)").unwrap(),
-            Regex::new(r"/\*|\*/").unwrap(),
+            Regex::new(r"\*/").unwrap(),
             Regex::new(r"\$[^\r\n]|''|'").unwrap(),
             Regex::new(r#"\$[^\r\n]|""|""#).unwrap(),
         ]
@@ -142,8 +142,12 @@ pub fn identifier_hits(lines: &[&str], name: &str, mut hit: impl FnMut(usize, us
             column += line[offset..m.start()].chars().count();
             let token = m.as_str();
             match state {
-                1 | 2 => {
-                    if matches!(token, "(*" | "/*") {
+                2 => {
+                    state = 0;
+                    depth = 0;
+                }
+                1 => {
+                    if token == "(*" {
                         depth += 1
                     } else {
                         depth -= 1;
@@ -176,6 +180,24 @@ pub fn identifier_hits(lines: &[&str], name: &str, mut hit: impl FnMut(usize, us
             offset = m.end();
             column += token.chars().count();
         }
+        if matches!(state, 3 | 4) {
+            state = 0;
+        }
+    }
+}
+#[test]
+fn typed_literals_and_comment_boundaries() {
+    let lines = [
+        "/* 见 (* 说明 */ item := T#100ms;",
+        "(* (* item *) *) item := INT#10;",
+        "'unfinished",
+        "item := 16#FF;",
+        "/* /* */ item",
+    ];
+    for (name, count) in [("item", 4), ("T", 0), ("INT", 0), ("FF", 0)] {
+        let mut hits = vec![];
+        identifier_hits(&lines, name, |n, c| hits.push((n, c)));
+        assert_eq!(hits.len(), count, "{name} {hits:?}");
     }
 }
 pub(crate) struct Page {

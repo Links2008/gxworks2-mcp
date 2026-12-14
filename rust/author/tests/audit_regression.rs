@@ -19,6 +19,27 @@ fn zero_operands_label_and_case_round_trip() {
 }
 
 #[test]
+fn csv_headers_and_index_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("codes.csv");
+    let il = parse_il("LD X0\nOUT Y0\nEND").unwrap();
+    for (locale, encoding) in [("zh", encoding_rs::GB18030), ("ja", encoding_rs::SHIFT_JIS)] {
+        let b = gx_author::csvio::encode(&il, "MAIN", "FX3U", locale).unwrap();
+        let (s, _, bad) = encoding_rs::UTF_16LE.decode(&b);
+        assert!(!bad);
+        let (raw, _, bad) = encoding.encode(&s);
+        assert!(!bad);
+        std::fs::write(&path, &raw).unwrap();
+        let decoded = gx_author::csvio::read(&path).unwrap().0;
+        assert_eq!(decoded[1].body(), "OUT Y0");
+    }
+    for reg in ["Z99", "V20"] {
+        let p = parse_il(&format!("LD X0\nMOV K0 {reg}\nEND")).unwrap();
+        assert_eq!(validate_instructions(&p, "FX3U")["ok"], false);
+    }
+}
+
+#[test]
 fn missing_targets_return_an_error() {
     for op in [
         "CJ", "CJP", "SCJ", "JMP", "CALL", "CALLP", "STL", "LD", "LDD=",
@@ -82,6 +103,30 @@ fn impact_groups_hexadecimal_registers_without_staging_a_project() {
     assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
 }
 
+#[test]
+fn transition_only_changes_report_steps_and_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = gx_author::Workspace::new(dir.path());
+    for (name, condition) in [("before", "LD X0"), ("after", "LD X1")] {
+        ws.bind_snapshot(name,gx_author::workspace::ProgramSnapshot{
+            cpu:"FX3U".into(),instructions:parse_il("STL S0\nSTL S300\nLD X5\nOUT Y0\nRET\nEND").unwrap(),
+            comments:Default::default(),chart:Some(json!({"steps":[{"number":0,"state":"S0","il":""},{"number":1,"state":"S300","il":"LD X5\nOUT Y0"}],
+            "transitions":[{"source":0,"transition":0,"target":1,"whenIl":condition}]}))
+        });
+    }
+    let v = ws
+        .call(
+            "gx_change_impact",
+            &json!({"before_name":"before","after_name":"after"}),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(v["affectedSteps"], json!(["S0", "S300"]), "{v}");
+    assert_eq!(v["affectedOutputs"], json!(["Y0"]));
+    assert_eq!(v["codeChanged"], true);
+    assert_eq!(v["analysisComplete"], false);
+    assert!(v["retestRecommendations"].as_array().unwrap().len() >= 2);
+}
 #[test]
 fn snapshot_word_pair_and_grouped_writes() {
     let dir = tempfile::tempdir().unwrap();

@@ -196,7 +196,41 @@ pub(crate) fn compiler_lock() -> Result<fs::File> {
     Ok(lock)
 }
 
+#[cfg(windows)]
+fn child_job(child: &std::process::Child) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let handle = OwnedHandle::from_raw_handle(job);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job, child.as_raw_handle()) == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(handle)
+    }
+}
 pub fn call(root: &Path, request: &Value) -> Result<Value> {
+    let seconds = match env::var("GXWORKS2_NATIVE_TIMEOUT_SECS") {
+        Ok(v) => v
+            .parse::<u64>()
+            .ok()
+            .filter(|s| (5..=300).contains(s))
+            .ok_or("GXWORKS2_NATIVE_TIMEOUT_SECS 应为 5 至 300 秒")?,
+        Err(env::VarError::NotPresent) => 60,
+        Err(_) => return Err("原生编译超时配置编码无效".into()),
+    };
     let status = preflight(root.to_str().ok_or("安装路径无效")?);
     let profile = status["matchedProfile"]
         .as_str()
@@ -240,6 +274,15 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
                 dll_dir.display()
             )
         })?;
+    #[cfg(windows)]
+    let job = match child_job(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("原生进程隔离失败 {e}"));
+        }
+    };
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -257,7 +300,7 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < Duration::from_secs(15) => {
+            Ok(None) if started.elapsed() < Duration::from_secs(seconds) => {
                 thread::sleep(Duration::from_millis(10))
             }
             outcome => {
@@ -267,6 +310,18 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
             }
         }
     };
+    #[cfg(windows)]
+    drop(job);
+    let drain = Instant::now();
+    while !(send.is_finished() && capture.is_finished() && errors.is_finished()) {
+        if drain.elapsed() > Duration::from_secs(3) {
+            let cleanup = request["projectDirectory"]
+                .as_str()
+                .map_or(Ok(()), |d| cleanup_worker(Path::new(d), pid));
+            return finish(Err("原生进程管道关闭超时".into()), cleanup);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     let written = send.join();
     let output = capture.join();
     let stderr = errors.join();

@@ -267,12 +267,6 @@ pub fn editor_candidate(
     let size = reader.u()?;
     let start = reader.pos + 16;
     reader.take(size)?;
-    if let Some(tokens) = graph {
-        if tokens.len() != src.graph.len() {
-            return Err("跳转的图形编码长度改变".into());
-        }
-        out[start..start + tokens.len()].copy_from_slice(tokens);
-    }
     if let Some(bytes) = body {
         let zoom = if action {
             let target = src.actions.get(&number).ok_or("动作编号缺失")?;
@@ -326,6 +320,18 @@ pub fn editor_candidate(
         out[at + 4..at + 8].copy_from_slice(&size);
         out[at + 8..at + 12].copy_from_slice(&size);
         out.splice(at + 28..at + 8 + old, bytes.iter().copied());
+    }
+    // Child offsets use the old frame. Resize the graph only after the child edit.
+    if let Some(tokens) = graph {
+        if tokens.len() > 65530 {
+            return Err("图形编码超界".into());
+        }
+        let len = u32::try_from(16 + tokens.len() + src.cache.len()).map_err(|_| "图形区域超界")?;
+        for pos in [start - 20, start - 16] {
+            out[pos..pos + 4].copy_from_slice(&len.to_le_bytes());
+        }
+        out[start - 4..start].copy_from_slice(&((tokens.len() + 4) as u32).to_le_bytes());
+        out.splice(start..start + src.graph.len(), tokens.iter().copied());
     }
     if block_with_encoding(&out, encoding)?["topologyVerified"] != true {
         return Err("修改后拓扑无效".into());
@@ -680,11 +686,17 @@ pub fn retarget_jump_encoded(
     }
     let number = u16::try_from(new_state).map_err(|_| "目标状态号超界")?;
     let width = operand.len() - 3;
-    if width == 1 && number > u16::from(u8::MAX) {
-        return Err("目标步引用超出当前跳转的编码宽度".into());
+    if !matches!(width, 1 | 2) {
+        return Err("跳转编码宽度无效".into());
     }
     let mut graph = src.graph.clone();
-    graph[operand.start + 2..operand.end - 1].copy_from_slice(&number.to_le_bytes()[..width]);
+    let [low, high] = number.to_le_bytes();
+    let code = graph[operand.start + 1];
+    if high != 0 {
+        graph.splice(operand, [5, code, low, high, 5]);
+    } else {
+        graph.splice(operand, [4, code, low, 4]);
+    }
     Ok(RetargetedJump {
         previous_state,
         new_state,

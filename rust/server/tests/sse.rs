@@ -117,6 +117,11 @@ fn streamable_http_initializes_and_lists_the_tools() {
             .unwrap(),
     );
 
+    let mut refused = connect(port);
+    write!(refused,"POST /mcp HTTP/1.0\r\nHost: localhost:{port}\r\nOrigin: https://untrusted.invalid\r\nContent-Length: 16777217\r\n\r\n").unwrap();
+    let mut status = String::new();
+    BufReader::new(refused).read_line(&mut status).unwrap();
+    assert!(status.contains("403"), "{status}");
     let mut oversized = connect(port);
     write!(
         oversized,

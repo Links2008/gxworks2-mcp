@@ -36,7 +36,7 @@ fn normalize(path: PathBuf) -> PathBuf {
             }
         }
     }
-    path
+    dir.to_owned()
 }
 
 fn complete_root(path: &Path) -> bool {
@@ -274,13 +274,13 @@ fn scan(root: &Path) -> Value {
     let ready = profile.is_some();
     let eligible = consistent && registered && probe.is_some();
     #[cfg(windows)]
-    let menus = if eligible {
+    let (menus, skipped) = if eligible {
         crate::editor::verified_menus(root)
     } else {
-        vec![]
+        (vec![], vec![])
     };
     #[cfg(not(windows))]
-    let menus: Vec<String> = vec![];
+    let (menus, skipped): (Vec<String>, Vec<String>) = (vec![], vec![]);
     let resources: Vec<_> = menus
         .iter()
         .map(|code| {
@@ -295,13 +295,26 @@ fn scan(root: &Path) -> Value {
             json!([code, hashes])
         })
         .collect();
+    let skipped_hashes: Vec<_> = skipped
+        .iter()
+        .map(|code| {
+            let path = root.join(format!("GPPW2/GD2_RC_{code}.dll"));
+            json!([
+                code,
+                fs::read(path)
+                    .ok()
+                    .map(|bytes| gxw_reader::project::sha(&bytes))
+            ])
+        })
+        .collect();
     let fingerprints: Vec<_> = libraries.iter().map(|row| &row["actualSha256"]).collect();
     let fingerprint = gxw_reader::project::sha(
         json!([
-            "editor-v1",
+            "editor-v2",
             editor_hash,
             editor_version,
             fingerprints,
+            skipped_hashes,
             resources
         ])
         .to_string()
@@ -325,7 +338,7 @@ fn scan(root: &Path) -> Value {
         "editorVersion":editor_version,"editorSha256":editor_hash,"registered":registered,"editorProfile":probe,
         "componentsConsistent":consistent,"editorTestEligible":eligible,"mode":mode,
         "editorFingerprint":fingerprint,"verifiedMenuCodePages":menus,"menuVerified":!menus.is_empty(),
-        "editorReady":editor_ready,"directDllReady":ready,
+        "unverifiedMenuCodePages":skipped,"editorReady":editor_ready,"directDllReady":ready,
         "capabilities":{"offlineRead":true,"offlinePreview":true,"ladderSourceCopy":true,"nativeCompile":ready || editor_ready,
             "editorLadder":editor_ready,"editorSfcEdit":editor_ready,
             "nativeSfcSave":ready||editor_ready,"editorRoundTripTest":eligible},"adapter":profile.map(|p|p.adapter),
@@ -415,7 +428,7 @@ pub(crate) fn portable(explicit: &str) -> Value {
     for item in &mut reports {
         let root = item["root"].as_str().map(PathBuf::from);
         item["simulator"] = simulator_report(root.as_deref());
-        for key in ["root", "candidates", "error"] {
+        for key in ["root", "candidates", "error", "editorFingerprint"] {
             item.as_object_mut().unwrap().remove(key);
         }
         if item["ready"] != true {
@@ -444,6 +457,7 @@ mod tests {
         for name in ["GPPW2", "DNaviZero", "Easysocket"] {
             fs::create_dir(dir.path().join(name)).unwrap();
         }
+        assert_eq!(normalize(dir.path().join("GD2.exe")), dir.path());
         let exe = dir.path().join("GPPW2/GD2.exe");
         fs::write(&exe, b"fixture").unwrap();
         assert_eq!(normalize(exe), dir.path());
