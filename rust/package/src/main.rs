@@ -24,6 +24,7 @@ fn dependency_notices(repo: &Path) -> Result<std::collections::BTreeMap<String, 
     let mut packages = std::collections::BTreeMap::new();
     for (name, target) in [
         ("server", "x86_64-pc-windows-msvc"),
+        ("native-host", "x86_64-pc-windows-msvc"),
         ("native-bridge", "i686-pc-windows-msvc"),
         ("simulator", "i686-pc-windows-msvc"),
     ] {
@@ -90,6 +91,7 @@ fn stage_archive(
     main: &Path,
     bridge: &Path,
     simulator: &Path,
+    diagnostic: &Path,
     target: &Path,
     notices: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<NamedTempFile> {
@@ -108,6 +110,7 @@ fn stage_archive(
         add(&mut zip, "gxworks2-mcp.exe", main)?;
         add(&mut zip, "gxworks2-native-bridge.exe", bridge)?;
         add(&mut zip, "gxworks2-simulator-worker.exe", simulator)?;
+        add(&mut zip, "gxworks2-diagnose.exe", diagnostic)?;
         add(&mut zip, "LICENSE", &repo.join("LICENSE"))?;
         add(&mut zip, "README.md", &repo.join("rust/README.md"))?;
         add(
@@ -210,6 +213,12 @@ fn run_cargo(
             cmd.args(["--ignored", "--exact"]);
         } else if native_cases || gxw_cases || stdio_native {
             cmd.arg("--include-ignored");
+            if native_cases && env::var_os("GXW_MULTIBLOCK_SAMPLE").is_none() {
+                cmd.args(["--skip", "existing_multi_block_"]);
+            }
+            if native_cases && env::var_os("GXW_EMPTY_CHARTS").is_none() {
+                cmd.args(["--skip", "populate_native_charts"]);
+            }
         }
         cmd.arg("--test-threads=1");
     }
@@ -287,6 +296,16 @@ fn release(repo: &Path, target: &Path) -> Result<()> {
         &["build", "--release"],
         None,
     )?;
+    run_cargo(
+        repo,
+        &build_dir,
+        "native-host",
+        x64,
+        &["build", "--release", "--bin", "gxworks2-diagnose"],
+        None,
+    )?;
+    let diagnostic = build_dir.join(x64).join("release/gxworks2-diagnose.exe");
+    check_machine(&diagnostic, 0x8664)?;
     let main = build_dir.join(x64).join("release/gxworks2-mcp.exe");
     let bridge = build_dir
         .join(x86)
@@ -297,7 +316,14 @@ fn release(repo: &Path, target: &Path) -> Result<()> {
     check_machine(&main, 0x8664)?;
     check_machine(&bridge, 0x014c)?;
     check_machine(&worker, 0x014c)?;
-    let mut staged = stage_archive(&main, &bridge, &worker, target, &dependency_notices(repo)?)?;
+    let mut staged = stage_archive(
+        &main,
+        &bridge,
+        &worker,
+        &diagnostic,
+        target,
+        &dependency_notices(repo)?,
+    )?;
     let unpacked = tempfile::Builder::new()
         .prefix("ZIP 解压验收 ")
         .tempdir_in(&build_dir)?;
@@ -307,12 +333,22 @@ fn release(repo: &Path, target: &Path) -> Result<()> {
             "gxworks2-mcp.exe",
             "gxworks2-native-bridge.exe",
             "gxworks2-simulator-worker.exe",
+            "gxworks2-diagnose.exe",
         ] {
             io::copy(
                 &mut zip.by_name(name)?,
                 &mut fs::File::create_new(unpacked.path().join(name))?,
             )?;
         }
+    }
+    let diagnosis = std::process::Command::new(unpacked.path().join("gxworks2-diagnose.exe"))
+        .arg("--stdout")
+        .output()?;
+    if !diagnosis.status.success()
+        || serde_json::from_slice::<serde_json::Value>(&diagnosis.stdout)?["nativeProcessCount"]
+            != 0
+    {
+        return Err("diagnostic smoke test failed".into());
     }
     eprintln!("Testing the extracted release executables");
     run_cargo(
@@ -352,8 +388,17 @@ fn main() -> Result<()> {
         .unwrap()
         .parent()
         .unwrap();
-    stage_archive(main, bridge, simulator, target, &dependency_notices(repo)?)?
-        .persist_noclobber(target)?;
+    let diagnostic = main.with_file_name("gxworks2-diagnose.exe");
+    check_machine(&diagnostic, 0x8664)?;
+    stage_archive(
+        main,
+        bridge,
+        simulator,
+        &diagnostic,
+        target,
+        &dependency_notices(repo)?,
+    )?
+    .persist_noclobber(target)?;
     Ok(())
 }
 
@@ -368,13 +413,13 @@ mod tests {
         let out = d.path().join("demo.zip");
         fs::write(&a, b"main").unwrap();
         fs::write(&b, b"bridge").unwrap();
-        stage_archive(&a, &b, &b, &out, &Default::default())
+        stage_archive(&a, &b, &b, &a, &out, &Default::default())
             .unwrap()
             .persist_noclobber(&out)
             .unwrap();
         let first = fs::read(&out).unwrap();
         assert!(
-            stage_archive(&b, &a, &b, &out, &Default::default())
+            stage_archive(&b, &a, &b, &a, &out, &Default::default())
                 .unwrap()
                 .persist_noclobber(&out)
                 .is_err()

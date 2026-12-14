@@ -534,16 +534,79 @@ pub fn retarget_jump(
         graph,
     })
 }
-pub fn read_project(path: &str) -> Result<Value> {
-    let start = Instant::now();
-    read_open(Project::open(path)?, start)
+
+// MAIN.tsk is the task's ordered program list. XML row order and names are not execution order.
+fn task_names(raw: &[u8]) -> Result<Vec<String>> {
+    let mut r = Reader::new(raw);
+    r.name()?;
+    r.name()?;
+    r.take(42)?;
+    if r.name()? != "TRUE" || r.name()? != "0" {
+        return Err("未核验的 MAIN 任务模式".into());
+    }
+    r.expect(31)?;
+    r.expect(0)?;
+    let mut names = Vec::new();
+    let mut unique = BTreeSet::new();
+    for _ in 0..r.count()? {
+        let stem = r.name()?;
+        if stem.is_empty() || !unique.insert(stem.to_lowercase()) {
+            return Err("任务块名缺失或重复".into());
+        }
+        r.expect(1)?;
+        if !r.name()?.is_empty() {
+            return Err("未知任务块附加信息".into());
+        }
+        names.push(format!("{stem}.Program.pou"));
+    }
+    if r.pos != raw.len() || names.is_empty() {
+        return Err("MAIN 任务清单不完整".into());
+    }
+    Ok(names)
+}
+pub fn task_order(p: &mut Project) -> Result<Vec<String>> {
+    let tasks: Vec<_> = p
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && e.kind() == "task")
+        .cloned()
+        .collect();
+    let [task] = tasks.as_slice() else {
+        return Err("需要唯一 MAIN 任务".into());
+    };
+    if task.name != "MAIN.tsk" || !p.permissions()?.contains(&task.id) {
+        return Err("MAIN 任务不可读".into());
+    }
+    let names = task_names(&p.payload(task)?)?;
+    let active: Vec<_> = p
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && e.kind() == "pou")
+        .collect();
+    if active.len() != names.len()
+        || active.iter().map(|e| &e.name).collect::<BTreeSet<_>>() != names.iter().collect()
+    {
+        return Err("MAIN 任务与程序登记不一致".into());
+    }
+    Ok(names)
 }
 
-pub(crate) fn read_open(mut p: Project, start: Instant) -> Result<Value> {
+pub fn read_project(path: &str) -> Result<Value> {
+    let start = Instant::now();
+    read_details(Project::open(path)?, start, false)
+}
+
+pub(crate) fn read_open(p: Project, start: Instant) -> Result<Value> {
+    read_details(p, start, true)
+}
+
+// Legacy callers rely on the original JSON and entry order. Only the core view adds task metadata.
+fn read_details(mut p: Project, start: Instant, detailed: bool) -> Result<Value> {
     if p.cpu != "FX3U/FX3UC" {
         return Err("原生 SFC 读回目前核验 FX3U/FX3UC".into());
     }
     let permits = p.permissions()?;
+    let order = detailed.then(|| task_order(&mut p));
     let mut blocks = vec![];
     for e in p
         .entries
@@ -560,6 +623,14 @@ pub(crate) fn read_open(mut p: Project, start: Instant) -> Result<Value> {
         blocks.push(match result {
             Ok(mut v) => {
                 v["name"] = json!(e.name);
+                if detailed {
+                    v["registrationId"] = json!(e.id);
+                    v["blockType"] = json!(if v["scanBlock"] == true {
+                        "scan"
+                    } else {
+                        "chart"
+                    });
+                }
                 v["decoded"] = json!(v["sourceReadback"] != false);
                 v
             }
@@ -569,18 +640,68 @@ pub(crate) fn read_open(mut p: Project, start: Instant) -> Result<Value> {
     if blocks.is_empty() {
         return Err("未发现可完整读取的原生 SFC 程序块".into());
     }
+    if let Some(Ok(names)) = &order {
+        for b in &mut blocks {
+            b["taskIndex"] = json!(names.iter().position(|n| b["name"] == *n));
+        }
+        blocks.sort_by_key(|b| b["taskIndex"].as_u64());
+    }
     let complete = blocks.iter().all(|b| b["decoded"] == true);
-    Ok(
-        json!({"ok":complete,"path":p.path,"cpu":p.cpu,"representation":"native-sfc-graph","blocks":blocks,
+    let mut result = json!({"ok":complete,"path":p.path,"cpu":p.cpu,"representation":"native-sfc-graph",
         "sourceReadback":complete,"computerUseCalls":0,"nativeProcessCount":0,"topologyVerified":blocks.iter().all(|b|b["topologyVerified"]==true),
-        "runnable":false,"physicalPlcVerified":false,"readMs":start.elapsed().as_secs_f64()*1000.}),
-    )
+        "runnable":false,"physicalPlcVerified":false,"readMs":start.elapsed().as_secs_f64()*1000.});
+    if let Some(order) = order {
+        result["blockCount"] = json!(blocks.len());
+        result["orderVerified"] = json!(order.is_ok());
+        result["taskOrder"] = json!(order.as_ref().ok());
+        result["orderError"] = json!(order.as_ref().err());
+        result["readStatus"] = json!(if complete {
+            "complete"
+        } else if blocks.iter().any(|b| b["decoded"] == true) {
+            "partial"
+        } else {
+            "unreadable"
+        });
+    }
+    result["blocks"] = Value::Array(blocks);
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn task_order_uses_registration_not_lexical_sort() {
+        fn text(s: &str) -> Vec<u8> {
+            let words: Vec<_> = s.encode_utf16().chain(Some(0)).collect();
+            let mut out = (words.len() as u32).to_le_bytes().to_vec();
+            for word in words {
+                out.extend(word.to_le_bytes());
+            }
+            out
+        }
+        let mut task = [text(""), text(""), vec![0; 42], text("TRUE"), text("0")].concat();
+        for word in [31u32, 0, 2] {
+            task.extend(word.to_le_bytes());
+        }
+        for name in ["Z", "A"] {
+            task.extend(text(name));
+            task.extend(1u32.to_le_bytes());
+            task.extend(text(""));
+        }
+        assert_eq!(
+            task_names(&task).unwrap(),
+            ["Z.Program.pou", "A.Program.pou"]
+        );
+        assert!(task_names(&task[..task.len() - 1]).is_err());
+        let mut duplicate = task.clone();
+        let pos = duplicate.len() - 14;
+        duplicate[pos] = b'z';
+        assert!(task_names(&duplicate).is_err());
+        task.push(0);
+        assert!(task_names(&task).is_err());
+    }
     #[test]
     fn action_decode_keeps_registered_child_boundaries() {
         let action = SfcAction {

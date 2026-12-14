@@ -19,8 +19,16 @@ use tempfile::{NamedTempFile, TempDir};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+pub fn sfc_preview_id(a: &Value, source: &str) -> String {
+    sfc::preview_id(a, source)
+}
+
 pub fn preview_sfc_write(args: &Value) -> Result<Value> {
     sfc::preview_write(args)
+}
+
+pub fn portable_diagnostic(root: &str) -> Value {
+    runtime::portable(root)
 }
 
 pub fn installation_status() -> Value {

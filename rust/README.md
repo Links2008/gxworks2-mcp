@@ -1,5 +1,12 @@
 # GX Works2 MCP for Windows · Rust
 
+## 本地候选版 0.2.0-alpha.3-local.1
+
+- 现有 FX3U SFC 工程按 MAIN.tsk 顺序逐块读取。原生定向另存已在 GX Works2 1.620.0.1 的 2–6 块样本验证，第二块为连续扫描块。使用核心档位的 gx_sfc_write 先预览，再沿用 source_sha256、preview_id、完整修改参数并传入 confirm=true、dry_run=false 和新 path。单次仅支持一个已有动作或转移条件。跳转改接和 spec 生成仍限已验证双块。多块模板创建、任意增删及跨块跳转尚未开放。
+- 用 gx_gxw_capabilities 传 path 和 native_sfc_preflight=true。canEdit 对应定向另存，canGenerate 对应双块模板生成。多块工程的 template.ready=false 可与 existing.ready=true 并存。taskIndex 从零开始。
+- 双击 gxworks2-diagnose.exe 将在同目录写入脱敏 JSON，或把工程副本拖到 EXE 上附加匿名块计数和拓扑状态。可用 --root 指定安装根目录，--stdout 输出 JSON，--output 指定尚不存在的 JSON 文件。诊断不启动 GX Works2，不写工程，不上传数据。ready 表示组件组匹配，不证明具体工程已编译。
+- 1.615、1.635 仅提供版本识别与指纹诊断，尚未开放原生编译。未知组件组合仍允许离线读取。多套安装请指定 GXWORKS2_INSTALL_ROOT。不要替换 DLL 或关闭校验。
+
 ## 运行
 
 将 ZIP 完整解压到一个目录。MCP 客户端使用 stdio 启动 `gxworks2-mcp.exe`，参数留空。请将配置中的路径换成实际位置。
@@ -38,7 +45,7 @@
 - Q03UDV/Q06UDV 的 ST 正文、标识符和行级比较使用 `gx_gxw_st_read`、`gx_gxw_st_compare`。连续取页沿用相同参数，回传 `nextCursor`。
 - FX3U/FX3UC 梯形图用 `gx_build_ladder(dry_run=true)` 预览回路并检查源码编码。用 `start`、`limit` 查看后续回路，最长串联触点数用于定位拥挤回路。提交同一份 `il` 或 `rungs`、新的 `path` 和 `confirm=true` 可原生编译、检查并独立重开。FX2N、FX3G 的校验及 CSV 交付使用 `gx_program_prepare`。
 - 原生 SFC 先把 `spec` 交给 `gx_sfc_preview`，查看 Mermaid 流程图、每步动作、转移顺序和跳转。确认后把同一份 `spec` 交给 `gx_sfc_write`，指定兼容模板和新的 `path`。动作说明保存在预览的 `actionNotes` 和保存回执的 `reviewNotes`，供审阅与交接使用。
-- 修改兼容的 FX3U/FX3UC 双块 SFC 工程时，`gx_sfc_write` 的 `action_edit` 可以替换一个已有动作的回路。按 `gx_sfc_read` 的结果填写完整 `block`、`action_number` 和替换用 `rungs`。目标动作须有独立的原生子对象。GX Works2 1.620.0.1 编译整个工程后，工具核对动作登记、SFC 图形、其余动作与转移条件及另一程序块，再独立重开另存的副本。
+- 修改兼容的 FX3U/FX3UC SFC 工程时，`gx_sfc_write` 的 `action_edit` 可以替换一个已有动作的回路。按 `gx_sfc_read` 的结果填写完整 `block`、`action_number` 和替换用 `rungs`。目标动作须有独立的原生子对象。GX Works2 1.620.0.1 编译整个工程后，工具核对动作登记、SFC 图形、其余动作与转移条件及所有非目标程序块，再独立重开另存的副本。
 - 修改已有 SFC 转移条件时，使用 `gx_sfc_write` 的 `transition_edit`。从 `gx_sfc_read` 获取完整的 `block` 和 `transitions` 中的 `transition` 编号，并以 `transition_number` 传入，`when` 填完整的新条件。原生编译另存后核对图形、连接、动作和其他转移条件。连续扫描块可以使用 `action_edit`。
 - 修改已有单目标跳转时，从 `gx_sfc_read` 获取转移编号，并用 `transition_edit.to` 填同块已登记的目标状态，如 `S20`。只填 `to` 会沿用原条件。也可同时填写 `when`，将目标和条件一起编译另存。
 - `gx_sfc_read` 分别报告 SFC 拓扑与源码读回状态。遇到有完整帧但无法识别的动作或条件时，仍返回可核对的拓扑，`bodyRead` 记录部分指令、停止偏移、原因和原始动作或条件的 SHA-256。停止偏移以该动作或条件正文为起点。

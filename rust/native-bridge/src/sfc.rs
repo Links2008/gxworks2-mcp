@@ -252,8 +252,28 @@ pub fn run(
     request: &Value,
 ) -> Result<Value> {
     let blocks = request["blocks"].as_array().ok_or("缺少程序块")?;
-    if !(1..=2).contains(&blocks.len()) {
-        return Err("原生编译需要一至两个程序块".into());
+    const GRAPH_STRIDE: usize = 0x5408;
+    const BODY_STRIDE: usize = 0xfffc;
+    const ARENA: usize = 1 << 20;
+    if !(1..=6).contains(&blocks.len())
+        || [GRAPH_STRIDE, BODY_STRIDE].iter().any(|stride| {
+            blocks
+                .len()
+                .checked_mul(*stride)
+                .is_none_or(|size| size > ARENA)
+        })
+    {
+        return Err("原生编译块数或缓冲区超界".into());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for block in blocks {
+        let name = block["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("原生块名缺失")?;
+        if !names.insert(name.to_lowercase()) {
+            return Err("原生块名重复".into());
+        }
     }
     let selected = if let Some(edit) = request.get("bodyEdit") {
         let name = edit["block"].as_str().ok_or("待写程序块名称无效")?;
@@ -287,7 +307,7 @@ pub fn run(
     if p.is_null() {
         return Err("原生对象创建失败".into());
     }
-    let mut storage: Vec<Vec<u8>> = (0..11).map(|_| vec![0; 1 << 20]).collect();
+    let mut storage: Vec<Vec<u8>> = (0..11).map(|_| vec![0; ARENA]).collect();
     let pointers: Vec<P> = storage.iter_mut().map(|b| b.as_mut_ptr().cast()).collect();
     let open = export!(lib, Open, P, u16, P => u32);
     let opened = unsafe { open(p, 0x208, pointers[8]) };
@@ -397,9 +417,9 @@ pub fn run(
             actual.push(json!({"kind":row["kind"],"number":n,"body":STANDARD.encode(body)}));
         }
         let (from, to) = storage.split_at_mut(9);
-        to[0][i * 0x5408..(i + 1) * 0x5408].copy_from_slice(&from[0][..0x5408]);
-        to[1][i * 0xfffc..(i + 1) * 0xfffc].copy_from_slice(&from[1][..0xfffc]);
-        outputs.push(json!({"graph":STANDARD.encode(&graph),"compiled":STANDARD.encode(compiled),"cells":cells(&lib,p)?,"bodies":actual}));
+        to[0][i * GRAPH_STRIDE..(i + 1) * GRAPH_STRIDE].copy_from_slice(&from[0][..GRAPH_STRIDE]);
+        to[1][i * BODY_STRIDE..(i + 1) * BODY_STRIDE].copy_from_slice(&from[1][..BODY_STRIDE]);
+        outputs.push(json!({"name":block["name"],"graph":STANDARD.encode(&graph),"compiled":STANDARD.encode(compiled),"cells":cells(&lib,p)?,"bodies":actual}));
         if scratch.is_some() && selected.is_none_or(|edit| block["name"] == edit.name) {
             edits.push(workspace_block(block, &graph, selected)?);
         }
@@ -427,7 +447,7 @@ pub fn run(
     unsafe {
         delete(p);
     }
-    let mut response = json!({"ok":true,"blocks":outputs,"program":STANDARD.encode(program),"nativeVersion":"14.67","compileKind":"native-sfc-common-program"});
+    let mut response = json!({"ok":true,"blocks":outputs,"program":STANDARD.encode(program),"compileKind":"native-sfc-common-program"});
     if let Some(dir) = scratch {
         let mut report = json!({});
         workspace::run(root, dir, Some(&edits), false, &mut report)?;

@@ -177,7 +177,10 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
     if check_native_sfc {
         let (template, _) = sfc::inspect_template(&mut source);
         let runtime = runtime::preflight(arg(args, "installation_root")?);
-        result["nativeSfcPreflight"] = json!({"ready":template["ready"]==true && runtime["ready"]==true,
+        let existing = sfc::edit_preflight(&mut source);
+        let can_edit = existing["ready"] == true && runtime["ready"] == true;
+        let can_generate = template["ready"] == true && runtime["ready"] == true;
+        result["nativeSfcPreflight"] = json!({"ready":can_edit || can_generate,"canEdit":can_edit,"canGenerate":can_generate,"existing":existing,
             "template":template,"runtime":runtime,"nativeProcessCount":0,"computerUseCalls":0});
     }
     Ok(result)

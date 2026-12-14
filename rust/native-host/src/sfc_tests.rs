@@ -52,3 +52,109 @@ fn recovered_edges_require_continuity_and_the_requested_binding() {
     cells.as_array_mut().unwrap().pop();
     assert!(verify_graph(&g, &cells).is_err());
 }
+
+// A clean GX Works2-created template is required. This fixture builder is
+// intentionally test-only: it populates already registered, empty chart slots.
+#[test]
+#[ignore = "needs an isolated FX3U test template made by GX Works2 1.620"]
+fn populate_native_charts() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let input = std::env::var("GXW_EMPTY_CHARTS").expect("GXW_EMPTY_CHARTS");
+    let target = new_target(&std::env::var("GXW_TEST_OUTPUT").unwrap())?;
+    let mut p = Project::open(&input)?;
+    let count = p
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && e.kind() == "pou")
+        .count();
+    assert!((3..=6).contains(&count));
+    let order = gxw_reader::sfc::task_order(&mut p)?;
+    assert_eq!(order.len(), count);
+    assert_eq!(p.cpu, "FX3U/FX3UC");
+    let mut blocks = vec![];
+    let mut startup = vec![];
+    let mut frame = String::new();
+    for i in 0..count {
+        let name = if i == 0 {
+            "Block".to_owned()
+        } else {
+            format!("Block{i}")
+        };
+        let entry = p
+            .entries
+            .iter()
+            .find(|e| !e.scrap && e.name == format!("{name}.Program.pou"))
+            .unwrap()
+            .clone();
+        assert_eq!(order[i], entry.name);
+        let data = p.payload(&entry)?;
+        if i >= 2 {
+            // Unconverted charts freshly created in the 1.620 editor.
+            assert_eq!(data.get(70..74), Some(&[1u8, 0, 0, 0][..]));
+        }
+        if i < 2 {
+            let src = source(&data)?;
+            let bytes = &data[src.header.len() + 8..][..16 + src.graph.len() + src.cache.len()];
+            if i == 0 {
+                frame = STANDARD.encode(bytes);
+            } else {
+                blocks.push(json!({"name":name,"tokens":SCAN,"graphTemplate":STANDARD.encode(bytes),"actionNumbers":[0],"bodies":[]}));
+                continue;
+            }
+        }
+        let k = if i == 0 { 0 } else { i - 1 };
+        let start = format!("S{k}");
+        let work = format!("S{}", 20 + k);
+        let plan = graph(&json!({"steps":[
+            {"state":start,"actions":[],"transitions":[{"to":work,"when":format!("M{}",100+k)}]},
+            {"state":work,"actions":[{"out":format!("M{}",20+k),"logic":format!("M{}",200+k)}],"transitions":[{"to":start,"when":format!("M{}",110+k)}]}
+        ]}))?;
+        let mut b = plan.blocks[0].clone();
+        b["name"] = json!(name);
+        b["graphTemplate"] = json!(frame);
+        blocks.push(b);
+        startup.push(Instruction::new("LD", vec!["M8002".into()]));
+        startup.push(Instruction::new("SET", vec![start]));
+    }
+    blocks[1]["bodies"] = json!([{"kind":"action","number":0,"body":encode(&startup)?},{"kind":"transition","number":0,"body":""}]);
+    fs::copy(&input, dir.path().join("input.gxw")).unwrap();
+    let root = runtime::installation("")?;
+    let reply = runtime::call(
+        &root,
+        &json!({"projectDirectory":dir.path(),"blocks":blocks}),
+    )?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    println!("{}", reply["project"]);
+    let out = dir.path().join("output.gxw");
+    let mut saved = Project::open(out.to_str().unwrap())?;
+    let entry = saved
+        .entries
+        .iter()
+        .find(|e| !e.scrap && e.name == "MAIN.res")
+        .unwrap()
+        .clone();
+    let res = saved.payload(&entry)?;
+    let program = byte_field(&reply["program"])?;
+    let size = u32::from_le_bytes(res[54..58].try_into().unwrap()) as usize;
+    assert_eq!(size, program.len());
+    assert_eq!(&res[58..58 + size], program);
+    let bytes = fs::read(out).unwrap();
+    let hdb = project::stream(&mut saved.outer, "_hdb")?;
+    let reopen = runtime::reopen(&root, dir.path(), &bytes, &hdb)?;
+    println!("reopen {}", reopen);
+    publish(&target, &bytes)?;
+    Ok(())
+}
+
+#[test]
+fn preview_binds_resolved_installation_not_argument_presence() {
+    let Ok(selected) = runtime::installation("") else {
+        return;
+    };
+    let mut request = json!({"transition_edit":{"block":"Block.Program.pou","transition_number":1,"when":"M100"}});
+    let hash = preview_id(&request, "source");
+    request["installation_root"] = json!(selected);
+    assert_eq!(preview_id(&request, "source"), hash);
+    request["installation_root"] = json!(selected.join("missing-test-installation"));
+    assert_ne!(preview_id(&request, "source"), hash);
+}

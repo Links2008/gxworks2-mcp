@@ -82,7 +82,10 @@ fn core_contract(mut tool: Tool) -> Tool {
     schema.insert("additionalProperties".into(), json!(false));
     match tool.name.as_ref() {
         "gx_sfc_write" => {
-            tool.description = Some("预览或编译另存 FX 双块 SFC。dry_run 默认开启，支持 spec、action_edit 或 transition_edit。".into());
+            tool.description = Some(
+                "FX SFC 定向编辑支持已核验的 2–6 块工程，spec 生成限双块。默认预览，另存需确认。"
+                    .into(),
+            );
             schema.remove("required");
             let fields = schema
                 .get_mut("properties")
