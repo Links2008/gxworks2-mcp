@@ -8,6 +8,9 @@ use std::{
 
 pub static DEVICE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^[A-Z]{1,3}\d+(?:\.\d)?$").unwrap());
+static EXTENDED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:K[1-8][XYMS][0-9]+(?:Z[0-7])?|[DTC][0-9]+Z[0-7])$").unwrap()
+});
 static CONTACT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^[A-Z]{1,3}[0-9A-F]+(?:\.[0-9A-F]+)?$").unwrap());
 static LABEL: LazyLock<Regex> =
@@ -101,7 +104,11 @@ pub fn parse_line(input: &str) -> Res<Option<Ins>> {
         &op.to_ascii_uppercase(),
         parts
             .map(|arg| {
-                if DEVICE.is_match(arg) || CONTACT.is_match(arg) || arg.starts_with(['k', 'h']) {
+                if DEVICE.is_match(arg)
+                    || CONTACT.is_match(arg)
+                    || arg.starts_with(['k', 'h'])
+                    || EXTENDED.is_match(arg)
+                {
                     arg.to_ascii_uppercase()
                 } else {
                     arg.to_owned()
@@ -169,7 +176,9 @@ pub fn devices(p: &[Ins]) -> Vec<String> {
     let mut seen = HashSet::new();
     p.iter()
         .flat_map(|x| &x.args)
-        .filter(|s| DEVICE.is_match(s))
+        // Legacy workspace receipts also count K/H operands. Core previews
+        // filter these out when computing the actual device count.
+        .filter(|s| DEVICE.is_match(s) || EXTENDED.is_match(s) || crate::validate::address(s).is_some())
         .map(|s| s.to_uppercase())
         .filter(|s| seen.insert(s.clone()))
         .collect()

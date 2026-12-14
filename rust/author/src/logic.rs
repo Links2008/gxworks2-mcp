@@ -164,15 +164,20 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
         }
         match ins.op.as_str() {
             "STL" => {
-                if !saved.is_empty() {
+                if !saved.is_empty() || !mem.is_empty() || (fx && block.is_some() && !after) {
                     return Err(format!("STL at step {step} with unjoined blocks"));
                 }
-                active = Some(Node::Leaf(Contact {
+                let state = Node::Leaf(Contact {
                     device: ins.args.first().ok_or("STL 缺少状态号")?.clone(),
                     negated: false,
                     edge: None,
                     bits: 16,
-                }));
+                });
+                active = Some(if fx && i > 0 && p[i - 1].op == "STL" {
+                    merge(active.take(), state, true)
+                } else {
+                    state
+                });
                 block = None;
                 continue;
             }
@@ -208,7 +213,12 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
                 }
                 continue;
             }
-            "RET" => active = None,
+            "RET" => {
+                if fx && (!mem.is_empty() || (block.is_some() && !after)) {
+                    return Err(format!("RET 前存在未完成的回路，步号 {step}"));
+                }
+                active = None
+            }
             _ => {}
         }
         if !saved.is_empty() {

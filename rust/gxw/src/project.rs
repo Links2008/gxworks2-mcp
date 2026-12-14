@@ -236,6 +236,9 @@ impl Project {
                 comments.insert(d.trim().to_uppercase(), l.trim().to_owned());
             }
         }
+        let native = crate::qcd::read(self).unwrap_or_default();
+        let native_count = native.len();
+        comments.extend(native);
         let qcd = self
             .entries
             .iter()
@@ -244,7 +247,7 @@ impl Project {
             .and_then(|e| self.inner.entry(&e.id).ok())
             .map(|e| e.len());
         json!({"project":self.name,"comments":comments,"count":comments.len(),"qcdAvailable":qcd.is_some(),
-        "qcdBytes":bytes,"note":"label-table comments only; Jet-backed COMMENT.qcd pending the REA task"})
+        "qcdBytes":bytes,"note":if native_count>0 {"FX3U COMMENT.qcd and label-table comments"} else {"label-table comments only; Jet-backed COMMENT.qcd pending the REA task"}})
     }
 }
 pub fn word(raw: &[u8], pos: usize) -> Result<usize> {

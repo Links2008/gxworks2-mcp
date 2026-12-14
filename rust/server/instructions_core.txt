@@ -1,3 +1,3 @@
-隔离编译须在本机完成四项自检，禁止伪造或复制自检记录。以 .gxw 路径为主。先用 gx_workspace_status 核对环境，gx_gxw_capabilities 确认可读格式，再用 gx_project_read 读取程序。
-用 gx_build_ladder 生成梯形图，gx_gxw_patch 修改已有梯形图，gx_sfc_write 预览与编译 SFC。先 dry_run=true，核对后用 dry_run=false 和 confirm=true 另存。定向修改要将 sourceSha256 和 previewId 分别传为 source_sha256 和 preview_id。交接包在同一会话导出。
+隔离编译须在本机完成四项自检，禁止伪造或复制自检记录。以 .gxw 路径为主。先用 gx_workspace_status 核对环境，gx_gxw_capabilities 确认可读格式，再用 gx_project_read 读取程序。新设备先核对 I/O、步序与互锁，编译与现场验收分别报告。
+FX3U 新建单 MAIN 顺控可直接传 STL/RET 指令表和 device_comments，连续 STL 表示汇合。用 gx_build_ladder 生成梯形图，gx_gxw_patch 修改已有梯形图，gx_sfc_write 预览与编译 SFC。先 dry_run=true，核对后用 dry_run=false 和 confirm=true 另存。定向修改要将 sourceSha256 和 previewId 分别传为 source_sha256 和 preview_id。交接包在同一会话导出。
 用 gx_diagnose_output 定位未满足条件，gx_change_impact 确定复测范围。仿真只对已识别的虚拟 CPU 启用，确认后可写虚拟 X，gx_simulator_verify 核对时序。实体串口探测使用 plc_probe_serial，只读 D8001。

@@ -222,6 +222,22 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                     state = None;
                     continue;
                 };
+                if fx
+                    && (ins.args.len() != 1
+                        || !step.strip_prefix('S').is_some_and(|s| {
+                            s.bytes().all(|c| c.is_ascii_digit())
+                                && s.parse::<u16>().is_ok_and(|n| n < 4096)
+                        }))
+                {
+                    issue(
+                        &mut v,
+                        "error",
+                        "INVALID_STL_STATE",
+                        "STL 需要一个有效的 S 状态地址",
+                        line,
+                        Some(step),
+                    );
+                }
                 state = Some(step.as_str());
                 if !steps.insert(step.as_str()) {
                     issue(
@@ -234,7 +250,28 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                     )
                 }
             }
-            "RET" | "FEND" | "END" => state = None,
+            "RET" | "FEND" | "END" => {
+                if fx && ins.op == "RET" && (state.is_none() || !ins.args.is_empty()) {
+                    issue(
+                        &mut v,
+                        "error",
+                        "UNMATCHED_RET",
+                        "RET 应无参数，并结束已打开的 STL 段",
+                        line,
+                        None,
+                    );
+                } else if fx && ins.op != "RET" && state.is_some() {
+                    issue(
+                        &mut v,
+                        "error",
+                        "MISSING_RET",
+                        "步进梯形图在 END 或 FEND 前需要 RET",
+                        line,
+                        None,
+                    );
+                }
+                state = None;
+            }
             _ => {}
         }
         if ins.coil() && !ins.args.is_empty() {

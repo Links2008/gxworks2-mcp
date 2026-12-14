@@ -116,13 +116,6 @@ fn ladder(
     if !matches!(cpu.as_str(), "FX3U" | "FX3UC" | "FX3U/FX3UC") {
         return Err("原生写入目前支持 FX3U/FX3UC".into());
     }
-    if compile
-        && program
-            .iter()
-            .any(|i| matches!(i.op.as_str(), "STL" | "RET"))
-    {
-        return Err("原生梯形图编译适用于普通梯形图".into());
-    }
     let target = new_target(arg(a, "path")?)?;
     let scratch = TempDir::new().map_err(|e| e.to_string())?;
     let dir = scratch.path();
@@ -136,7 +129,8 @@ fn ladder(
         return Err("原工程在预览核对后发生变化，请重新预览".into());
     }
     let template = dir.join("template.gxw");
-    fs::write(&template, &original).map_err(|e| e.to_string())?;
+    let annotated = project::with_comments(original.clone(), &a["device_comments"])?;
+    fs::write(&template, &annotated).map_err(|e| e.to_string())?;
     let input = dir.join("input.gxw");
     let name = project::candidate(&template, &input, program, &cpu, arg(a, "block")?)?;
     let input_bytes = fs::read(&input).map_err(|e| e.to_string())?;
@@ -212,6 +206,15 @@ fn ladder(
     if !reference.is_empty() && fs::read(reference).map_err(|e| e.to_string())? != original {
         return Err("验收期间模板发生改变".into());
     }
+    if !a["device_comments"].is_null() {
+        let mut read = gxw_reader::project::Project::from_bytes("verify.gxw", data.clone())?;
+        let comments = gxw_reader::qcd::read(&mut read)?;
+        if comments.len() != a["device_comments"].as_object().unwrap().len() {
+            return Err("软元件注释读回数量不符".into());
+        }
+        result["deviceComments"] =
+            json!({"stream":"COMMENT.qcd","count":comments.len(),"readback":true});
+    }
     publish(&target, &data)?;
     let duration = started.elapsed().as_secs_f64() * 1000.0;
     result["writeMs"] = duration.into();
@@ -257,18 +260,13 @@ fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
         }
         return Ok(result);
     }
-    if instructions
-        .iter()
-        .any(|i| matches!(i.op.as_str(), "STL" | "RET"))
-    {
-        return Err("原生梯形图预览适用于普通梯形图".into());
-    }
     let reference = arg(args, "template_path")?;
     let template = if reference.is_empty() {
         TEMPLATE.to_vec()
     } else {
         fs::read(reference).map_err(|e| format!("读取梯形图模板失败：{e}"))?
     };
+    let template = project::with_comments(template, &args["device_comments"])?;
     project::ladder_preflight(reference, template, &instructions, &cpu)?;
     let start = args["start"]
         .as_u64()
@@ -285,6 +283,9 @@ fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
     preview["validation"] = validation;
     preview["nativeSourceVerified"] = true.into();
     preview["requiresCompile"] = true.into();
+    if !args["device_comments"].is_null() {
+        preview["deviceComments"] = args["device_comments"].clone();
+    }
     Ok(preview)
 }
 

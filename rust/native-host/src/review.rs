@@ -51,12 +51,6 @@ fn reviewed(
     if validation["ok"] != true {
         return Err(format!("补丁后程序校验失败：{validation}"));
     }
-    if program
-        .iter()
-        .any(|ins| matches!(ins.op.as_str(), "STL" | "RET"))
-    {
-        return Err("此处只支持普通梯形图的局部修改".into());
-    }
     let encoded = token::encode(&program, &project.encoding)?;
     let decoded = tokens::decode_tokens(&encoded, &project.cpu, &project.encoding);
     let roundtrip = parse_il(
@@ -149,7 +143,7 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
         return Ok(
             json!({"ok":true,"readOnly":true,"editorTestFamilies":["1.615","1.620","1.635"],"editorCandidatePattern":"1.xxx","offlineLadderSourceCopy":{"tool":"gx_build_ladder","compile_native":false,"requiresCompile":true},"inventoryTool":"gx_gxw_inventory","profiles":[
                 {"format":"simple-ladder","cpus":["FX3U/FX3UC"],"readTool":"gx_gxw_open",
-                    "previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"requiresSingleMain":true,"directDllVersion":GX_VERSION,"editorRequiresSelfTest":true},
+                    "previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"requiresSingleMain":true,"supportsStlRet":true,"deviceComments":"empty COMMENT.qcd","directDllVersion":GX_VERSION,"editorRequiresSelfTest":true},
                 {"format":"native-sfc-graph","cpus":["FX3U/FX3UC"],"readTool":"gx_sfc_read",
                     "generateNewTool":"gx_sfc_write","requiresCompatibleTemplate":true,"directDllVersion":GX_VERSION,"editorRequiresSelfTest":true},
                 {"format":"structured-text","cpus":ST_CPUS,"readTool":"gx_gxw_st_read","compareTool":"gx_gxw_st_compare"}

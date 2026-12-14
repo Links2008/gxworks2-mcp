@@ -1,5 +1,6 @@
 mod diff;
 pub mod project;
+pub mod qcd;
 pub mod sfc;
 mod st;
 pub mod tokens;

@@ -2,6 +2,40 @@ use gx_author::{parse_il, rung_instructions, validate_instructions, Instruction}
 use serde_json::json;
 
 #[test]
+fn simultaneous_states_gate_the_output_and_ret_terminates_the_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = gx_author::Workspace::new(temp.path());
+    let il = "STL S29\nSTL S49\nLD X3\nOUT M10\nSTL S60\nLD X4\nOUT M11\nRET\nLD X0\nOUT M12\nEND";
+    let created = ws
+        .call(
+            "gx_program_create",
+            &json!({"name":"sequence","cpu":"FX3U","il":il}),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(created["error"].is_null(), "{created}");
+    for (first, second, input, expect) in [
+        (0, 0, 1, false),
+        (0, 1, 1, false),
+        (1, 0, 1, false),
+        (1, 1, 0, false),
+        (1, 1, 1, true),
+    ] {
+        let v=ws.call("gx_diagnose_output",&json!({"name":"sequence","device":"M10","snapshot":{"S29":first,"S49":second,"X3":input,"M10":0}})).unwrap().unwrap();
+        assert_eq!(v["writers"][0]["condition"], expect, "{v}");
+    }
+    let v = gx_author::ladder_preview(&parse_il(il).unwrap(), 0, 20).unwrap();
+    let rows = v["rungs"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().find(|r| r["output"] == "OUT M11").unwrap()["logic"],
+        "(S60 & X4)"
+    );
+    assert_eq!(
+        rows.iter().find(|r| r["output"] == "OUT M12").unwrap()["logic"],
+        "X0"
+    );
+}
+#[test]
 fn zero_operands_label_and_case_round_trip() {
     let program = parse_il("P0:\nNOP\nWDT\nld x0\nout y0\nEND").unwrap();
     assert_eq!(program[0].label.as_deref(), Some("P0"));

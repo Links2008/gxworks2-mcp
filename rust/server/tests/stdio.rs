@@ -749,6 +749,83 @@ fn native_sfc_preflight_explains_template_and_fingerprint_mismatches() {
 }
 
 #[test]
+fn fx_parallel_preview_requires_both_states() {
+    let mut client = Client::spawn(None, &[]);
+    client.initialize();
+    let il = include_str!("../../native-host/tests/fixtures/fx-parallel.il");
+    let planned=client.tool(1,"gx_build_ladder",json!({"cpu":"FX3U","dry_run":true,"il":il,"device_comments":{"X0":"启动","S29":"一号完成","S49":"二号完成"}}));
+    assert_eq!(
+        planned["sequence"]["joins"][0]["allOf"],
+        json!(["S29", "S49"]),
+        "{planned}"
+    );
+    let rung = planned["rungs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["output"] == "SET S60")
+        .unwrap();
+    assert_eq!(rung["logic"], "(S29 & S49 & X3)");
+    assert_eq!(planned["deviceComments"]["S29"], "一号完成");
+    for (id, invalid) in [
+        "STL S0\nOUT M1\nEND",
+        "RET\nEND",
+        "STL X0\nOUT M1\nRET\nEND",
+        "LD X0\nMOV K4X378 D100\nEND",
+        "LD X0\nMOV D100Z9 D2\nEND",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let v = client.tool(
+            2 + id as u32,
+            "gx_build_ladder",
+            json!({"cpu":"FX3U","dry_run":true,"il":invalid}),
+        );
+        assert_ne!(v["ok"], true, "{invalid} {v}");
+    }
+}
+
+#[test]
+#[ignore = "live offline compiler and FX3U template"]
+fn fx_parallel_compile_comment_and_patch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("parallel.gxw");
+    let output = tmp.path().join("reviewed.gxw");
+    let il = include_str!("../../native-host/tests/fixtures/fx-parallel.il").trim();
+    let mut client = Client::spawn(None, &[]);
+    client.initialize();
+    let comments = json!({"X0":"启动","X10":"信号","S29":"一号完成","S49":"二号完成","D100":"配方基址","M60":"循环完成"});
+    let compiled = client.tool(
+        1,
+        "gx_build_ladder",
+        json!({"cpu":"FX3U","path":path,"il":il,"confirm":true,"device_comments":comments}),
+    );
+    assert_eq!(compiled["compiledReadback"], true, "{compiled}");
+    let before = std::fs::read(&path).unwrap();
+    let seen = client.tool(2, "gx_project_read", json!({"path":path,"limit":100}));
+    assert_eq!(seen["body"]["deviceComments"], comments);
+    assert_eq!(seen["body"]["il"], il);
+    let index = client.tool(3, "gx_gxw_patch", json!({"path":path}));
+    let cmd = index["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["il"].as_str().unwrap().starts_with("DDRVI "))
+        .unwrap();
+    let ops = json!([{"op":"replace","target_id":cmd["id"],"il":"DDRVI K72000 K2000 Y0 Y4"}]);
+    let plan = client.tool(4, "gx_gxw_patch", json!({"path":path,"operations":ops}));
+    assert_eq!(plan["ok"], true, "{plan}");
+    let save=client.tool(5,"gx_gxw_patch",json!({"path":path,"operations":ops,"preview_id":plan["previewId"],"source_sha256":plan["sourceSha256"],"output_path":output,"dry_run":false,"confirm":true}));
+    assert_eq!(save["compiledReadback"], true, "{save}");
+    assert_eq!(save["nativeProjectCompile"]["reopenStatus"], "verified");
+    let seen = client.tool(6, "gx_project_read", json!({"path":output,"limit":100}));
+    assert_eq!(seen["body"]["deviceComments"], comments);
+    assert_eq!(seen["body"]["il"], il.replace("K70000", "K72000"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 #[ignore = "requires GXWORKS2_LADDER_NATIVE_TEST_ROOT and the x86 Rust bridge"]
 fn compile_save_reopen_over_stdio() {
     let root = std::env::var("GXWORKS2_LADDER_NATIVE_TEST_ROOT")

@@ -1,5 +1,25 @@
 # GX Works2 MCP for Windows · Rust
 
+## 0.2.0-beta.1 · 单 MAIN 步进梯形图
+
+新建 FX3U/FX3UC 顺控时，直接用 `gx_build_ladder` 传入完整 IL，无需提供双块 SFC 模板。生成的是 MAIN 梯形图，图形 SFC 仍走 `gx_sfc_write`。以下示例只用于离线预览。
+
+```json
+{
+  "cpu": "FX3U",
+  "dry_run": true,
+  "il": "LD M8002\nSET S0\nSTL S0\nLD X0\nSET S20\nSET S40\nSTL S20\nLD X1\nSET S29\nSTL S40\nLD X2\nSET S49\nSTL S29\nSTL S49\nLD X3\nSET S60\nSTL S60\nOUT M60\nRET\nEND",
+  "device_comments": {"X0":"启动请求","S29":"工位一完成","S49":"工位二完成","X3":"汇合许可","M60":"两站完成"}
+}
+```
+
+1. 先复核地址、工位与转移。预览的 `sequence.joins` 列出必须同时满足的状态。上例的 S60 需要 S29、S49 与 X3 同时为真。一个 S 状态重复使用 SET 或 OUT 可能被原生检查拒绝。
+2. 核对后传回相同内容，设 `dry_run=false`、`confirm=true`，提供新的 `path`。默认要求编译、检查、另存、源码与 MAIN.res 比对和重开全部成功。声明 `compile_native=false` 仅生成待转换源码。
+3. `device_comments` 支持 X、Y、M、S、D、T、C。X/Y 用八进制。最多 4096 条，每条最多 32 个 UTF-16 单元。只填充已核验的空 COMMENT.qcd，已有注释表不覆盖。用 `gx_project_read` 检查 `body.deviceComments`。
+4. 用 `gx_gxw_patch` 读取指令 ID，预览改动，再带上 `source_sha256`、`preview_id`、相同操作及新的 `output_path` 确认另存。旧版或手工工程如果无法无损重新编码，仍会拒绝保存。
+
+支持 K4M0 位组及 D100Z0 变址等已核验形式。定位与传送指令的编译检查只验证工程格式，无法确定实际脉冲方向、硬件配置、限位或回原点结果。示例不能直接用于设备，ZRST 清步不承担急停功能。
+
 ## 预览版 0.2.0-alpha.4
 
 先运行配套兼容性测试包中的 `gxworks2-compat.exe`，在同一 Windows 用户下用 `gx_workspace_status` 检查 `nativeCompile.compileBackend`。默认 `auto` 优先使用已核验的 `direct-dll`。其他通过全部四项测试的安装可以使用 `isolated-editor` 生成梯形图、另存补丁、从双块模板生成 SFC 或定向编辑已有 SFC。源工程与输出路径需分开。原生组件不匹配且自检未通过时仍可离线预览。

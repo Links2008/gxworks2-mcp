@@ -77,8 +77,8 @@ fn device(arg: &str) -> Result<(u8, u32)> {
 fn operand(op: &str, arg: &str, counter32: bool) -> Result<(u8, Vec<u8>)> {
     let wide = counter32
         || [
-            "DINC", "DDEC", "DDRVI", "DDRVA", "DMOV", "DADD", "DSUB", "DMUL", "DDIV", "DCMP",
-            "LDD", "ANDD", "ORD",
+            "DINC", "DDEC", "DDRVI", "DDRVA", "DZRN", "DSZR", "DPLSY", "DPLSR", "DFROM", "DTO",
+            "DMOV", "DADD", "DSUB", "DMUL", "DDIV", "DCMP", "LDD", "ANDD", "ORD",
         ]
         .iter()
         .any(|p| op.starts_with(p));
@@ -117,11 +117,56 @@ fn operand(op: &str, arg: &str, counter32: bool) -> Result<(u8, Vec<u8>)> {
         },
     ))
 }
+fn push_operand(raw: &mut Vec<u8>, op: &str, arg: &str, counter32: bool) -> Result<()> {
+    static GROUP: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^K([1-8])([XYMS][0-9]+)(?:Z([0-7]))?$").unwrap());
+    static INDEX: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^([DTC][0-9]+)Z([0-7])$").unwrap());
+    let mut base = arg;
+    if let Some(parts) = GROUP.captures(arg) {
+        base = parts.get(2).unwrap().as_str();
+        let digits = parts[1].as_bytes()[0] - b'0';
+        let (_, start) = device(base)?;
+        let limit = match base.as_bytes()[0] {
+            b'X' | b'Y' => 256,
+            b'S' => 4096,
+            b'M' if start >= 8000 => 8512,
+            _ => 7680,
+        };
+        if start + u32::from(digits) * 4 > limit {
+            return Err(format!("位组地址越界 {arg}"));
+        }
+        raw.extend_from_slice(&[4, 0xf1, digits, 4]);
+        if let Some(index) = parts.get(3) {
+            if base.starts_with('S') {
+                return Err("未核验 S 位组变址".into());
+            }
+            raw.extend_from_slice(&[4, 0xf0, index.as_str().as_bytes()[0] - b'0', 4]);
+        }
+    } else if let Some(parts) = INDEX.captures(arg) {
+        base = parts.get(1).unwrap().as_str();
+        let (_, n) = device(base)?;
+        if n >= match base.as_bytes()[0] {
+            b'D' => 8512,
+            b'C' => 256,
+            _ => 512,
+        } {
+            return Err(format!("变址基址越界 {arg}"));
+        }
+        raw.extend_from_slice(&[4, 0xf0, parts[2].as_bytes()[0] - b'0', 4]);
+    }
+    let (code, bytes) = operand(op, base, counter32)?;
+    let n = (bytes.len() + 3) as u8;
+    raw.extend_from_slice(&[n, code]);
+    raw.extend_from_slice(&bytes);
+    raw.push(n);
+    Ok(())
+}
 pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
     let mut raw = Vec::new();
     for ins in program {
         if ins.label.is_some() {
-            return Err("普通梯形图原生写入尚未验证标签编码".into());
+            return Err("原生梯形图写入尚未验证标签编码".into());
         }
         let first = ins
             .args
@@ -138,7 +183,15 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
         let original = OPS
             .get(&key)
             .ok_or_else(|| format!("没有已验证的编码 {}", ins.body()))?;
+        let extended = first
+            .strip_prefix('M')
+            .and_then(|n| n.parse::<u16>().ok())
+            .is_some_and(|n| n >= 1536);
         let opcode: &[u8] = match (ins.op.as_str(), first.chars().next()) {
+            ("OUT", Some('S')) if ins.args.len() == 1 => &[4, 0x20, 2, 4],
+            ("OUT", Some('M')) if extended && ins.args.len() == 1 => &[4, 0x20, 2, 4],
+            ("SET", Some('M')) if extended => &[4, 0x23, 2, 4],
+            ("RST", Some('M')) if extended => &[4, 0x24, 2, 4],
             ("SET", Some('S')) => &[4, 0x23, 2, 4],
             ("RST", Some('S')) => &[4, 0x24, 2, 4],
             ("RST", Some('T' | 'C' | 'D' | 'Z' | 'V')) => &[4, 0x24, 3, 4],
@@ -146,11 +199,7 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
         };
         raw.extend_from_slice(opcode);
         for arg in &ins.args {
-            let (code, b) = operand(&ins.op, &arg.to_ascii_uppercase(), counter32)?;
-            let n = (b.len() + 3) as u8;
-            raw.extend_from_slice(&[n, code]);
-            raw.extend_from_slice(&b);
-            raw.push(n);
+            push_operand(&mut raw, &ins.op, &arg.to_ascii_uppercase(), counter32)?;
         }
         if let Some(note) = &ins.note {
             let enc = match encoding {

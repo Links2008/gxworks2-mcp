@@ -11,6 +11,25 @@ fn write(input: &Path, output: &Path, il: &str) -> Result<String> {
 }
 
 #[test]
+fn device_comments_guard_addresses_and_reject_existing_tables() {
+    let comments =
+        serde_json::json!({"X7":"启动","X10":"选择","M20":"完成","D100":"配方","S29":"一号就绪"});
+    let written = with_comments(TEMPLATE.to_vec(), &comments).unwrap();
+    let mut p = Project::from_bytes("sample.gxw", written.clone()).unwrap();
+    assert_eq!(p.comments()["comments"], comments);
+    assert!(with_comments(written, &comments).is_err());
+    for bad in [
+        serde_json::json!({"X8":"x"}),
+        serde_json::json!({"D100Z0":"x"}),
+        serde_json::json!({"M7700":"保留"}),
+        serde_json::json!({"S0":"a","s00":"b"}),
+        serde_json::json!({"D0":"多行\n文本"}),
+        serde_json::json!({"Y0":"长".repeat(33)}),
+    ] {
+        assert!(with_comments(TEMPLATE.to_vec(), &bad).is_err(), "{bad}");
+    }
+}
+#[test]
 fn roundtrip_contacts_states_timers_signed_constants_and_source_comments() {
     let dir = tempfile::tempdir().unwrap();
     let template = fixture(dir.path());

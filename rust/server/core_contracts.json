@@ -14,7 +14,7 @@
     "annotations":{"readOnlyHint":true,"openWorldHint":false}
   },
   {
-    "name":"gx_gxw_patch","title":"修改已有梯形图","description":"预览或另存 FX 单 MAIN 的指令改动。dry_run 默认开启。正式保存沿用源哈希、预览 ID 和操作，填写新的 output_path。",
+    "name":"gx_gxw_patch","title":"修改已有梯形图","description":"预览或另存 FX 单 MAIN 普通及 STL/RET 步进梯形图，保留原注释表。默认预览。另存沿用源哈希、预览 ID 和操作，填写新的 output_path。",
     "inputSchema":{"type":"object","required":["path"],"additionalProperties":false,"properties":{
       "path":{"type":"string"},"dry_run":{"type":"boolean","default":true},"output_path":{"type":"string"},
       "source_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"preview_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},

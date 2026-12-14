@@ -207,6 +207,46 @@ fn prepare_ladder(
     })
 }
 
+pub(crate) fn with_comments(template: Vec<u8>, comments: &serde_json::Value) -> Result<Vec<u8>> {
+    if comments.is_null() {
+        return Ok(template);
+    }
+    let mut p = Project::from_bytes("template.gxw", template)?;
+    single_main(&p)?;
+    if p.cpu != "FX3U/FX3UC" {
+        return Err("软元件注释需要 FX3U/FX3UC".into());
+    }
+    let mut entries = p
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && e.name.eq_ignore_ascii_case("COMMENT.qcd"));
+    let entry = entries.next().ok_or("缺少 COMMENT.qcd")?.clone();
+    if entries.next().is_some() || !editable(&mut p)?.contains(&entry.id) {
+        return Err("注释表不唯一或写入权限未确认".into());
+    }
+    let old = p.payload(&entry)?;
+    let new = gxw_reader::qcd::populate(&old, comments)?;
+    let log = history(&stream(&mut p.outer, "history.xml")?, &entry.id, &old, &new)?;
+    let mut inside = streams(&mut p.inner)?;
+    let mut outside = streams(&mut p.outer)?;
+    inside.insert(entry.id.clone(), new.clone());
+    replace(&mut p.inner, &entry.id, &new)?;
+    let inner = p.inner.into_inner().into_inner();
+    replace(&mut p.outer, "_hdb", &inner)?;
+    replace(&mut p.outer, "history.xml", &log)?;
+    outside.insert("_hdb".into(), inner);
+    outside.insert("history.xml".into(), log);
+    let data = p.outer.into_inner().into_inner();
+    let mut checked = Project::from_bytes("template.gxw", data.clone())?;
+    if streams(&mut checked.inner)? != inside
+        || streams(&mut checked.outer)? != outside
+        || gxw_reader::qcd::read(&mut checked)? != gxw_reader::qcd::decode(&new)?
+    {
+        return Err("注释写入后其他数据流变化或读回不一致".into());
+    }
+    Ok(data)
+}
+
 pub(crate) fn ladder_preflight(
     path: &str,
     raw: Vec<u8>,
@@ -304,12 +344,8 @@ pub(crate) fn reviewable_ladder(project: &mut Project) -> Result<String> {
     }
     let il = decoded["il"].as_str().ok_or("缺少 MAIN 指令正文")?;
     let program = gx_author::parse_il(il)?;
-    if program
-        .iter()
-        .any(|i| matches!(i.op.as_str(), "STL" | "RET"))
-        || token::encode(&program, &project.encoding)? != raw[tokens::simple_frame(&raw)?]
-    {
-        return Err("MAIN 源码超出普通梯形图的无损编码范围".into());
+    if token::encode(&program, &project.encoding)? != raw[tokens::simple_frame(&raw)?] {
+        return Err("MAIN 源码超出梯形图的无损编码范围".into());
     }
     history(
         &stream(&mut project.outer, "history.xml")?,

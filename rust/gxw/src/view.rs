@@ -274,6 +274,11 @@ pub fn read_file_program(args: &Value) -> Result<Value> {
         return Err("搜索和游标仅适用于 ST 源码".into());
     }
     let mut body = decode(&p, &entry, &raw)?;
+    if let Ok(comments) = crate::qcd::read(&mut p) {
+        if !comments.is_empty() {
+            body["deviceComments"] = json!(comments);
+        }
+    }
     if body["recommendedTool"] == "gx_sfc_read" {
         body["recommendedTool"] = json!("gx_project_read");
     }
@@ -316,6 +321,13 @@ pub fn ladder_source(path: &str, block: &str) -> Result<LadderSource> {
         let mut instructions = Vec::new();
         for step in body["steps"].as_array().ok_or("SFC 缺少步骤")? {
             if !scan {
+                // An empty graphical action is not an IL convergence point.
+                if instructions
+                    .last()
+                    .is_some_and(|i: &gx_author::Instruction| i.op == "STL")
+                {
+                    instructions.push(gx_author::Instruction::new("NOP", vec![]));
+                }
                 instructions.push(gx_author::Instruction::new(
                     "STL",
                     vec![step["state"].as_str().ok_or("缺少状态")?.to_owned()],

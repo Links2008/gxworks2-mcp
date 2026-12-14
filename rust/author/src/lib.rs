@@ -80,13 +80,37 @@ pub fn ladder_preview(program: &[Instruction], start: usize, limit: usize) -> Re
         row["output"] = json!(rungs[index].ins.body());
         row["seriesContacts"] = json!(contacts[index]);
     }
-    Ok(
-        json!({"summary":{"instructions":program.len(),"rungs":total,"devices":il::devices(program).len(),
+    let device_count = il::devices(program)
+        .iter()
+        .filter(|s| {
+            !s.starts_with('H')
+                && !s
+                    .strip_prefix('K')
+                    .is_some_and(|v| v.parse::<i32>().is_ok())
+        })
+        .count();
+    let mut preview = json!({"summary":{"instructions":program.len(),"rungs":total,"devices":device_count,
         "annotatedRungs":rungs.iter().filter(|rung| rung.ins.note.is_some()).count(),
         "maxSeriesContacts":contacts.iter().copied().max().unwrap_or(0),
         "longRungs":contacts.iter().filter(|&&count| count > 4).count()},
-        "range":[start, end],"nextStart":(end < total).then_some(end),"rungs":page,"diagram":diagram}),
-    )
+        "range":[start, end],"nextStart":(end < total).then_some(end),"rungs":page,"diagram":diagram});
+    if program.iter().any(|i| i.op == "STL") {
+        let mut joins = Vec::new();
+        for (line, ins) in program.iter().enumerate() {
+            if ins.op == "STL" && (line == 0 || program[line - 1].op != "STL") {
+                let states: Vec<_> = program[line..]
+                    .iter()
+                    .take_while(|x| x.op == "STL")
+                    .filter_map(|x| x.args.first())
+                    .collect();
+                if states.len() > 1 {
+                    joins.push(json!({"line":line+1,"allOf":states}));
+                }
+            }
+        }
+        preview["sequence"] = json!({"language":"STL/RET","joins":joins,"stepCount":program.iter().filter(|i|i.op=="STL").count()});
+    }
+    Ok(preview)
 }
 
 pub const TOOLS: &[&str] = &[
@@ -409,10 +433,7 @@ impl Workspace {
             }
             return Ok(data);
         }
-        let rungs = logic::build(
-            &p,
-            self.snapshots.get(name).is_some_and(|s| s.chart.is_some()),
-        )?;
+        let rungs = logic::build(&p, cpu.to_ascii_uppercase().starts_with("FX"))?;
         let (ascii, logic, blocks) = logic::views(&rungs);
         if tool == "gx_program_read" {
             let include = text(a, "include", "il,ascii,logic")?
@@ -553,6 +574,10 @@ fn direction(op: &str, j: usize, n: usize) -> &'static str {
         "OUT" | "SET" | "RST" | "PLS" | "PLF" if j == 0 => "W",
         "INC" | "DEC" | "DINC" | "DDEC" => "RW",
         "FMOV" | "BMOV" if j == 1 => "W",
+        "ZRST" => "W",
+        "DFROM" | "FROM" if j == 2 => "W",
+        "DDRVI" | "DDRVA" | "DRVI" | "DRVA" if j >= 2 => "W",
+        "DPLSY" | "DPLSR" | "DZRN" | "DSZR" if j + 1 == n => "W",
         op if (il::action(op).is_some() || op == "ZCP") && j + 1 == n => "W",
         _ => "R",
     }

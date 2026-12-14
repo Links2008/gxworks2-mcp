@@ -30,6 +30,20 @@ static SIMPLE_MOV: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:K[+-]?\d+|D[0-7]?\d{1,3}) D[0-7]?\d{1,3}$").unwrap());
 
 fn width(i: &Instruction) -> Option<u64> {
+    if i.args.len() == 1 && matches!(i.op.as_str(), "OUT" | "SET" | "RST") {
+        let arg = &i.args[0];
+        if arg
+            .strip_prefix('S')
+            .and_then(|n| n.parse::<u16>().ok())
+            .is_some_and(|n| n < 4096)
+            || arg
+                .strip_prefix('M')
+                .and_then(|n| n.parse::<u16>().ok())
+                .is_some_and(|n| matches!(n,1536..=7679|8000..=8511))
+        {
+            return Some(2);
+        }
+    }
     for form in CATALOG["exact_forms"].as_array()? {
         if form["opcode"] == i.op && form["operands"] == json!(i.args) {
             return form["steps"].as_u64();
@@ -116,7 +130,7 @@ pub fn annotate(report: &mut Value, program: &[Instruction], encoding: &str) {
             row["sourceLocation"] = match location {
                 Some((n, i))
                     if row["code"] == 84710144
-                        && i.op == "OUT"
+                        && matches!(i.op.as_str(), "OUT" | "SET")
                         && row["arguments"] == json!(i.args)
                         || row["code"] == 84710178 && *n == 1 && i.op == "AND" =>
                 {

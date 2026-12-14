@@ -1,10 +1,11 @@
 [
   {
     "title": "编译并另存 FX 梯形图",
-    "description": "用完整 IL 或 rungs 编写 FX3U/FX3UC 梯形图。dry_run=true 预览回路与诊断；生成时指定新 path 并确认，原生编译、检查和重开。",
+    "description": "FX3U/FX3UC 单 MAIN 梯形图。用 IL 编写 STL/RET 步进、并行汇合和定位指令，或传 rungs。dry_run=true 预览，生成时指定新 path 并确认。",
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
+        "device_comments":{"type":"object","minProperties":1,"maxProperties":4096,"additionalProperties":{"type":"string","minLength":1,"maxLength":32},"description":"可选，写入模板的空 COMMENT.qcd。键为 X/Y/M/S/D/T/C 地址，值为单行软元件注释。"},
         "confirm": {
           "default": false,
           "title": "Confirm",

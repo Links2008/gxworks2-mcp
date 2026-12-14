@@ -347,7 +347,7 @@ pub fn staged_program(
 ) -> Res<(Files, Value, Value)> {
     let text = il::render(p);
     let devices = il::devices(p);
-    let r = logic::build(p, false)?;
+    let r = logic::build(p, cpu.to_ascii_uppercase().starts_with("FX"))?;
     let (ascii, logic, rungs) = logic::views(&r);
     let metadata = json!({"project":name,"cpu":cpu,"title":title,"updatedAt":Utc::now().to_rfc3339(),"instructions":il::counts(p),"instructionCount":p.len(),"devices":devices,"rungs":rungs,"logic":logic,"ascii":ascii,"validation":validate::validate(p,cpu)});
     let files = vec![
