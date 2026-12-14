@@ -1,8 +1,8 @@
 # GX Works2 MCP for Windows · Rust
 
-## 本地候选版 0.2.0-alpha.3-local.3
+## 预览版 0.2.0-alpha.3
 
-1.635 和 1.615 新增隔离编辑器测试配置。先用单独的 GX Works2 兼容性测试包运行 gxworks2-compat.exe。程序在本地注册安装、编辑器版本、组件架构和离线菜单核对通过后，仅处理哈希固定的合成样本。支持简体中文及英文菜单识别。其他版本或菜单未匹配时保留离线检查。报告中的 fullSuitePassed 仅针对四个样本，不能用于激活原生 DLL 接口。
+1.635 和 1.615 新增隔离编辑器测试配置。先下载 [GX Works2 兼容性测试包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.3/GXWorks2-Compatibility-Test-1.635-1.615-Windows-x64.zip)，解压后运行 gxworks2-compat.exe。程序在本地注册安装、编辑器版本、组件架构和离线菜单核对通过后，仅处理哈希固定的合成样本。支持简体中文及英文菜单识别。其他版本或菜单未匹配时保留离线检查。报告中的 fullSuitePassed 仅针对四个样本，不能用于激活原生 DLL 接口。
 
 核心工具 gx_build_ladder 可显式指定 compile_native=false，将普通 FX3U 单 MAIN 梯形图作为待转换的 GXW 源码副本另存。此时 requiresCompile=true，compiledReadback=false。请在目标 GX Works2 内完成转换、程序检查与保存。未指定该参数时仍要求原生编译，失败不会自动改成只写源码。gx_workspace_status 区分 editorTestEligible 与 nativeCompile.ready。1.620 是目前唯一完成原生桥验证的版本。
 
@@ -73,6 +73,6 @@ rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 cargo run --release --locked --manifest-path rust/package/Cargo.toml -- release D:/Builds/gxworks2-mcp.zip
 ```
 
-打包器从各 crate 的锁文件构建，运行 Rust 测试，核对三个 EXE 的 PE 架构和 ZIP 条目数据。通过解压目录的独立进程验收后发布 ZIP，附带项目与依赖许可证资料。
+打包器从各 crate 的锁文件构建，运行 Rust 测试，核对四个 EXE 的 PE 架构和 ZIP 条目数据。通过解压目录的独立进程验收后发布 ZIP，附带项目与依赖许可证资料。
 
 使用 `GXWORKS2_LADDER_NATIVE_TEST_ROOT`、`GXWORKS2_SFC_TEST_TEMPLATE`、`GXW_REAL_Q_DIR` 和 `GXW_SFC_SAMPLE` 指定本机真实工程验收环境。填入厂商 `GD2.exe` 路径到 `GXW_UI_TEST_EXE` 和 `GXW_SIM_TEST_EXE` 可分别执行隔离桌面和虚拟 CPU 验收，两项测试使用自建工程与独立桌面。原有测试场景的迁移对照见 ZIP 内的 `TEST-COVERAGE.md`。

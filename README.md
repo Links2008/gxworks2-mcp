@@ -2,7 +2,13 @@
 
 在 Codex 等 MCP 客户端里读取和修改三菱 GXW 工程。Rust Windows 便携版支持梯形图原生编译、已有 SFC 定向修改、Q 系列 ST 读回和 GX Simulator2 验收。
 
-**[下载 Rust 0.2.0-alpha.2 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.2/GXWorks2-MCP-Rust-0.2.0-alpha.2-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-alpha.2) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
+**[下载 Rust 0.2.0-alpha.3 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.3/GXWorks2-MCP-Rust-0.2.0-alpha.3-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-alpha.3) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
+
+**[下载 1.635 / 1.615 兼容性测试包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.3/GXWorks2-Compatibility-Test-1.635-1.615-Windows-x64.zip)** · [测试方法与报告说明](rust/compat/README.md)
+
+测试包在隔离桌面使用内置样本。1.620.0.1 已完成基准测试，1.635 和 1.615 仍待实测。测试结果不会自动启用对应版本的 DLL 编译接口。
+
+> **升级提醒**　旧版生成或改接过跳转的 FX SFC 工程，请核对每个跳转指向的实际 S 状态号，尤其是初始步不为 S0 的块。升级后需重新预览，已有工程不会自动修复。
 
 ## 接入 Codex
 
@@ -69,7 +75,7 @@ flowchart TD
 | 能力 | 已验收范围 |
 |---|---|
 | 梯形图原生编译 | GX Works2 1.620.0.1 的 FX3U/FX3UC 单 MAIN |
-| SFC 原生定向另存 | GX Works2 1.620.0.1 的兼容双块 FX3U 工程 |
+| SFC 原生定向另存 | GX Works2 1.620.0.1 的兼容 FX3U 工程，2–6 块可定向修改动作或条件。跳转改接和模板生成限双块 |
 | 仿真输入 | GX Simulator2 已核验 FX 引擎的虚拟 X，输出、状态位和数值可读回 |
 | 既有工程离线读取 | 按实际格式和保护状态报告完整、部分或不可读取 |
 | 实体 PLC | 核心档位提供串口枚举和只读探测。MC 写入和远控使用兼容档位的服务端白名单及人工授权 |
