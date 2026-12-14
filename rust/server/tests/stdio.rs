@@ -1055,6 +1055,13 @@ fn compile_save_reopen_over_stdio() {
         }});
         let draft = core.tool(5, "gx_sfc_write", request.clone());
         assert_eq!(draft["transitionTargetAfter"], "S20", "{draft}");
+        let mut by_subfolder = request.clone();
+        by_subfolder["installation_root"] = json!(std::path::Path::new(&root).join("GPPW2"));
+        let same = core.tool(14, "gx_sfc_write", by_subfolder);
+        assert_eq!(
+            draft["previewId"], same["previewId"],
+            "equivalent installation roots"
+        );
         assert_eq!(draft["nativeProcessCount"], 0);
         assert!(!jump_file.exists());
         request["dry_run"] = json!(false);

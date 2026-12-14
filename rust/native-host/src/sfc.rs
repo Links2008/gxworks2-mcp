@@ -711,9 +711,19 @@ fn edit_request(a: &Value) -> Result<Option<(BodyKind, &Value)>> {
 }
 
 pub(crate) fn preview_id(a: &Value, source: &str) -> String {
-    let runtime = runtime::preflight(a["installation_root"].as_str().unwrap_or(""));
-    let mut input = json!({"protocol":"sfc-edit-3","source":source,"action":a["action_edit"],"transition":a["transition_edit"],
-        "root":runtime["root"],"profile":runtime["matchedProfile"],"libraries":runtime["libraries"]});
+    let runtime = crate::installation_report(a["installation_root"].as_str().unwrap_or(""));
+    let root = runtime["root"].as_str().map(|name| {
+        let path = Path::new(name);
+        path.canonicalize()
+            .unwrap_or_else(|_| path.to_owned())
+            .to_string_lossy()
+            .to_lowercase()
+    });
+    // editorFingerprint includes the four component hashes and language resources.
+    // Use the normalized installation identity rather than display paths from the report.
+    let mut input = json!({"protocol":"sfc-edit-4","source":source,"action":a["action_edit"],"transition":a["transition_edit"],
+        "root":root,"profile":runtime["matchedProfile"],
+        "backend":runtime["compileBackend"],"editorFingerprint":runtime["editorFingerprint"]});
     input.sort_all_objects();
     gxw_reader::project::sha(input.to_string().as_bytes())
 }
@@ -745,6 +755,8 @@ pub(crate) fn preview_write(a: &Value) -> Result<Value> {
     }
     Ok(result)
 }
+
+mod editor_stage;
 
 pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     let edit = edit_request(a)?;
@@ -816,32 +828,49 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         request["bodyEdit"] = json!({"block":edit.block.trim_end_matches(".Program.pou"),
             "kind":edit.kind.name(),"number":edit.number,"writeBody":edit.replacement.is_some()});
     }
-    let native = runtime::call(&installed, &request)?;
-    if native["ok"] != true
-        || native["blocks"].as_array().map(Vec::len) != Some(blocks.len())
-        || blocks
-            .iter()
-            .enumerate()
-            .any(|(i, b)| native["blocks"][i]["name"] != b["name"])
-        || native["project"]["checkStatus"] != "accepted"
-        || native["project"]["compileStatus"] != "accepted"
-        || native["project"]["saveStatus"] != "saved"
-    {
-        return Err(native["error"]
-            .as_str()
-            .unwrap_or("原生图形编译回执无效")
-            .into());
-    }
-    failure_report["stage"] = "readback".into();
-    if let Some(layout) = &layout {
-        verify_graph(layout, &native["blocks"][0]["cells"])?;
-    }
+    let editor = crate::backend::use_editor(&installed)?;
     let output = dir.join("output.gxw");
+    let editor_program;
+    let native = if editor {
+        project::verify_editor_access(&candidate)?;
+        editor_program = editor_stage::stage(
+            &original,
+            &candidate,
+            edited_body.as_ref(),
+            layout.as_ref(),
+            &blocks,
+        )?;
+        crate::backend::compile(&installed, &candidate, &output, true, failure_report)?;
+        None
+    } else {
+        editor_program = Vec::new();
+        let native = runtime::call(&installed, &request)?;
+        if native["ok"] != true
+            || native["blocks"].as_array().map(Vec::len) != Some(blocks.len())
+            || blocks
+                .iter()
+                .enumerate()
+                .any(|(i, b)| native["blocks"][i]["name"] != b["name"])
+            || native["project"]["checkStatus"] != "accepted"
+            || native["project"]["compileStatus"] != "accepted"
+            || native["project"]["saveStatus"] != "saved"
+        {
+            return Err(native["error"]
+                .as_str()
+                .unwrap_or("原生图形编译回执无效")
+                .into());
+        }
+        if let Some(layout) = &layout {
+            verify_graph(layout, &native["blocks"][0]["cells"])?;
+        }
+        Some(native)
+    };
+    failure_report["stage"] = "readback".into();
     let mut saved = Project::open(output.to_str().ok_or("路径无效")?)?;
     if saved.cpu != project.cpu {
         return Err("保存后的 CPU 不符".into());
     }
-    if edited_body.is_some()
+    if (edited_body.is_some() || editor)
         && (program_registrations(&saved) != program_registrations(&project)
             || gxw_reader::sfc::task_order(&mut saved)?
                 != gxw_reader::sfc::task_order(&mut project)?)
@@ -849,6 +878,12 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         return Err("原生保存改变了程序块的注册、数据流编号或所属目录".into());
     }
     let after = project::streams(&mut saved.inner)?;
+    let staged = if editor {
+        let mut source = Project::open(candidate.to_str().ok_or("临时文件路径无效")?)?;
+        Some(project::streams(&mut source.inner)?)
+    } else {
+        None
+    };
     if before.keys().ne(after.keys()) {
         return Err("SFC 工程流清单变化".into());
     }
@@ -866,6 +901,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
                 |edit| name == &edit.block,
             );
             if !may_edit
+                && !(editor && project::editor_metadata(name, bytes, &after[k]))
                 && !matches!(
                     name.as_str(),
                     "MAIN.res"
@@ -889,16 +925,42 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
             .find(|e| !e.scrap && e.name == full)
             .cloned()
             .ok_or("保存结果缺少程序块")?;
-        let actual = source(&saved.payload(&entry)?)?;
+        let raw = saved.payload(&entry)?;
+        if let Some(staged) = &staged {
+            let staged_raw = staged.get(&entry.id).ok_or("候选程序块缺失")?;
+            if &raw != staged_raw {
+                return Err(format!("编辑器保存的 {full} 与候选源码不符"));
+            }
+        }
+        let mut actual = source(&raw)?;
         let selection = edited_body.as_ref().filter(|edit| edit.block == full);
-        let graph_matches = if let Some(jump) = selection.and_then(|edit| edit.jump.as_ref()) {
-            actual.graph == jump.graph && byte_field(&native["blocks"][i]["graph"])? == jump.graph
+        if editor && selection.is_some() {
+            let end = actual.header.len();
+            if end == sources[&full].header.len() && actual.header[end - 4..] == [0, 0, 0, 0] {
+                actual.header[end - 4..].copy_from_slice(&sources[&full].header[end - 4..]);
+            }
+        }
+        let graph_matches = if editor {
+            if let Some(jump) = selection.and_then(|edit| edit.jump.as_ref()) {
+                actual.graph == jump.graph
+            } else {
+                layout.is_some() || actual.graph == sources[&full].graph
+            }
+        } else if let Some(jump) = selection.and_then(|edit| edit.jump.as_ref()) {
+            actual.graph == jump.graph
+                && byte_field(&native.as_ref().ok_or("缺少原生图形")?["blocks"][i]["graph"])?
+                    == jump.graph
         } else if edited_body.is_some() {
             actual.graph == sources[&full].graph
         } else {
-            actual.graph == byte_field(&native["blocks"][i]["graph"])?
+            actual.graph
+                == byte_field(&native.as_ref().ok_or("缺少图形转换结果")?["blocks"][i]["graph"])?
         };
-        if !graph_matches || b["bodies"] != native["blocks"][i]["bodies"] {
+        if !graph_matches
+            || native
+                .as_ref()
+                .is_some_and(|v| b["bodies"] != v["blocks"][i]["bodies"])
+        {
             return Err("图形或原生条件读回不一致".into());
         }
         if let Some(edit) = selection {
@@ -935,7 +997,10 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         .cloned()
         .ok_or("缺少 MAIN.res")?;
     let res = saved.payload(&main)?;
-    let compiled = byte_field(&native["program"])?;
+    let compiled = match &native {
+        Some(result) => byte_field(&result["program"])?,
+        None => editor_program,
+    };
     if res.len() < 58
         || u32::from_le_bytes(res[54..58].try_into().unwrap()) as usize != compiled.len()
         || res.get(58..58 + compiled.len()) != Some(compiled.as_slice())
@@ -946,7 +1011,17 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     if gxw_reader::project::sha(&bytes) != saved.fingerprint {
         return Err("SFC 文件在核验后发生改变".into());
     }
-    let mut native_report = native["project"].clone();
+    let mut native_report = match &native {
+        Some(v) => v["project"].clone(),
+        None => failure_report.clone(),
+    };
+    native_report["compileStatus"] = json!("accepted");
+    let backend = if editor {
+        "isolated-editor"
+    } else {
+        "direct-dll"
+    };
+    native_report["backend"] = json!(backend);
     let mut unchanged_blocks = Vec::new();
     if let Some(edit) = &edited_body {
         for (name, id, _) in program_registrations(&project) {
@@ -955,16 +1030,18 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
                     .push(json!({"name":name,"sha256":gxw_reader::project::sha(&before[id])}));
             }
         }
-        failure_report["stage"] = "reopen".into();
-        let hdb = project::stream(&mut saved.outer, "_hdb")?;
-        let reopened = runtime::reopen(&installed, dir, &bytes, &hdb)?;
-        native_report["reopenStatus"] = "verified".into();
-        native_report["reopenTimingsMs"] = reopened["timingsMs"].clone();
-        if let Some(warning) = reopened.get("cleanupError") {
-            native_report["reopenCleanupError"] = warning.clone();
-        }
-        if fs::read(&output).map_err(|e| e.to_string())? != bytes {
-            return Err("SFC 文件在重开验收期间发生改变".into());
+        if !editor {
+            failure_report["stage"] = "reopen".into();
+            let hdb = project::stream(&mut saved.outer, "_hdb")?;
+            let reopened = runtime::reopen(&installed, dir, &bytes, &hdb)?;
+            native_report["reopenStatus"] = "verified".into();
+            native_report["reopenTimingsMs"] = reopened["timingsMs"].clone();
+            if let Some(warning) = reopened.get("cleanupError") {
+                native_report["reopenCleanupError"] = warning.clone();
+            }
+            if fs::read(&output).map_err(|e| e.to_string())? != bytes {
+                return Err("SFC 文件在重开验收期间发生改变".into());
+            }
         }
     }
     if fs::read(template).map_err(|e| e.to_string())? != original {
@@ -998,10 +1075,17 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         .iter()
         .filter_map(|v| v["transitions"].as_u64())
         .sum();
-    let mut report = json!({"ok":true,"nativeProfile":native["nativeProfile"],"path":target,"sha256":gxw_reader::project::sha(&bytes),"representation":"native-sfc-graph","steps":steps,"blockCount":blocks.len(),"blockSummary":summaries,
+    native_report["stage"] = json!("complete");
+    let native = native.unwrap_or_default();
+    let native_ms = if editor {
+        &native_report["elapsedMs"]
+    } else {
+        &native["nativeMs"]
+    };
+    let mut report = json!({"ok":true,"compileBackend":backend,"isolatedDesktop":editor,"nativeProfile":native["nativeProfile"],"path":target,"sha256":gxw_reader::project::sha(&bytes),"representation":"native-sfc-graph","steps":steps,"blockCount":blocks.len(),"blockSummary":summaries,
         "transitions":transitions,"sourceReadback":true,"compiledReadback":true,"nativeBindingsReadback":true,"nativeProjectCompile":native_report,
-        "changedStreams":changed,"unrecognizedStreamsPreserved":true,"requiresProjectCompile":false,"nativeMs":native["nativeMs"],"totalMs":start.elapsed().as_secs_f64()*1000.0,
-        "computerUseCalls":0,"maxConcurrentNativeProcesses":1,"nativeProcessCount":if edited_body.is_some(){2}else{1},"physicalPlcVerified":false});
+        "changedStreams":changed,"unrecognizedStreamsPreserved":true,"requiresProjectCompile":false,"nativeMs":native_ms,"totalMs":start.elapsed().as_secs_f64()*1000.0,
+        "computerUseCalls":0,"maxConcurrentNativeProcesses":1,"nativeProcessCount":if editor || edited_body.is_some(){2}else{1},"physicalPlcVerified":false});
     if let Some(layout) = layout.filter(|layout| !layout.notes.is_empty()) {
         report["reviewNotes"] = json!(layout.notes);
     }

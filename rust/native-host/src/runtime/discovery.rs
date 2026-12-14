@@ -1,4 +1,4 @@
-//! Read file metadata only. Neither the DLL loader nor the compiler bridge is used here.
+//! Inspect files and menu resources without executing vendor code or opening a project.
 use crate::{
     fingerprints::{matched, PROFILES},
     Result,
@@ -10,6 +10,42 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn product_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .match_indices("gx works2")
+        .any(|(at, part)| !lower[at + part.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
+fn normalize(path: PathBuf) -> PathBuf {
+    let dir = if path
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("GD2.exe"))
+    {
+        path.parent().unwrap_or(&path)
+    } else {
+        &path
+    };
+    if dir
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("GPPW2"))
+    {
+        if let Some(parent) = dir.parent() {
+            if complete_root(parent) {
+                return parent.to_owned();
+            }
+        }
+    }
+    path
+}
+
+fn complete_root(path: &Path) -> bool {
+    path.is_absolute()
+        && path.join("GPPW2/GD2.exe").is_file()
+        && path.join("DNaviZero").is_dir()
+        && path.join("Easysocket").is_dir()
+}
+
 fn candidates() -> Vec<PathBuf> {
     let mut roots = BTreeMap::new();
     #[cfg(windows)]
@@ -19,7 +55,28 @@ fn candidates() -> Vec<PathBuf> {
             RegKey,
         };
         let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let mut register = |value: String| {
+            let path = normalize(PathBuf::from(value.trim().trim_matches('"')));
+            if complete_root(&path) {
+                let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+                roots.insert(canonical.to_string_lossy().to_lowercase(), path);
+            }
+        };
         for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+            for (key, field) in [
+                (
+                    r"SOFTWARE\MITSUBISHI\SWnDN-GPPW2\CurrentVersion",
+                    "InstallPath",
+                ),
+                (r"SOFTWARE\MITSUBISHI\SWnDN-GPPW2\App", "File Location"),
+            ] {
+                if let Ok(value) = machine
+                    .open_subkey_with_flags(key, KEY_READ | view)
+                    .and_then(|k| k.get_value::<String, _>(field))
+                {
+                    register(value);
+                }
+            }
             let Ok(products) = machine.open_subkey_with_flags(
                 r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
                 KEY_READ | view,
@@ -30,21 +87,16 @@ fn candidates() -> Vec<PathBuf> {
                 let Ok(product) = products.open_subkey_with_flags(name, KEY_READ | view) else {
                     continue;
                 };
-                if product
+                if !product
                     .get_value::<String, _>("DisplayName")
-                    .ok()
-                    .as_deref()
-                    != Some("GX Works2")
+                    .is_ok_and(|s| product_name(&s))
                 {
                     continue;
                 }
                 let Ok(dir) = product.get_value::<String, _>("InstallLocation") else {
                     continue;
                 };
-                let path = PathBuf::from(dir.trim_end_matches(['\\', '/']));
-                if path.is_absolute() && path.is_dir() {
-                    roots.insert(path.to_string_lossy().to_lowercase(), path);
-                }
+                register(dir);
             }
         }
     }
@@ -70,7 +122,7 @@ fn select(explicit: &str, environment: Option<PathBuf>, choices: &[PathBuf]) -> 
     if !root.is_absolute() {
         return Err("GX Works2 安装根目录须为绝对路径".into());
     }
-    Ok(root)
+    Ok(normalize(root))
 }
 pub(crate) fn installation(explicit: &str) -> Result<PathBuf> {
     select(
@@ -81,7 +133,7 @@ pub(crate) fn installation(explicit: &str) -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
-fn version(path: &Path) -> Option<String> {
+pub(crate) fn version(path: &Path) -> Option<String> {
     use std::{os::windows::ffi::OsStrExt, ptr};
     #[link(name = "version")]
     extern "system" {
@@ -128,7 +180,7 @@ fn version(path: &Path) -> Option<String> {
     }
 }
 #[cfg(not(windows))]
-fn version(_: &Path) -> Option<String> {
+pub(crate) fn version(_: &Path) -> Option<String> {
     None
 }
 
@@ -153,8 +205,20 @@ fn editor_profile(family: &str) -> Option<&'static str> {
         "1.615" => Some("gxw2-1615-editor"),
         "1.620" => Some("gxw2-1620-editor"),
         "1.635" => Some("gxw2-1635-editor"),
+        _ if family
+            .strip_prefix("1.")
+            .is_some_and(|n| n.len() == 3 && n.bytes().all(|c| c.is_ascii_digit())) =>
+        {
+            Some("gxw2-1xx-editor-candidate")
+        }
         _ => None,
     }
+}
+
+fn family_of(version: &str) -> Option<&str> {
+    let (major, rest) = version.split_once('.')?;
+    let (minor, _) = rest.split_once('.')?;
+    Some(&version[..major.len() + 1 + minor.len()])
 }
 
 fn scan(root: &Path) -> Value {
@@ -185,28 +249,21 @@ fn scan(root: &Path) -> Value {
         }
     }
     let observed = libraries[1]["fileVersion"].as_str();
-    let family = match observed
-        .map(|s| s.split('.').take(2).collect::<Vec<_>>().join("."))
-        .as_deref()
-    {
-        Some("1.615") => "1.615",
-        Some("1.620") => "1.620",
-        Some("1.635") => "1.635",
-        Some(_) => "other",
-        None => "unknown",
-    };
+    let family = observed.and_then(family_of).unwrap_or("unknown");
     let editor = root.join("GPPW2/GD2.exe");
     let editor_version = version(&editor);
     let editor_hash = fs::read(&editor)
         .ok()
+        .filter(|bytes| architecture(bytes) == Some("x86"))
         .map(|raw| gxw_reader::project::sha(&raw));
     let consistent = observed.is_some()
-        && editor_version.as_deref() == observed
+        && editor_hash.is_some()
+        && editor_version.as_deref().and_then(family_of) == Some(family)
         && libraries.iter().all(|v| v["architecture"] == "x86")
         && libraries
             .iter()
             .skip(1)
-            .all(|v| v["fileVersion"].as_str() == observed);
+            .all(|v| v["fileVersion"].as_str().and_then(family_of) == Some(family));
     let registered = candidates().iter().any(|p| {
         p.canonicalize()
             .ok()
@@ -216,8 +273,48 @@ fn scan(root: &Path) -> Value {
     let probe = editor_profile(family);
     let ready = profile.is_some();
     let eligible = consistent && registered && probe.is_some();
+    #[cfg(windows)]
+    let menus = if eligible {
+        crate::editor::verified_menus(root)
+    } else {
+        vec![]
+    };
+    #[cfg(not(windows))]
+    let menus: Vec<String> = vec![];
+    let resources: Vec<_> = menus
+        .iter()
+        .map(|code| {
+            let hashes: Vec<_> = ["GD2", "GD2Ctrl", "GD2DataMng"]
+                .iter()
+                .map(|prefix| {
+                    fs::read(root.join(format!("GPPW2/{prefix}_RC_{code}.dll")))
+                        .ok()
+                        .map(|bytes| gxw_reader::project::sha(&bytes))
+                })
+                .collect();
+            json!([code, hashes])
+        })
+        .collect();
+    let fingerprints: Vec<_> = libraries.iter().map(|row| &row["actualSha256"]).collect();
+    let fingerprint = gxw_reader::project::sha(
+        json!([
+            "editor-v1",
+            editor_hash,
+            editor_version,
+            fingerprints,
+            resources
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    #[cfg(windows)]
+    let editor_ready = eligible && !menus.is_empty() && crate::editor::verified(root, &fingerprint);
+    #[cfg(not(windows))]
+    let editor_ready = false;
     let mode = if ready {
         "verified_native"
+    } else if editor_ready {
+        "isolated_editor"
     } else if eligible {
         "editor_test_only"
     } else {
@@ -227,8 +324,11 @@ fn scan(root: &Path) -> Value {
         "family":family,"matchedProfile":profile.map(|p|p.id),
         "editorVersion":editor_version,"editorSha256":editor_hash,"registered":registered,"editorProfile":probe,
         "componentsConsistent":consistent,"editorTestEligible":eligible,"mode":mode,
-        "capabilities":{"offlineRead":true,"offlinePreview":true,"ladderSourceCopy":true,"nativeCompile":ready,
-            "nativeSfcSave":ready,"editorRoundTripTest":eligible},"adapter":profile.map(|p|p.adapter),
+        "editorFingerprint":fingerprint,"verifiedMenuCodePages":menus,"menuVerified":!menus.is_empty(),
+        "editorReady":editor_ready,"directDllReady":ready,
+        "capabilities":{"offlineRead":true,"offlinePreview":true,"ladderSourceCopy":true,"nativeCompile":ready || editor_ready,
+            "editorLadder":editor_ready,"editorSfcEdit":editor_ready,
+            "nativeSfcSave":ready||editor_ready,"editorRoundTripTest":eligible},"adapter":profile.map(|p|p.adapter),
         "verifiedCompiler":profile.map(|p|p.compiler_version),"maxSfcBlocks":profile.map(|p|p.max_blocks),
         "ready":ready,"libraries":libraries,"status":if ready{"matched"}else{"unverified_components"}})
 }
@@ -247,6 +347,61 @@ pub(crate) fn preflight(explicit: &str) -> Value {
     report["nativeProcessCount"] = json!(0);
     report
 }
+fn component(path: &Path) -> Value {
+    match fs::read(path) {
+        Ok(bytes) => json!({"status":"present","version":version(path),
+            "architecture":architecture(&bytes),"sha256":gxw_reader::project::sha(&bytes)}),
+        Err(error) => {
+            json!({"status":if error.kind()==std::io::ErrorKind::NotFound {"missing"} else {"unreadable"}})
+        }
+    }
+}
+
+#[cfg(windows)]
+fn mx_component(id: &str, view: u32) -> Value {
+    use winreg::{
+        enums::{HKEY_CLASSES_ROOT, KEY_READ},
+        RegKey,
+    };
+    let root = RegKey::predef(HKEY_CLASSES_ROOT);
+    let read = |key: String| {
+        root.open_subkey_with_flags(key, KEY_READ | view)
+            .and_then(|k| k.get_value::<String, _>(""))
+            .ok()
+    };
+    let Some(clsid) = read(format!(r"{id}\CLSID")) else {
+        return json!({"status":"unregistered"});
+    };
+    let Some(file) = read(format!(r"CLSID\{clsid}\InprocServer32")) else {
+        return json!({"status":"missing_server"});
+    };
+    let path = Path::new(file.trim_matches('"'));
+    if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+        || !path.is_absolute()
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+    {
+        return json!({"status":"unknown_location"});
+    }
+    component(path)
+}
+
+fn simulator_report(root: Option<&Path>) -> Value {
+    let file = |relative: &str| {
+        root.map(|root| component(&root.join("GPPW2/GX Simulator2").join(relative)))
+    };
+    let mut report = json!({"FXSimRun2":file("FXCPU/FXSimRun2.exe"),
+        "SimManager":file("Common/SimManager.exe"),"tested":false});
+    #[cfg(windows)]
+    {
+        use winreg::enums::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+        report["mx32"] = mx_component("ActProgType.ActProgType", KEY_WOW64_32KEY);
+        report["mx64"] = mx_component("ActProgType64.ActProgType64", KEY_WOW64_64KEY);
+    }
+    report
+}
+
 pub(crate) fn portable(explicit: &str) -> Value {
     let status = preflight(explicit);
     let mut reports = vec![];
@@ -258,6 +413,8 @@ pub(crate) fn portable(explicit: &str) -> Value {
         reports.push(status.clone());
     }
     for item in &mut reports {
+        let root = item["root"].as_str().map(PathBuf::from);
+        item["simulator"] = simulator_report(root.as_deref());
         for key in ["root", "candidates", "error"] {
             item.as_object_mut().unwrap().remove(key);
         }
@@ -279,14 +436,33 @@ pub(crate) fn portable(explicit: &str) -> Value {
 mod tests {
     use super::*;
     #[test]
+    fn recognizes_localized_products_and_registered_subfolders() {
+        assert!(product_name("MELSOFT GX Works2 1.635M"));
+        assert!(product_name("gx works2 中文"));
+        assert!(!product_name("GX Works20"));
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["GPPW2", "DNaviZero", "Easysocket"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let exe = dir.path().join("GPPW2/GD2.exe");
+        fs::write(&exe, b"fixture").unwrap();
+        assert_eq!(normalize(exe), dir.path());
+        assert_eq!(normalize(dir.path().join("GPPW2")), dir.path());
+    }
+    #[test]
     fn candidate_families_do_not_grant_native_access() {
-        for family in ["1.615", "1.635"] {
+        for family in [
+            "1.570", "1.590", "1.607", "1.615", "1.625", "1.635", "1.636",
+        ] {
             assert!(editor_profile(family).is_some());
             assert!(PROFILES
                 .iter()
                 .all(|p| !p.workspace_version.starts_with(family)));
         }
-        assert_eq!(editor_profile("1.636"), None);
+        for family in ["unknown", "1.62", "1.60x", "2.635"] {
+            assert_eq!(editor_profile(family), None);
+        }
+        assert_eq!(family_of("1.635.0.2"), Some("1.635"));
         assert_eq!(editor_profile("1.620"), Some("gxw2-1620-editor"));
     }
     #[test]

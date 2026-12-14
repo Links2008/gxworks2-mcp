@@ -1,6 +1,5 @@
 use crate::{
-    arg, fingerprints::GX_WORKS2_VERSION as GX_VERSION, ladder, project, runtime, sfc, token,
-    Result,
+    arg, fingerprints::GX_WORKS2_VERSION as GX_VERSION, ladder, project, sfc, token, Result,
 };
 use gx_author::{parse_il, validate_instructions, Instruction, InstructionIndex};
 use gxw_reader::{
@@ -148,11 +147,11 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
             return Err("原生 SFC 模板预检需要提供实际 .gxw 文件路径".into());
         }
         return Ok(
-            json!({"ok":true,"readOnly":true,"editorTestFamilies":["1.615","1.620","1.635"],"offlineLadderSourceCopy":{"tool":"gx_build_ladder","compile_native":false,"requiresCompile":true},"inventoryTool":"gx_gxw_inventory","profiles":[
+            json!({"ok":true,"readOnly":true,"editorTestFamilies":["1.615","1.620","1.635"],"editorCandidatePattern":"1.xxx","offlineLadderSourceCopy":{"tool":"gx_build_ladder","compile_native":false,"requiresCompile":true},"inventoryTool":"gx_gxw_inventory","profiles":[
                 {"format":"simple-ladder","cpus":["FX3U/FX3UC"],"readTool":"gx_gxw_open",
-                    "previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"requiresSingleMain":true,"requiresGxWorks2":GX_VERSION},
+                    "previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"requiresSingleMain":true,"directDllVersion":GX_VERSION,"editorRequiresSelfTest":true},
                 {"format":"native-sfc-graph","cpus":["FX3U/FX3UC"],"readTool":"gx_sfc_read",
-                    "generateNewTool":"gx_sfc_write","requiresCompatibleTemplate":true,"requiresGxWorks2":GX_VERSION},
+                    "generateNewTool":"gx_sfc_write","requiresCompatibleTemplate":true,"directDllVersion":GX_VERSION,"editorRequiresSelfTest":true},
                 {"format":"structured-text","cpus":ST_CPUS,"readTool":"gx_gxw_st_read","compareTool":"gx_gxw_st_compare"}
             ]}),
         );
@@ -165,7 +164,7 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
             match project::reviewable_ladder(&mut source) {
                 Ok(_) => {
                     row["previewTool"] = PREVIEW_TOOL.into();
-                    row["save"] = json!({"tool":SAVE_TOOL,"requiresGxWorks2":GX_VERSION,
+                    row["save"] = json!({"tool":SAVE_TOOL,"directDllVersion":GX_VERSION,"editorRequiresSelfTest":true,
                         "requiresReview":true,"newFile":true});
                 }
                 Err(reason) => row["previewReason"] = reason.into(),
@@ -176,11 +175,20 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
         "sourceSha256":source.fingerprint,"programs":rows});
     if check_native_sfc {
         let (template, _) = sfc::inspect_template(&mut source);
-        let runtime = runtime::preflight(arg(args, "installation_root")?);
+        let runtime = crate::installation_report(arg(args, "installation_root")?);
         let existing = sfc::edit_preflight(&mut source);
-        let can_edit = existing["ready"] == true && runtime["ready"] == true;
-        let can_generate = template["ready"] == true && runtime["ready"] == true;
-        result["nativeSfcPreflight"] = json!({"offlineEditPreview":existing["ready"],"editorTestEligible":runtime["editorTestEligible"],"ready":can_edit || can_generate,"canEdit":can_edit,"canGenerate":can_generate,"existing":existing,
+        let editor = runtime["compileBackend"] == "isolated-editor";
+        let template_allowed = !editor
+            || project::stream(&mut source.outer, "Project.gd2").is_ok_and(|v| v.is_empty());
+        let available = runtime["compileBackend"] != "unavailable" && template_allowed;
+        let can_edit = existing["ready"] == true && available;
+        let can_generate = template["ready"] == true
+            && available
+            && (!editor
+                || gxw_reader::sfc::task_order(&mut source)
+                    .is_ok_and(|order| order == ["Block.Program.pou", "Block1.Program.pou"]));
+        result["nativeSfcPreflight"] = json!({"compileBackend":runtime["compileBackend"],"editorTemplateAllowed":template_allowed,
+            "offlineEditPreview":existing["ready"],"editorTestEligible":runtime["editorTestEligible"],"ready":can_edit || can_generate,"canEdit":can_edit,"canGenerate":can_generate,"existing":existing,
             "template":template,"runtime":runtime,"nativeProcessCount":0,"computerUseCalls":0});
     }
     Ok(result)

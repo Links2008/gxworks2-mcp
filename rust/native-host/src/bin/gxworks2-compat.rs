@@ -13,8 +13,7 @@ use std::{
 };
 type Res<T> = Result<T, &'static str>;
 #[cfg(windows)]
-#[path = "compat/editor.rs"]
-mod editor;
+use gx_native_host::editor;
 
 const CASES: [(&str, &str); 4] = [
     (
@@ -226,7 +225,7 @@ fn one(root: &Path, dir: &Path, case: &str, digest: &str, run: bool, log: &mut V
     }
     let (expect, _) = inspect(&input, case)?;
     // No document supplied by the caller can reach the editor.
-    let desktop = editor::Desktop::new()?;
+    let desktop = editor::Desktop::new(false)?;
     log["first"] = json!({});
     desktop.pass(root, &input, sfc, true, &mut log["first"])?;
     let (after, output) = inspect(&input, case)?;
@@ -297,8 +296,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let private = gx_native_host::portable_diagnostic(&root);
     let path = PathBuf::from(env["root"].as_str().unwrap_or(""));
     let can_run = env["editorTestEligible"] == true && !offline;
-    let menus = can_run && editor::menu_ok(&path);
-    let mut result = json!({"schema":1,"suite":"gxw2-compat-1","targetFamilies":["1.635","1.615"],"sourceVersion":"1.620.0.1","environment":private,"offlineOnly":offline,
+    let menus = can_run && env["menuVerified"] == true;
+    let mut result = json!({"schema":2,"suite":"gxw2-compat-2","targetFamilies":["1.635","1.615"],"editorCandidatePattern":"1.xxx","sourceVersion":"1.620.0.1","environment":private,"offlineOnly":offline,
     "menuVerified":menus,"cases":[],"directBridgeTested":false,"simulated":false,"physicalPLC":false,
     "mode":if offline{"offline"}else if !can_run{"editor_not_eligible"}else if !menus{"menu_unverified"}else{"isolated_editor"}});
     let mut save = |result: &Value| -> std::io::Result<()> {
@@ -332,7 +331,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{case}  {}", log["result"]);
         result["cases"].as_array_mut().unwrap().push(log);
         save(&result)?;
-        if response == Err("gx_in_use") {
+        if matches!(response, Err("gx_in_use" | "simulator_in_use")) {
             result["busy"] = json!(true);
             break;
         }
@@ -350,8 +349,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     result["summary"] = json!({"expected":total,"attempted":cases.len(),"editorPassed":passed,"casesWithExitWarning":warnings,
  "fullSuitePassed":passed==CASES.len(),"nativeBridgeAuthorizedByReport":false});
     result["finished"] = json!(true);
+    if passed == CASES.len() && menus && only.is_none() {
+        let current = gx_native_host::installation_report(&root);
+        if current["editorFingerprint"] != env["editorFingerprint"]
+            || current["root"] != env["root"]
+        {
+            return Err("测试期间安装环境变化，请重测".into());
+        }
+        editor::record_success(&current)?;
+        result["summary"]["editorBackendVerified"] = json!(true);
+    }
+    result["feedbackUrl"] = json!(
+        "https://github.com/Links2008/gxworks2-mcp/issues/new?title=GX%20Works2%20Compatibility"
+    );
     save(&result)?;
     println!("编辑器实测 {passed}/{total} 项通过，{warnings} 项出现退出提示。");
+    println!("反馈入口 https://github.com/Links2008/gxworks2-mcp/issues/new");
     println!(
         "已生成 {}，请只回传该 JSON 文件。",
         report.file_name().unwrap().to_string_lossy()

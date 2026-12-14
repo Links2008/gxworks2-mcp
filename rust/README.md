@@ -1,6 +1,12 @@
 # GX Works2 MCP for Windows · Rust
 
-## 预览版 0.2.0-alpha.3
+## 预览版 0.2.0-alpha.4
+
+先运行配套兼容性测试包中的 `gxworks2-compat.exe`，在同一 Windows 用户下用 `gx_workspace_status` 检查 `nativeCompile.compileBackend`。默认 `auto` 优先使用已核验的 `direct-dll`。其他通过全部四项测试的安装可以使用 `isolated-editor` 生成梯形图、另存补丁、从双块模板生成 SFC 或定向编辑已有 SFC。源工程与输出路径需分开。原生组件不匹配且自检未通过时仍可离线预览。
+
+通过服务环境变量 `GXWORKS2_COMPILE_BACKEND` 显式选择 `direct-dll` 或 `isolated-editor`。编辑器操作可与已有 GD2 窗口共存，开始时须退出仿真器。安装根目录和 GPPW2 子目录均可用于 `GXWORKS2_INSTALL_ROOT`。编辑器另存限可编辑、Project.gd2 为空的受支持工程。编译结果以源文件比对、MAIN.res 校验及重开回执为准。1.615 与 1.635 尚待对应安装实测。[反馈兼容性问题](https://github.com/Links2008/gxworks2-mcp/issues/new)
+
+## 既有版本说明 0.2.0-alpha.3
 
 1.635 和 1.615 新增隔离编辑器测试配置。先下载 [GX Works2 兼容性测试包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.3/GXWorks2-Compatibility-Test-1.635-1.615-Windows-x64.zip)，解压后运行 gxworks2-compat.exe。程序在本地注册安装、编辑器版本、组件架构和离线菜单核对通过后，仅处理哈希固定的合成样本。支持简体中文及英文菜单识别。其他版本或菜单未匹配时保留离线检查。报告中的 fullSuitePassed 仅针对四个样本，不能用于激活原生 DLL 接口。
 

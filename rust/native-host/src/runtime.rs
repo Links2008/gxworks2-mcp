@@ -174,12 +174,7 @@ fn disappeared(path: &Path) -> bool {
         }
     }
 }
-pub fn call(root: &Path, request: &Value) -> Result<Value> {
-    let status = preflight(root.to_str().ok_or("安装路径无效")?);
-    let profile = status["matchedProfile"]
-        .as_str()
-        .ok_or("原生组件未匹配已验证配置，请运行 gxworks2-diagnose")?;
-    let binary = path()?;
+pub(crate) fn compiler_lock() -> Result<fs::File> {
     let lock_path = env::temp_dir().join("gxworks2-mcp-native1620.lock");
     let lock = fs::OpenOptions::new()
         .read(true)
@@ -198,6 +193,16 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
             Err(e) => return Err(format!("原生编译器正在使用：{e}")),
         }
     }
+    Ok(lock)
+}
+
+pub fn call(root: &Path, request: &Value) -> Result<Value> {
+    let status = preflight(root.to_str().ok_or("安装路径无效")?);
+    let profile = status["matchedProfile"]
+        .as_str()
+        .ok_or("原生组件未匹配已验证配置，请运行 gxworks2-diagnose")?;
+    let binary = path()?;
+    let _lock = compiler_lock()?;
     let mut cmd = Command::new(&binary);
     #[cfg(windows)]
     {

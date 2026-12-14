@@ -238,6 +238,134 @@ pub fn source(raw: &[u8]) -> Result<SfcSource> {
     read_source(raw, true)
 }
 
+/// Prepare an existing, fully decoded FX block for conversion by the editor.
+/// Only the chosen child frame, its graph references and the dirty flag can change.
+pub fn editor_candidate(
+    raw: &[u8],
+    action: bool,
+    number: usize,
+    body: Option<&[u8]>,
+    graph: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let src = source(raw)?;
+    let flag = src.header.len() - 4;
+    if word(raw, flag)? > 1 {
+        return Err("原生块转换标记未知".into());
+    }
+    let mut out = raw.to_vec();
+    out[flag..flag + 4].fill(0);
+    let mut reader = Reader::new(raw);
+    reader.take(src.header.len())?;
+    reader.expect(240)?;
+    let size = reader.u()?;
+    let start = reader.pos + 16;
+    reader.take(size)?;
+    if let Some(tokens) = graph {
+        if tokens.len() != src.graph.len() {
+            return Err("跳转的图形编码长度改变".into());
+        }
+        out[start..start + tokens.len()].copy_from_slice(tokens);
+    }
+    if let Some(bytes) = body {
+        let zoom = if action {
+            let target = src.actions.get(&number).ok_or("动作编号缺失")?;
+            let [key] = target.zooms.as_slice() else {
+                return Err("动作子段非唯一".into());
+            };
+            if src
+                .actions
+                .values()
+                .filter(|a| a.zooms.contains(key))
+                .count()
+                != 1
+            {
+                return Err("多个动作复用同一子段".into());
+            }
+            Some(key)
+        } else {
+            None
+        };
+        let mut position = None;
+        for _ in 0..reader.count()? {
+            let name = reader.name()?;
+            if zoom == Some(&name) {
+                position = Some(reader.pos);
+            }
+            reader.child(false)?;
+        }
+        if !action {
+            for _ in 0..reader.count()? {
+                reader.name()?;
+                reader.u()?;
+                for _ in 0..reader.count()? {
+                    reader.expect(0)?;
+                    reader.name()?;
+                }
+                reader.expect(1)?;
+            }
+            for _ in 0..reader.count()? {
+                reader.name()?;
+                if reader.u()? == number {
+                    position = Some(reader.pos);
+                }
+                reader.child(false)?;
+            }
+        }
+        let at = position.ok_or("缺少程序体登记")?;
+        let old = word(raw, at + 4)?;
+        let size = u32::try_from(bytes.len() + 20)
+            .map_err(|_| "程序体过长")?
+            .to_le_bytes();
+        out[at + 4..at + 8].copy_from_slice(&size);
+        out[at + 8..at + 12].copy_from_slice(&size);
+        out.splice(at + 28..at + 8 + old, bytes.iter().copied());
+    }
+    if block(&out)?["topologyVerified"] != true {
+        return Err("修改后拓扑无效".into());
+    }
+    Ok(out)
+}
+
+/// Append the graph in native task order, interleaving the registered bodies.
+/// Used only as an independent comparison against the editor's MAIN.res.
+pub fn append_fx_block(out: &mut Vec<u8>, index: usize, raw: &[u8]) -> Result<()> {
+    let src = source(raw)?;
+    let mut reader = Reader::new(&src.graph);
+    let index = u8::try_from(index).map_err(|_| "任务编号过大")?;
+    out.extend_from_slice(&[5, 108, 1, 2, 5, 4, 0xdc, index, 4]);
+    while reader.pos < src.graph.len() {
+        let at = reader.pos;
+        let tag = reader.take(5)?;
+        let child = match tag {
+            [5, 108, 4, 28 | 20, 5] => {
+                reader.operand(0x98)?;
+                let id = reader.operand(0x98)?;
+                Some(&src.actions.get(&id).ok_or("缺少动作")?.body)
+            }
+            [5, 108, 2, 23, 5] => {
+                let id = reader.operand(0x98)?;
+                Some(&src.actions.get(&id).ok_or("缺少扫描块")?.body)
+            }
+            [5, 108, 2, 4 | 29 | 30 | 5, 5] => {
+                let id = reader.operand(0x99)?;
+                Some(&src.transitions.get(&id).ok_or("缺少转移")?.body)
+            }
+            [5, 98, 2, 0, 5] => {
+                reader.operand(0x98)?;
+                None
+            }
+            [5, 108, 1, 10, 5] => None,
+            _ => return Err("不支持验证此 SFC 图形".into()),
+        };
+        out.extend_from_slice(&src.graph[at..reader.pos]);
+        if let Some(body) = child {
+            out.extend_from_slice(body);
+        }
+    }
+    out.extend_from_slice(&[5, 108, 1, 3, 5]);
+    Ok(())
+}
+
 fn read_source(raw: &[u8], require_decoded_bodies: bool) -> Result<SfcSource> {
     let mut r = Reader::new(raw);
     r.name()?;

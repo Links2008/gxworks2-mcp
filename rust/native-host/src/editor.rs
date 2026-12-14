@@ -1,5 +1,6 @@
 //! A dedicated desktop and job for each editor pass. Never attach to a user window.
-use super::{json, Res, Value};
+use serde_json::{json, Value};
+type Res<T> = std::result::Result<T, &'static str>;
 use std::{
     fs,
     path::Path,
@@ -17,6 +18,38 @@ use windows_sys::Win32::{
 };
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn receipt_path(root: &Path) -> Res<std::path::PathBuf> {
+    let home = std::env::var_os("LOCALAPPDATA").ok_or("missing_localappdata")?;
+    let root = root.canonicalize().map_err(|_| "installation_root")?;
+    let id = gxw_reader::project::sha(root.to_string_lossy().to_lowercase().as_bytes());
+    Ok(std::path::PathBuf::from(home)
+        .join("GXWorks2-MCP/editor-v1")
+        .join(id))
+}
+
+pub(crate) fn verified(root: &Path, fingerprint: &str) -> bool {
+    receipt_path(root)
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|s| s == fingerprint)
+}
+
+pub fn record_success(status: &Value) -> Result<(), String> {
+    if status["editorTestEligible"] != true || status["menuVerified"] != true {
+        return Err("不满足编辑器自检条件".into());
+    }
+    let path = receipt_path(Path::new(status["root"].as_str().ok_or("安装目录缺失")?))?;
+    let fingerprint = status["editorFingerprint"]
+        .as_str()
+        .ok_or("编辑器指纹缺失")?;
+    let dir = path.parent().ok_or("自检目录缺失")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    fs::write(temp.path(), fingerprint).map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 fn pause(ms: u64) {
     thread::sleep(Duration::from_millis(ms))
@@ -58,7 +91,7 @@ fn deskname(d: HDESK) -> Res<String> {
     };
     Ok(label(&buf))
 }
-fn available() -> Res<()> {
+fn available(allow_editor: bool) -> Res<()> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
@@ -71,11 +104,10 @@ fn available() -> Res<()> {
             return Err("process_snapshot");
         }
         loop {
-            if matches!(
-                label(&e.szExeFile).to_ascii_lowercase().as_str(),
-                "gd2.exe" | "fxsimrun2.exe" | "simmanager.exe"
-            ) {
-                return Err("gx_in_use");
+            match label(&e.szExeFile).to_ascii_lowercase().as_str() {
+                "gd2.exe" if !allow_editor => return Err("gx_in_use"),
+                "fxsimrun2.exe" | "simmanager.exe" => return Err("simulator_in_use"),
+                _ => {}
             }
             if Process32NextW(snap, &mut e) == 0 {
                 break;
@@ -93,17 +125,31 @@ fn norm(s: &str) -> String {
         .to_lowercase()
 }
 // Only use offline commands whose localized labels and numeric resource IDs agree.
-pub fn menu_ok(root: &Path) -> bool {
+pub fn verified_menus(root: &Path) -> Vec<String> {
+    let mut verified = Vec::new();
     unsafe {
-        for lang in ["936", "1252"] {
-            let path = root.join(format!("GPPW2/GD2_RC_{lang}.dll"));
+        let Ok(files) = fs::read_dir(root.join("GPPW2")) else {
+            return verified;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            let filename = file.file_name().to_string_lossy().to_ascii_lowercase();
+            let Some(lang) = filename
+                .strip_prefix("gd2_rc_")
+                .and_then(|s| s.strip_suffix(".dll"))
+            else {
+                continue;
+            };
+            if lang.is_empty() || !lang.bytes().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
             let lib = LoadLibraryExW(
                 wide(&path.to_string_lossy()).as_ptr(),
                 null_mut(),
                 LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
             );
             if lib.is_null() {
-                continue;
+                return vec![];
             }
             let menu = LoadMenuW(lib, 128usize as *const u16);
             let mut flags = 0;
@@ -117,47 +163,65 @@ pub fn menu_ok(root: &Path) -> bool {
                         let mut b = [0u16; 300];
                         GetMenuStringW(sub, k as u32, b.as_mut_ptr(), 300, MF_BYPOSITION);
                         let text = norm(&label(&b));
-                        match GetMenuItemID(sub, k) {
-                            1026 if text == "save" || text.starts_with("保存(") => flags |= 1,
-                            1124 if text.contains("程序检查")
-                                || text.contains("checkprogram")
-                                || text.contains("programcheck") =>
-                            {
-                                flags |= 2
-                            }
-                            1183 if !text.contains("run")
-                                && (text.starts_with("转换(")
-                                    || text == "build"
-                                    || text == "convert") =>
-                            {
-                                flags |= 4
-                            }
-                            1185 if !text.contains("run")
-                                && (text.contains("全部编译") || text.contains("rebuildall")) =>
-                            {
-                                flags |= 8
-                            }
-                            _ => {}
-                        }
+                        flags |= menu_flag(GetMenuItemID(sub, k), &text);
                     }
                 }
                 DestroyMenu(menu);
             }
             FreeLibrary(lib);
-            if flags == 15 {
-                return true;
+            if flags != 15 {
+                return vec![];
             }
+            verified.push(lang.to_owned());
         }
     }
-    false
+    verified.sort();
+    verified
+}
+
+fn menu_flag(id: u32, name: &str) -> u8 {
+    let name = name.trim_end_matches("...").trim_end_matches('…');
+    match (id, name) {
+        (1026, "save" | "保存(s)" | "上書き保存(s)" | "儲存(s)" | "저장(s)") => 1,
+        (
+            1124,
+            "checkprogram"
+            | "programcheck"
+            | "程序检查(g)"
+            | "プログラムチェック(g)"
+            | "程式檢查(g)"
+            | "프로그램체크(g)",
+        ) => 2,
+        (
+            1183,
+            "build"
+            | "convert"
+            | "转换(+编译)(b)"
+            | "変換(+コンパイル)(b)"
+            | "轉換(+編譯)(b)"
+            | "변환(+컴파일)(b)",
+        ) => 4,
+        (
+            1185,
+            "rebuildall"
+            | "转换(+全部编译)(全部程序)(r)"
+            | "変換(+全コンパイル)(すべてのプログラム)(r)"
+            | "轉換(+全部編譯)(全部程式)(r)"
+            | "변환(+모두컴파일)(모든프로그램)(r)",
+        ) => 8,
+        _ => 0,
+    }
 }
 pub struct Desktop {
     desk: Desk,
     name: String,
+    allow_editor: bool,
+    _lock: fs::File,
 }
 impl Desktop {
-    pub fn new() -> Res<Self> {
-        available()?;
+    pub fn new(allow_editor: bool) -> Res<Self> {
+        let lock = crate::runtime::compiler_lock().map_err(|_| "compiler_busy")?;
+        available(allow_editor)?;
         let name = format!("GXW2_Compat_{}_{}", std::process::id(), unsafe {
             GetCurrentThreadId()
         });
@@ -169,7 +233,12 @@ impl Desktop {
         if deskname(desk.0)? != name || deskname(input.0)? == name {
             return Err("desktop_isolation");
         };
-        Ok(Self { desk, name })
+        Ok(Self {
+            desk,
+            name,
+            allow_editor,
+            _lock: lock,
+        })
     }
     pub fn pass(
         &self,
@@ -179,7 +248,7 @@ impl Desktop {
         save: bool,
         log: &mut Value,
     ) -> Res<()> {
-        available()?;
+        available(self.allow_editor)?;
         let app = unsafe { self.start(root, file) }?;
         let began = Instant::now();
         let mut result = app.inspect(file, sfc, save, log);
@@ -359,6 +428,11 @@ impl App<'_> {
         let s = self.message(h);
         if stage == "open"
             && (s.contains("试图打开的工程为未设置安全性检查")
+                || s.contains(
+                    "開こうとしているプロジェクトはセキュリティチェックが設定されていない",
+                )
+                || s.contains("嘗試開啟的工程為未設定安全性檢查")
+                || s.contains("열려고 하는 프로젝트는 보안 체크가 설정되어 있지 않는")
                 || ((s.contains("security check") || s.contains("security verification"))
                     && s.contains("open")
                     && s.contains("project")))
@@ -367,6 +441,9 @@ impl App<'_> {
             log["fixtureOpenPrompt"] = json!(true);
         } else if stage == "save"
             && (s.contains("是否启用设置并保存")
+                || s.contains("設定を有効にして保存しますか")
+                || s.contains("啟用設定並儲存嗎")
+                || s.contains("설정을 유효로 하고 저장하시겠습니까")
                 || (s.contains("enable")
                     && (s.contains("security check") || s.contains("security verification"))
                     && s.contains("save")))
@@ -424,10 +501,11 @@ impl App<'_> {
         log["opened"] = json!(true);
         if save {
             log["stage"] = json!("convert");
+            available(true)?;
             self.post(
                 h,
                 WM_COMMAND,
-                if sfc && file.file_stem().unwrap() != "S6B" {
+                if sfc && !self.desktop.allow_editor && file.file_stem().unwrap() != "S6B" {
                     1185
                 } else {
                     1183
@@ -449,7 +527,16 @@ impl App<'_> {
         let dialog = loop {
             if let Some(d) = self.dialogs().into_iter().find(|h| {
                 let s = norm(&text(*h));
-                s.contains("程序检查") || s.contains("checkprogram") || s.contains("programcheck")
+                [
+                    "程序检查",
+                    "checkprogram",
+                    "programcheck",
+                    "プログラムチェック",
+                    "程式檢查",
+                    "프로그램체크",
+                ]
+                .iter()
+                .any(|word| s.contains(word))
             }) {
                 break d;
             }
@@ -486,7 +573,10 @@ impl App<'_> {
         log["checkOptions"] = json!(checks);
         let run = self.button(dialog, 12013)?;
         let capt = norm(&text(run));
-        if !(capt.contains("执行") || capt.contains("execute")) {
+        if !["执行", "execute", "実行", "執行", "실행"]
+            .iter()
+            .any(|word| capt.contains(word))
+        {
             return Err("check_button_layout");
         }
         self.click(dialog, 12013)?;
@@ -495,6 +585,11 @@ impl App<'_> {
             if let Some(answer) = self.dialogs().into_iter().find(|v| *v != dialog) {
                 let s = self.message(answer);
                 if s.contains("程序检查已完成") && s.contains("无错误")
+                    || s.contains("プログラムチェックが完了しました")
+                        && s.contains("エラーはありませんでした")
+                    || s.contains("程式檢查已完成") && s.contains("無錯誤")
+                    || s.contains("프로그램 체크가 완료되었습니다")
+                        && s.contains("에러는 없었습니다")
                     || s.contains("check") && s.contains("complet") && s.contains("no error")
                 {
                     let id = if self.button(answer, 2).is_ok() { 2 } else { 1 };
@@ -585,5 +680,67 @@ impl App<'_> {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localized_commands_require_the_right_id_and_caption() {
+        assert_eq!(menu_flag(1026, &norm("上書き保存(&S)")), 1);
+        assert_eq!(menu_flag(1124, &norm("程式檢查(&G)...")), 2);
+        assert_eq!(menu_flag(1183, &norm("變更")), 0);
+        assert_eq!(menu_flag(1185, &norm("RUN")), 0);
+        assert_eq!(menu_flag(1026, &norm("&Build")), 0);
+    }
+
+    #[test]
+    #[ignore = "explicit two-desktop acceptance with the pinned ladder fixture"]
+    fn editor_real_coexistence() {
+        assert_eq!(
+            std::env::var("GXWORKS2_COMPILE_BACKEND").as_deref(),
+            Ok("isolated-editor")
+        );
+        let sample =
+            std::path::PathBuf::from(std::env::var_os("GXW_EDITOR_SAMPLES").unwrap()).join("L.gxw");
+        let original = fs::read(sample).unwrap();
+        assert_eq!(
+            gxw_reader::project::sha(&original),
+            "145a12ac7d8b38d6fafe35504dfbca9c4ab019ff254f489e018511f973e3ab78"
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let observer = temp.path().join("observer.gxw");
+        fs::write(&observer, &original).unwrap();
+        let root = crate::runtime::installation("").unwrap();
+        let desktop = Desktop::new(false).unwrap();
+        let app = unsafe { desktop.start(&root, &observer) }.unwrap();
+        let mut info = json!({});
+        app.inspect(&observer, false, false, &mut info).unwrap();
+        let frame = app.frame().unwrap();
+        let title = text(frame);
+        assert!(title.contains("observer.gxw"));
+        fs2::FileExt::unlock(&desktop._lock).unwrap();
+        let output = temp.path().join("parallel.gxw");
+        let result = std::thread::spawn(move || {
+            crate::call(
+                "gx_build_ladder",
+                &json!({"path":output,"cpu":"FX3U","il":"LD X0\nOUT M45\nEND","confirm":true}),
+            )
+            .unwrap()
+            .unwrap()
+        })
+        .join()
+        .unwrap();
+        assert!(app.owns(frame));
+        assert_eq!(text(frame), title);
+        assert!(app.dialogs().is_empty());
+        assert_eq!(fs::read(&observer).unwrap(), original);
+        app.close(&mut info).unwrap();
+        println!("observer unchanged: {info}; compile: {result}");
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["compileBackend"], "isolated-editor");
+        assert_eq!(result["nativeProjectCompile"]["reopenStatus"], "verified");
     }
 }

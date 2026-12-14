@@ -65,14 +65,14 @@ pub(crate) fn editable(p: &mut Project) -> Result<BTreeSet<String>> {
         .filter_map(|(id, yes)| yes.then_some(id))
         .collect())
 }
-fn replace(c: &mut Compound, name: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn replace(c: &mut Compound, name: &str, bytes: &[u8]) -> Result<()> {
     let mut s = c.open_stream(name).map_err(|e| e.to_string())?;
     s.set_len(0).map_err(|e| e.to_string())?;
     s.write_all(bytes)
         .and_then(|_| s.flush())
         .map_err(|e| e.to_string())
 }
-fn history(raw: &[u8], id: &str, old: &[u8], new: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn history(raw: &[u8], id: &str, old: &[u8], new: &[u8]) -> Result<Vec<u8>> {
     static ROW: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)<D_History\b[^>]*>.*?</D_History>").unwrap());
     static ID: LazyLock<Regex> =
@@ -338,7 +338,48 @@ pub fn verify_single(path: &Path) -> Result<String> {
     single_main(&project)?;
     Ok(project.encoding)
 }
+pub(crate) fn verify_editor_access(path: &Path) -> Result<()> {
+    let mut p = open(path)?;
+    if !stream(&mut p.outer, "Project.gd2")?.is_empty() {
+        return Err("隔离编辑器需要 Project.gd2 为空的可编辑副本".into());
+    }
+    let permits = editable(&mut p)?;
+    if p.entries
+        .iter()
+        .any(|e| !e.scrap && matches!(e.kind(), "program" | "pou") && !permits.contains(&e.id))
+    {
+        return Err("工程源码或编译资源的编辑权限受限".into());
+    }
+    Ok(())
+}
+#[cfg(test)]
 pub fn verify_saved(candidate: &Path, saved: &Path) -> Result<(Vec<u8>, Vec<String>)> {
+    verify_saved_mode(candidate, saved, false)
+}
+pub(crate) fn editor_metadata(name: &str, old: &[u8], new: &[u8]) -> bool {
+    match name {
+        "Gppw2.gpj" | "CallTree.dat" => true,
+        "UserLibrary.col" | "UserLibraryCollection.col" => {
+            old.len() == 62
+                && new.len() == 62
+                && old[..20] == new[..20]
+                && old[21..] == new[21..]
+                && matches!((old[20], new[20]), (1, 2) | (2, 1))
+        }
+        _ if name.ends_with(".prj") => {
+            old.len() >= 76
+                && new.len() == old.len()
+                && old[..60] == new[..60]
+                && old[76..] == new[76..]
+        }
+        _ => false,
+    }
+}
+pub fn verify_saved_mode(
+    candidate: &Path,
+    saved: &Path,
+    editor: bool,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let mut a = open(candidate)?;
     let mut b = open(saved)?;
     single_main(&a)?;
@@ -359,6 +400,9 @@ pub fn verify_saved(candidate: &Path, saved: &Path) -> Result<(Vec<u8>, Vec<Stri
         if &bm[k] != name
             && bm[k]
                 != match name.as_str() {
+                    "UserLibraryCollection.col" if editor => "UserLibrary.col",
+                    "MELSEC.lif" if editor => "MELSECFunction.lif",
+                    "IEC.lif" if editor => "IECFunction.lif",
                     "UserLibrary.col" => "UserLibraryCollection.col",
                     "MELSECFunction.lif" => "MELSEC.lif",
                     "IECFunction.lif" => "IEC.lif",
@@ -377,16 +421,26 @@ pub fn verify_saved(candidate: &Path, saved: &Path) -> Result<(Vec<u8>, Vec<Stri
     for (k, bytes) in &old {
         if bytes != &new[k] {
             let name = am.get(k).unwrap_or(k);
-            if !matches!(
-                name.as_str(),
-                "MAIN.res"
-                    | "Param.lup"
-                    | "SystemLabel.sld"
-                    | "DeviceAssignment.dat"
-                    | "ProgramAnalysis.dat"
-                    | "DebugInformation.dat"
-                    | "ESCompiler.stg"
-            ) {
+            if editor && name == "MAIN.Program.pou" && bytes.len() >= 54 {
+                let mut expected = bytes.clone();
+                expected[50..54].copy_from_slice(&1u32.to_le_bytes());
+                if expected == new[k] {
+                    changed.insert(name.clone());
+                    continue;
+                }
+            }
+            if !(editor && editor_metadata(name, bytes, &new[k]))
+                && !matches!(
+                    name.as_str(),
+                    "MAIN.res"
+                        | "Param.lup"
+                        | "SystemLabel.sld"
+                        | "DeviceAssignment.dat"
+                        | "ProgramAnalysis.dat"
+                        | "DebugInformation.dat"
+                        | "ESCompiler.stg"
+                )
+            {
                 return Err(format!("未知数据流改变：{name}"));
             }
             changed.insert(name.clone());

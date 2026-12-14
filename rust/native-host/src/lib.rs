@@ -1,5 +1,8 @@
 //! Local-only GXW authoring and verified 32-bit compiler handoff.
+mod backend;
 mod diagnostics;
+#[cfg(windows)]
+pub mod editor;
 #[path = "../../native-bridge/src/fingerprints.rs"]
 mod fingerprints;
 mod project;
@@ -32,11 +35,21 @@ pub fn portable_diagnostic(root: &str) -> Value {
 }
 
 pub fn installation_report(explicit: &str) -> Value {
-    runtime::preflight(explicit)
+    let mut status = runtime::preflight(explicit);
+    match backend::selected(&status) {
+        Ok(backend) => status["compileBackend"] = json!(backend),
+        Err(message) => {
+            status["compileBackend"] = json!("unavailable");
+            status["compileHint"] = json!(message);
+        }
+    }
+    status
 }
 
 pub fn installation_status() -> Value {
-    runtime::preflight("")
+    let mut status = installation_report("");
+    status["ready"] = json!(status["compileBackend"] != "unavailable");
+    status
 }
 
 pub const TOOLS: &[&str] = &[
@@ -131,46 +144,59 @@ fn ladder(
         let installed = runtime::installation(arg(a, "installation_root")?)?;
         let encoding = project::verify_single(&input)?;
         report["stage"] = "compile".into();
-        let built = runtime::call(
-            &installed,
-            &json!({"projectDirectory":dir,"ladderMode":"compile"}),
-        )?;
-        if let Some(rec) = built.as_object() {
-            for (k, v) in rec {
-                if k != "ok" && k != "error" {
-                    report[k] = v.clone();
+        let saved = dir.join("output.gxw");
+        let editor = backend::use_editor(&installed)?;
+        if editor {
+            project::verify_editor_access(&input)?;
+            backend::compile(&installed, &input, &saved, false, report)?;
+        } else {
+            report["backend"] = json!("direct-dll");
+            let built = runtime::call(
+                &installed,
+                &json!({"projectDirectory":dir,"ladderMode":"compile"}),
+            )?;
+            if let Some(rec) = built.as_object() {
+                for (k, v) in rec {
+                    if k != "ok" && k != "error" {
+                        report[k] = v.clone();
+                    }
                 }
             }
-        }
-        diagnostics::annotate(report, program, &encoding);
-        if built["ok"] != true {
-            return Err(built["error"].as_str().unwrap_or("原生编译失败").to_owned());
-        }
-        if built["compileStatus"] != "accepted"
-            || built["checkStatus"] != "accepted"
-            || built["saveStatus"] != "saved"
-        {
-            return Err("原生编译、检查或保存回执不完整".into());
+            diagnostics::annotate(report, program, &encoding);
+            if built["ok"] != true {
+                return Err(built["error"].as_str().unwrap_or("原生编译失败").to_owned());
+            }
+            if built["compileStatus"] != "accepted"
+                || built["checkStatus"] != "accepted"
+                || built["saveStatus"] != "saved"
+            {
+                return Err("原生编译、检查或保存回执不完整".into());
+            }
         }
         report["stage"] = "readback".into();
-        let saved = dir.join("output.gxw");
         let saved_bytes = fs::read(&saved).map_err(|e| e.to_string())?;
-        let (hdb, changed) = project::verify_saved(&input, &saved)?;
-        report["stage"] = "reopen".into();
-        report["reopenStatus"] = "failed".into();
-        let reopened = runtime::reopen(&installed, dir, &saved_bytes, &hdb)?;
+        let (hdb, changed) = project::verify_saved_mode(&input, &saved, editor)?;
+        if editor {
+            report["compileStatus"] = json!("accepted");
+        } else {
+            report["stage"] = "reopen".into();
+            report["reopenStatus"] = "failed".into();
+            let reopened = runtime::reopen(&installed, dir, &saved_bytes, &hdb)?;
+            report["reopenTimingsMs"] = reopened["timingsMs"].clone();
+            if let Some(warning) = reopened.get("cleanupError") {
+                report["reopenCleanupError"] = warning.clone();
+            }
+        }
         if fs::read(&input).map_err(|e| e.to_string())? != input_bytes
             || fs::read(&saved).map_err(|e| e.to_string())? != saved_bytes
         {
             return Err("验收期间候选或保存结果发生变化".into());
         }
-        report["reopenTimingsMs"] = reopened["timingsMs"].clone();
-        if let Some(warning) = reopened.get("cleanupError") {
-            report["reopenCleanupError"] = warning.clone();
-        }
         report["stage"] = "publish".into();
         report["reopenStatus"] = "verified".into();
         result["method"] = "native-gxw-ladder".into();
+        result["compileBackend"] = report["backend"].clone();
+        result["isolatedDesktop"] = json!(editor);
         result["changedStreams"] = json!(changed);
         result["compiledReadback"] = true.into();
         result["nativeProcessCount"] = 2.into();

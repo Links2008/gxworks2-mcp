@@ -213,6 +213,10 @@ fn run_cargo(
             cmd.args(["--ignored", "--exact"]);
         } else if native_cases || gxw_cases || stdio_native {
             cmd.arg("--include-ignored");
+            if native_cases {
+                // These use a separate, explicitly selected backend and the compatibility kit.
+                cmd.args(["--skip","editor_real_"]);
+            }
             if native_cases && env::var_os("GXW_MULTIBLOCK_SAMPLE").is_none() {
                 cmd.args(["--skip", "existing_multi_block_"]);
             }
