@@ -1,5 +1,6 @@
 pub(crate) const GX_WORKS2_VERSION: &str = "1.620.0.1";
 
+#[derive(Clone, Copy)]
 pub(crate) struct VerifiedLibrary {
     pub path: &'static str,
     pub sha256: &'static str,
@@ -21,3 +22,32 @@ pub(crate) const COMPILER_ADAPTER: VerifiedLibrary = VerifiedLibrary {
     path: "DNaviZero/DataAbsorber/DZDataABS_CompilerAdapter.dll",
     sha256: "2e837de5b23819f65e1f88815fe4d544cc37bc041d1275f1f421d6b1d0f90fad",
 };
+
+// Fixed role order shared by the read-only host and the isolated native process.
+// An unknown tuple is never promoted by a version string or a client override.
+pub(crate) struct NativeProfile {
+    pub id: &'static str,
+    pub adapter: &'static str,
+    pub workspace_version: &'static str,
+    pub compiler_version: &'static str,
+    pub libs: [VerifiedLibrary; 4],
+    pub max_blocks: usize,
+}
+pub(crate) const PROFILES: &[NativeProfile] = &[NativeProfile {
+    id: "gxw2-1620-fx1467",
+    adapter: "fx-1620-x86",
+    workspace_version: GX_WORKS2_VERSION,
+    compiler_version: "14.67",
+    libs: [FX_COMPILER, WORKSPACE, PROJECT_OPERATION, COMPILER_ADAPTER],
+    max_blocks: 6,
+}];
+pub(crate) fn matched(digests: &[&str]) -> Option<&'static NativeProfile> {
+    let mut matches = PROFILES.iter().filter(|p| {
+        p.libs
+            .iter()
+            .map(|lib| lib.sha256)
+            .eq(digests.iter().copied())
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}

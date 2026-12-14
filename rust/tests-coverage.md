@@ -4,7 +4,7 @@
 
 ## 原生编译、保存与读回
 
-本机使用 32 位 release Rust 助手和 GX Works2 1.620.0.1。原生集成用例需要 `GXWORKS2_LADDER_NATIVE_TEST_ROOT`、`GXWORKS2_NATIVE_BRIDGE` 及兼容的 `GXWORKS2_SFC_TEST_TEMPLATE`。设置环境后运行 `cargo test --release --manifest-path rust/native-host/Cargo.toml -- --include-ignored --test-threads=1`。单元/集成测试均用 Rust 执行，时序模型只覆盖示例指令和扫描周期。
+本机使用 32 位 release Rust 助手和 GX Works2 1.620.0.1。原生集成用例需要 `GXWORKS2_LADDER_NATIVE_TEST_ROOT`、`GXWORKS2_NATIVE_BRIDGE` 及兼容的 `GXWORKS2_SFC_TEST_TEMPLATE`。设置环境后运行 `cargo test --release --manifest-path rust/native-host/Cargo.toml -- --include-ignored --skip existing_multi_block_ --skip populate_native_charts --test-threads=1`。单元/集成测试均用 Rust 执行，时序模型只覆盖示例指令和扫描周期。
 
 发布环境额外覆盖两种实际故障条件。第一种是在独立工作目录清除安装根和 x86 CommonFiles 环境变量，本机注册表发现、编译和冷重开均通过。第二种是厂商先回收 owner 文件再移除 PID 目录：Rust 只观察已确认范围内的 PID，最多等待 750ms，持续存在的无标记目录保留并报告清理问题。原生诊断、保存及冷重开有各自独立回执。共享构建目录下的 `compile_save_reopen_over_stdio` 已用真实 stdio 复验。
 
@@ -43,3 +43,19 @@ Rust 0.1.4 的同一 stdio 用例在本机 FX3U 双块工程上复核动作、�
 | test_skill_library | server/src/tools.rs；server/tests/stdio.rs | 固定技能白名单、未知名称拒绝，独立 stdio 读取后复算 SHA-256。 |
 | test_simulator、test_simulator_stdio | simulator/tests/contracts.rs、isolated.rs | 可控替身覆盖数值解码、脉冲、预检和约束。独立桌面使用实装 FX Simulator2 及 x86 Rust 进程完成启动与传输，X0 切换驱动 M32、X1 按键保持及释放读回，验证允许/禁止的时序组合及版本绑定归档。省略诊断快照时从同一虚拟实例取数，读回 STOP 状态后正常退出。默认路径无需 MX Component。 |
 | test_stdio_e2e | server/tests/stdio.rs、sse.rs；native-host/tests/ladder.rs、sfc.rs | 58 个 MCP 工具发现及参数结构、stdio、SSE、Streamable HTTP。解压后的 EXE 实际完成工作区修改、原生编译与读回、Q 系列 ST 分页及回环授权。HTTP 测试包含异源请求拒绝。 |
+
+## 原生多块与离线诊断
+
+在 1.620 FX3U 副本上通过编辑器依次向标准双块工程的 MAIN 添加默认名称 SFC 块并保存。测试专用的 populate_native_charts 读取 GXW_EMPTY_CHARTS，要求 GXW_TEST_OUTPUT 为未占用的输出文件。它会重建所有测试块，不能用生产工程作输入。正式工具仅作已有工程定向编辑。用该样本作 GXW_MULTIBLOCK_SAMPLE，在配置原生桥后执行下列命令。
+
+```powershell
+cargo test --release --manifest-path rust/native-host/Cargo.toml --test multiblock -- --ignored --test-threads=1
+```
+
+分别验证预览约束、拒绝不存在的块、扫描块转移和跳转改接，以及末块动作和转移的编译、独立重开和其他程序流保护。未安装 GX Works2 时运行 native-host 的普通单元测试可核对混合指纹、路径选择和去标识报告。单文件诊断 EXE 可在独立目标目录使用 RUSTFLAGS=-Ctarget-feature=+crt-static 构建。交付前用 dumpbin /dependents 核验运行依赖。
+
+## FX 跳转地址回归
+
+SFC 原生测试须同时覆盖局部序号 0 对应非零初始状态，以及跳转实际目标在本块不存在的工程。跳转不能直接使用局部序号。首次运行正常不足以证明回跳正确。应让多个图形块同时进入工作步，保持各自输出，分批回到初始步并再次进入工作步。用物理状态号 S 和独立 M 位回读进行判断，预期不从当前解析结果自动推导。
+
+2026-12-14 的本地 1.620 测试中，对 3、4、5、6 块以及六块动作版、条件版六组副本使用 GX Simulator2 的虚拟 X 输入。只在连续扫描块增加 X 到 M 的映射，所有图形块与对应对照文件的 POU 摘要一致。186 个检查点均通过，结果属于采样级虚拟 CPU 验证。未覆盖任意拓扑、真实生产工程或实体设备。

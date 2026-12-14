@@ -73,21 +73,13 @@ pub fn call(
     }
 }
 
-fn sfc_preview_id(args: &Value, source: &str) -> String {
-    let mut input = json!({
-        "source":source, "action":args["action_edit"], "transition":args["transition_edit"]
-    });
-    input.sort_all_objects();
-    gxw_reader::project::sha(input.to_string().as_bytes())
-}
-
 fn sfc_write(args: &Value) -> Result<Value, String> {
     let editing = !args["action_edit"].is_null() || !args["transition_edit"].is_null();
     if args["dry_run"] != false {
         let mut preview = gx_native_host::preview_sfc_write(args)?;
         preview["dryRun"] = json!(true);
         if let Some(hash) = preview["sourceSha256"].as_str() {
-            preview["previewId"] = json!(sfc_preview_id(args, hash));
+            preview["previewId"] = json!(gx_native_host::sfc_preview_id(args, hash));
         }
         return Ok(preview);
     }
@@ -95,7 +87,7 @@ fn sfc_write(args: &Value) -> Result<Value, String> {
         let source = args["source_sha256"]
             .as_str()
             .ok_or("请先预览并传回 source_sha256")?;
-        if args["preview_id"] != sfc_preview_id(args, source) {
+        if args["preview_id"] != gx_native_host::sfc_preview_id(args, source) {
             return Ok(
                 json!({"ok":false,"code":"stale_preview","nativeProcessCount":0,
                 "error":"预览标识缺失或与源版本、定向编辑内容不匹配，请重新预览"}),

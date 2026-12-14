@@ -67,6 +67,75 @@ pub(crate) fn inspect_template(p: &mut Project) -> (Value, Result<BTreeMap<Strin
     (report, sources)
 }
 
+// Native registration and task order must both agree. Never use this path for spec rebuilds.
+fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
+    let order = gxw_reader::sfc::task_order(p)?;
+    if !(2..=6).contains(&order.len()) || p.cpu != "FX3U/FX3UC" {
+        return Err("仅验证 FX3U/FX3UC 的 2 至 6 块 SFC".into());
+    }
+    let programs: Vec<_> = p
+        .entries
+        .iter()
+        .filter(|e| !e.scrap && e.kind() == "program")
+        .collect();
+    if programs.len() != 1 || programs[0].name != "MAIN.res" {
+        return Err("需要唯一 MAIN.res".into());
+    }
+    let mut ids = BTreeSet::new();
+    if p.entries
+        .iter()
+        .filter(|e| !e.scrap)
+        .any(|e| !ids.insert(e.id.as_str()))
+    {
+        return Err("原生登记 ID 重复".into());
+    }
+    let permits = project::editable(p)?;
+    let mut sources = BTreeMap::new();
+    let mut states = BTreeSet::new();
+    for (i, name) in order.iter().enumerate() {
+        let entry = p
+            .entries
+            .iter()
+            .find(|e| !e.scrap && e.name == *name)
+            .cloned()
+            .ok_or("缺少任务登记")?;
+        if !permits.contains(&entry.id) {
+            return Err(format!("{name} 无编辑权限"));
+        }
+        let bytes = p.payload(&entry)?;
+        let src = source(&bytes).map_err(|e| format!("{name}: {e}"))?;
+        let chart = read_graph(&bytes)?;
+        if chart["topologyVerified"] != true || chart["sourceReadback"] == false {
+            return Err(format!("{name} 源码或拓扑未核验"));
+        }
+        if i == 1 {
+            if STANDARD.encode(&src.graph) != SCAN || chart["scanBlock"] != true {
+                return Err("任务第二块必须是已核验的连续扫描块".into());
+            }
+        } else {
+            if chart["scanBlock"] == true {
+                return Err("未验证额外扫描块".into());
+            }
+            for step in chart["steps"].as_array().ok_or("缺少步骤")? {
+                let state = step["action"].as_u64().ok_or("步骤缺少状态号")?;
+                if !states.insert(state) {
+                    return Err(format!("跨块状态 S{state} 重复"));
+                }
+            }
+        }
+        sources.insert(name.clone(), src);
+    }
+    Ok(sources)
+}
+
+pub(crate) fn edit_preflight(p: &mut Project) -> Value {
+    let order = gxw_reader::sfc::task_order(p);
+    let check = inspect_existing(p).and_then(|sources| edit_blocks(p, &sources, None).map(|_| ()));
+    json!({"ready":check.is_ok(),"error":check.err(),"taskOrder":order.as_ref().ok(),
+           "orderVerified":order.is_ok(),"blockCount":order.as_ref().ok().map(Vec::len),
+           "operations":["action_edit","transition_edit.when"],"rebuild":false})
+}
+
 fn fields(v: &Value, allowed: &[&str]) -> Result<()> {
     if v.as_object()
         .is_none_or(|o| o.keys().any(|k| !allowed.contains(&k.as_str())))
@@ -228,7 +297,7 @@ fn graph(spec: &Value) -> Result<Graph> {
                 json!({"kind":"line","x":col,"start":y+if two{3}else{2},"end":y+if two{5}else{2}}),
             );
             if target != i + 1 {
-                symbols.push(json!({"kind":"step","x":col,"y":y+if two{6}else{3},"type":15,"action":0,"number":target}));
+                symbols.push(json!({"kind":"step","x":col,"y":y+if two{6}else{3},"type":15,"action":0,"number":states[target]}));
             }
             links.push((i, number, target));
             bodies.push(json!({"kind":"transition","number":number,"body":encode(&logic_instructions(&steps[i]["transitions"][branch]["when"])?)?}));
@@ -297,6 +366,15 @@ fn verify_graph(expected: &Graph, cells: &Value) -> Result<()> {
             let c = grid.get(&(x, y)).ok_or("原生图形连接中断")?;
             let id = usize::try_from(integer(c, "number")?).map_err(|_| "步骤引用无效")?;
             match integer(c, "result")? {
+                1 if entry == 2 && integer(c, "type")? == 15 => {
+                    // A jump cell contains a global FX state number, not the local step index.
+                    let to = expected
+                        .states
+                        .iter()
+                        .position(|&state| usize::from(state) == id)
+                        .ok_or("跳转状态不属于本块")?;
+                    found.push((n, tr.ok_or("跳转缺少转移")?, to))
+                }
                 1 if entry == 2 && nodes.contains_key(&id) => {
                     found.push((n, tr.ok_or("连接缺少转移")?, id))
                 }
@@ -393,6 +471,9 @@ fn select_body(
     a: &Value,
     kind: BodyKind,
 ) -> Result<BodyEdit> {
+    if sources.len() > 2 && a.get("to").is_some() {
+        return Err("多块跳转改接尚未核验".into());
+    }
     let number_field = match kind {
         BodyKind::Action => "action_number",
         BodyKind::Transition => "transition_number",
@@ -474,10 +555,11 @@ fn action_replacement(
 fn edit_blocks(
     p: &mut Project,
     sources: &BTreeMap<String, SfcSource>,
-    edit: &BodyEdit,
+    edit: Option<&BodyEdit>,
 ) -> Result<Vec<Value>> {
-    let mut plans = Vec::with_capacity(SFC_POUS.len());
-    for name in SFC_POUS {
+    let order = gxw_reader::sfc::task_order(p)?;
+    let mut plans = Vec::with_capacity(order.len());
+    for name in order.iter().map(String::as_str) {
         let src = sources.get(name).ok_or("缺少原生模板块")?;
         let entry = p
             .entries
@@ -489,14 +571,15 @@ fn edit_blocks(
         if chart["topologyVerified"] != true || chart["sourceReadback"] == false {
             return Err(format!("{name} 的拓扑或动作尚未完整核验"));
         }
-        if name == edit.block && edit.kind == BodyKind::Transition && chart["scanBlock"] == true {
+        if edit.is_some_and(|e| name == e.block && e.kind == BodyKind::Transition)
+            && chart["scanBlock"] == true
+        {
             return Err(format!("{name} 是连续扫描块，没有可编辑的 SFC 转移条件"));
         }
-        let replacing = edit.replacement.as_ref().filter(|_| name == edit.block);
-        let graph = edit
-            .jump
-            .as_ref()
-            .filter(|_| name == edit.block)
+        let selected = edit.filter(|e| name == e.block);
+        let replacing = selected.and_then(|e| e.replacement.as_ref());
+        let graph = selected
+            .and_then(|e| e.jump.as_ref())
             .map_or(src.graph.as_slice(), |jump| &jump.graph);
         let mut numbers = Vec::new();
         let mut bodies = Vec::new();
@@ -513,7 +596,7 @@ fn edit_blocks(
             let action = src.actions.get(&id).ok_or("原生动作绑定缺失")?;
             numbers.push(id);
             let body = replacing
-                .filter(|_| edit.kind == BodyKind::Action && id == edit.number)
+                .filter(|_| selected.is_some_and(|e| e.kind == BodyKind::Action && id == e.number))
                 .cloned()
                 .unwrap_or_else(|| STANDARD.encode(&action.body));
             bodies.push(json!({"kind":"action","number":index,"body":body}));
@@ -523,7 +606,9 @@ fn edit_blocks(
         }
         for (id, transition) in &src.transitions {
             let body = replacing
-                .filter(|_| edit.kind == BodyKind::Transition && *id == edit.number)
+                .filter(|_| {
+                    selected.is_some_and(|e| e.kind == BodyKind::Transition && *id == e.number)
+                })
                 .cloned()
                 .unwrap_or_else(|| STANDARD.encode(&transition.body));
             bodies.push(json!({"kind":"transition","number":id,"body":body}));
@@ -625,15 +710,22 @@ fn edit_request(a: &Value) -> Result<Option<(BodyKind, &Value)>> {
     }
 }
 
+pub(crate) fn preview_id(a: &Value, source: &str) -> String {
+    let runtime = runtime::preflight(a["installation_root"].as_str().unwrap_or(""));
+    let mut input = json!({"protocol":"sfc-edit-3","source":source,"action":a["action_edit"],"transition":a["transition_edit"],
+        "root":runtime["root"],"profile":runtime["matchedProfile"],"libraries":runtime["libraries"]});
+    input.sort_all_objects();
+    gxw_reader::project::sha(input.to_string().as_bytes())
+}
+
 pub(crate) fn preview_write(a: &Value) -> Result<Value> {
     let Some((kind, edit)) = edit_request(a)? else {
         return preview(a);
     };
     let mut project = Project::open(arg(a, "template_path")?)?;
-    let (_, sources) = inspect_template(&mut project);
-    let sources = sources?;
+    let sources = inspect_existing(&mut project)?;
     let target = select_body(&sources, edit, kind)?;
-    edit_blocks(&mut project, &sources, &target)?;
+    let plans = edit_blocks(&mut project, &sources, Some(&target))?;
     let original = &sources[&target.block];
     let before = match target.kind {
         BodyKind::Action => &original.actions[&target.number].body,
@@ -645,7 +737,7 @@ pub(crate) fn preview_write(a: &Value) -> Result<Value> {
         None => before.clone(),
     };
     let mut result = json!({"ok":true,"valid":true,"dryRun":true,"nativeProcessCount":0,
-        "sourceSha256":project.fingerprint,"editedBlock":target.block,"kind":kind.name(),
+        "sourceSha256":project.fingerprint,"blockCount":plans.len(),"taskOrder":gxw_reader::sfc::task_order(&mut project)?,"editedBlock":target.block,"kind":kind.name(),
         "number":target.number,"beforeIl":before,"afterIl":after,"reviewNotes":target.notes});
     if let Some(jump) = target.jump {
         result["transitionTargetBefore"] = json!(format!("S{}", jump.previous_state));
@@ -670,13 +762,24 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     let candidate = dir.join("input.gxw");
     fs::write(&candidate, &original).map_err(|e| e.to_string())?;
     let mut project = Project::open(candidate.to_str().ok_or("路径无效")?)?;
-    let (template_report, sources) = inspect_template(&mut project);
+    let (template_report, sources) = if edit.is_some() {
+        let report = edit_preflight(&mut project);
+        (report, inspect_existing(&mut project))
+    } else {
+        inspect_template(&mut project)
+    };
     *failure_report = json!({"stage":"template-preflight","template":template_report});
     let sources = sources?;
     failure_report["stage"] = "layout".into();
     let (mut blocks, layout, edited_body) = if let Some((kind, edit)) = edit {
         let selection = select_body(&sources, edit, kind)?;
-        let plans = edit_blocks(&mut project, &sources, &selection)?;
+        if sources.len() > 2 {
+            let expected = preview_id(a, &project.fingerprint);
+            if a["source_sha256"] != project.fingerprint || a["preview_id"] != expected {
+                return Err("多块另存需要与本机环境、源文件及计划一致的预览凭证".into());
+            }
+        }
+        let plans = edit_blocks(&mut project, &sources, Some(&selection))?;
         (plans, None, Some(selection))
     } else {
         let mut layout = graph(&a["spec"])?;
@@ -715,7 +818,11 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     }
     let native = runtime::call(&installed, &request)?;
     if native["ok"] != true
-        || native["blocks"].as_array().map(Vec::len) != Some(2)
+        || native["blocks"].as_array().map(Vec::len) != Some(blocks.len())
+        || blocks
+            .iter()
+            .enumerate()
+            .any(|(i, b)| native["blocks"][i]["name"] != b["name"])
         || native["project"]["checkStatus"] != "accepted"
         || native["project"]["compileStatus"] != "accepted"
         || native["project"]["saveStatus"] != "saved"
@@ -734,7 +841,11 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     if saved.cpu != project.cpu {
         return Err("保存后的 CPU 不符".into());
     }
-    if edited_body.is_some() && program_registrations(&saved) != program_registrations(&project) {
+    if edited_body.is_some()
+        && (program_registrations(&saved) != program_registrations(&project)
+            || gxw_reader::sfc::task_order(&mut saved)?
+                != gxw_reader::sfc::task_order(&mut project)?)
+    {
         return Err("原生保存改变了程序块的注册、数据流编号或所属目录".into());
     }
     let after = project::streams(&mut saved.inner)?;
@@ -839,7 +950,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     let mut unchanged_blocks = Vec::new();
     if let Some(edit) = &edited_body {
         for (name, id, _) in program_registrations(&project) {
-            if SFC_POUS.contains(&name) && name != edit.block {
+            if sources.contains_key(name) && name != edit.block {
                 unchanged_blocks
                     .push(json!({"name":name,"sha256":gxw_reader::project::sha(&before[id])}));
             }
@@ -860,14 +971,34 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         return Err("验收期间模板已改变".into());
     }
     publish(&target, &bytes)?;
-    let steps = blocks[0]["actionNumbers"].as_array().unwrap().len();
-    let transitions = blocks[0]["bodies"]
-        .as_array()
-        .unwrap()
+    let summaries: Vec<_> = blocks
         .iter()
-        .filter(|body| body["kind"] == "transition")
-        .count();
-    let mut report = json!({"ok":true,"path":target,"sha256":gxw_reader::project::sha(&bytes),"representation":"native-sfc-graph","steps":steps,
+        .map(|b| {
+            let scan = b["tokens"] == SCAN;
+            let steps = if scan {
+                0
+            } else {
+                b["actionNumbers"].as_array().unwrap().len()
+            };
+            let transitions = if scan {
+                0
+            } else {
+                b["bodies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|body| body["kind"] == "transition")
+                    .count()
+            };
+            json!({"name":b["name"],"scanBlock":scan,"steps":steps,"transitions":transitions})
+        })
+        .collect();
+    let steps: u64 = summaries.iter().filter_map(|v| v["steps"].as_u64()).sum();
+    let transitions: u64 = summaries
+        .iter()
+        .filter_map(|v| v["transitions"].as_u64())
+        .sum();
+    let mut report = json!({"ok":true,"nativeProfile":native["nativeProfile"],"path":target,"sha256":gxw_reader::project::sha(&bytes),"representation":"native-sfc-graph","steps":steps,"blockCount":blocks.len(),"blockSummary":summaries,
         "transitions":transitions,"sourceReadback":true,"compiledReadback":true,"nativeBindingsReadback":true,"nativeProjectCompile":native_report,
         "changedStreams":changed,"unrecognizedStreamsPreserved":true,"requiresProjectCompile":false,"nativeMs":native["nativeMs"],"totalMs":start.elapsed().as_secs_f64()*1000.0,
         "computerUseCalls":0,"maxConcurrentNativeProcesses":1,"nativeProcessCount":if edited_body.is_some(){2}else{1},"physicalPlcVerified":false});

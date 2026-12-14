@@ -1,4 +1,4 @@
-use crate::{fingerprints, Result};
+use crate::Result;
 use fs2::FileExt;
 use serde_json::{json, Value};
 use std::{
@@ -10,86 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn installation(explicit: &str) -> Result<PathBuf> {
-    if !explicit.is_empty() {
-        return Ok(explicit.into());
-    }
-    if let Some(p) = env::var_os("GXWORKS2_INSTALL_ROOT") {
-        return Ok(PathBuf::from(p));
-    }
-    #[cfg(windows)]
-    {
-        use winreg::{
-            enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY},
-            RegKey,
-        };
-        let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
-        for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
-            let Ok(products) = machine.open_subkey_with_flags(
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-                KEY_READ | view,
-            ) else {
-                continue;
-            };
-            for name in products.enum_keys().flatten() {
-                let Ok(product) = products.open_subkey_with_flags(name, KEY_READ | view) else {
-                    continue;
-                };
-                if product
-                    .get_value::<String, _>("DisplayName")
-                    .ok()
-                    .as_deref()
-                    != Some("GX Works2")
-                {
-                    continue;
-                }
-                if let Ok(dir) = product.get_value::<String, _>("InstallLocation") {
-                    let path = PathBuf::from(dir);
-                    if path.is_absolute()
-                        && path
-                            .join("Easysocket/CodeGenerator/ECCodeGeneratorFX2.dll")
-                            .is_file()
-                    {
-                        return Ok(path);
-                    }
-                }
-            }
-        }
-    }
-    Err(
-        "未找到已验证的 GX Works2 安装根目录，请提供 installation_root 或 GXWORKS2_INSTALL_ROOT"
-            .into(),
-    )
-}
-
-pub(crate) fn preflight(explicit: &str) -> Value {
-    let version = fingerprints::GX_WORKS2_VERSION;
-    let root = match installation(explicit) {
-        Ok(root) if root.is_absolute() => root,
-        Ok(_) => {
-            return json!({"ready":false,"verifiedProfile":version,"libraries":[],"error":"GX Works2 安装根目录须为绝对路径"})
-        }
-        Err(error) => {
-            return json!({"ready":false,"verifiedProfile":version,"libraries":[],"error":error})
-        }
-    };
-    let libraries: Vec<_> = [fingerprints::FX_COMPILER, fingerprints::WORKSPACE,
-        fingerprints::PROJECT_OPERATION, fingerprints::COMPILER_ADAPTER].iter().map(|library| {
-        let path = root.join(library.path);
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let actual = gxw_reader::project::sha(&bytes);
-                let status = if actual == library.sha256 { "match" } else { "mismatch" };
-                json!({"path":path,"status":status,"expectedSha256":library.sha256,"actualSha256":actual})
-            }
-            Err(error) => {
-                let status = if error.kind() == std::io::ErrorKind::NotFound { "missing" } else { "unreadable" };
-                json!({"path":path,"status":status,"expectedSha256":library.sha256,"error":error.to_string()})
-            }
-        }
-    }).collect();
-    json!({"root":root,"verifiedProfile":version,"ready":libraries.iter().all(|item| item["status"] == "match"),"libraries":libraries})
-}
+mod discovery;
+pub(crate) use discovery::{installation, portable, preflight};
 pub(crate) fn reopen(root: &Path, scratch: &Path, gxw: &[u8], hdb: &[u8]) -> Result<Value> {
     let fresh = scratch.join("reopen");
     fs::create_dir(&fresh).map_err(|e| e.to_string())?;
@@ -253,6 +175,10 @@ fn disappeared(path: &Path) -> bool {
     }
 }
 pub fn call(root: &Path, request: &Value) -> Result<Value> {
+    let status = preflight(root.to_str().ok_or("安装路径无效")?);
+    let profile = status["matchedProfile"]
+        .as_str()
+        .ok_or("原生组件未匹配已验证配置，请运行 gxworks2-diagnose")?;
     let binary = path()?;
     let lock_path = env::temp_dir().join("gxworks2-mcp-native1620.lock");
     let lock = fs::OpenOptions::new()
@@ -279,7 +205,9 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
         cmd.creation_flags(0x08000000);
         compiler_environment(&mut cmd);
     }
-    let input = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    let mut request = request.clone();
+    request["nativeProfile"] = json!(profile);
+    let input = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if input.len() > 8_388_608 {
         return Err("原生请求超出 8 MiB".into());
     }

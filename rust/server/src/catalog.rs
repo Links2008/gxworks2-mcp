@@ -81,8 +81,15 @@ fn core_contract(mut tool: Tool) -> Tool {
     let schema = Arc::make_mut(&mut tool.input_schema);
     schema.insert("additionalProperties".into(), json!(false));
     match tool.name.as_ref() {
+        "gx_build_ladder" => {
+            schema.get_mut("properties").unwrap().as_object_mut().unwrap().insert("compile_native".into(),
+              json!({"type":"boolean","default":true,"description":"false 时离线另存单 MAIN 梯形图源码副本，必须在目标版本转换检查。"}));
+        }
         "gx_sfc_write" => {
-            tool.description = Some("预览或编译另存 FX 双块 SFC。dry_run 默认开启，支持 spec、action_edit 或 transition_edit。".into());
+            tool.description = Some(
+                "FX SFC 定向编辑支持已核验的 2–6 块工程，spec 生成限双块。默认预览，另存需确认。"
+                    .into(),
+            );
             schema.remove("required");
             let fields = schema
                 .get_mut("properties")

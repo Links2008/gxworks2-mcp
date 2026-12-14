@@ -19,8 +19,20 @@ use tempfile::{NamedTempFile, TempDir};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+pub fn sfc_preview_id(a: &Value, source: &str) -> String {
+    sfc::preview_id(a, source)
+}
+
 pub fn preview_sfc_write(args: &Value) -> Result<Value> {
     sfc::preview_write(args)
+}
+
+pub fn portable_diagnostic(root: &str) -> Value {
+    runtime::portable(root)
+}
+
+pub fn installation_report(explicit: &str) -> Value {
+    runtime::preflight(explicit)
 }
 
 pub fn installation_status() -> Value {
@@ -204,7 +216,19 @@ fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
         if arg(args, "path")?.is_empty() {
             return Err("生成工程时必须指定新的 path".into());
         }
-        return ladder(args, &instructions, &cpu, true, None, report);
+        let native = match args.get("compile_native") {
+            None => true,
+            Some(v) => v.as_bool().ok_or("compile_native 必须为布尔值")?,
+        };
+        let mut result = ladder(args, &instructions, &cpu, native, None, report)?;
+        if !native {
+            result["nativeProcessCount"] = json!(0);
+            result["compiledReadback"] = json!(false);
+            result["runnable"] = json!(false);
+            result["stage"] = json!("source_only");
+            result["next"] = json!("请在目标 GX Works2 中转换、检查并重新保存，未核验编译结果。");
+        }
+        return Ok(result);
     }
     if instructions
         .iter()

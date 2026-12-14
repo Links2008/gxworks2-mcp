@@ -59,17 +59,17 @@ fn run() -> Result<Value> {
     if !directory.is_absolute() {
         return Err("编译器目录必须使用绝对路径".into());
     }
+    // The directory must be the exact location covered by the profile, even for standalone calls.
     let compiler_filename = Path::new(fingerprints::FX_COMPILER.path)
         .file_name()
         .unwrap();
-    checked_file(
-        &directory.join(compiler_filename),
-        fingerprints::FX_COMPILER.sha256,
-    )?;
     let root = directory
         .parent()
         .and_then(Path::parent)
         .ok_or("无效安装目录")?;
+    if directory.join(compiler_filename) != root.join(fingerprints::FX_COMPILER.path) {
+        return Err("原生编译器路径与配置不符".into());
+    }
     let mut input = Vec::new();
     io::stdin()
         .take(8_388_609)
@@ -79,6 +79,31 @@ fn run() -> Result<Value> {
         return Err("原生请求超出 8 MiB".into());
     }
     let request: Value = serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+    let digests = fingerprints::PROFILES[0]
+        .libs
+        .iter()
+        .map(|lib| {
+            fs::read(root.join(lib.path))
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+                .map_err(|e| e.to_string())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let hashes: Vec<_> = digests.iter().map(String::as_str).collect();
+    let profile = fingerprints::matched(&hashes).ok_or("原生组件组合不匹配")?;
+    if profile.adapter != "fx-1620-x86"
+        || profile.workspace_version != fingerprints::GX_WORKS2_VERSION
+        || request
+            .get("nativeProfile")
+            .is_some_and(|v| v != profile.id)
+    {
+        return Err("原生桥适配器不匹配".into());
+    }
+    if request["blocks"]
+        .as_array()
+        .is_some_and(|b| b.len() > profile.max_blocks)
+    {
+        return Err("超出当前配置已核验的块数".into());
+    }
     let scratch = request_directory(&request)?;
     if let Some(mode) = request.get("ladderMode") {
         let reopen = match mode.as_str() {
@@ -99,7 +124,10 @@ fn run() -> Result<Value> {
         }
         Ok(receipt)
     } else {
-        sfc::run(&directory, root, scratch.as_deref(), &request)
+        let mut reply = sfc::run(&directory, root, scratch.as_deref(), &request)?;
+        reply["nativeVersion"] = json!(profile.compiler_version);
+        reply["nativeProfile"] = json!(profile.id);
+        Ok(reply)
     }
 }
 
