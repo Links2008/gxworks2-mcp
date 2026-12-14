@@ -148,7 +148,7 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
             return Err("原生 SFC 模板预检需要提供实际 .gxw 文件路径".into());
         }
         return Ok(
-            json!({"ok":true,"readOnly":true,"inventoryTool":"gx_gxw_inventory","profiles":[
+            json!({"ok":true,"readOnly":true,"editorTestFamilies":["1.615","1.620","1.635"],"offlineLadderSourceCopy":{"tool":"gx_build_ladder","compile_native":false,"requiresCompile":true},"inventoryTool":"gx_gxw_inventory","profiles":[
                 {"format":"simple-ladder","cpus":["FX3U/FX3UC"],"readTool":"gx_gxw_open",
                     "previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"requiresSingleMain":true,"requiresGxWorks2":GX_VERSION},
                 {"format":"native-sfc-graph","cpus":["FX3U/FX3UC"],"readTool":"gx_sfc_read",
@@ -180,7 +180,7 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
         let existing = sfc::edit_preflight(&mut source);
         let can_edit = existing["ready"] == true && runtime["ready"] == true;
         let can_generate = template["ready"] == true && runtime["ready"] == true;
-        result["nativeSfcPreflight"] = json!({"ready":can_edit || can_generate,"canEdit":can_edit,"canGenerate":can_generate,"existing":existing,
+        result["nativeSfcPreflight"] = json!({"offlineEditPreview":existing["ready"],"editorTestEligible":runtime["editorTestEligible"],"ready":can_edit || can_generate,"canEdit":can_edit,"canGenerate":can_generate,"existing":existing,
             "template":template,"runtime":runtime,"nativeProcessCount":0,"computerUseCalls":0});
     }
     Ok(result)

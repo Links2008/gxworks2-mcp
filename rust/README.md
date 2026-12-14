@@ -1,6 +1,12 @@
 # GX Works2 MCP for Windows · Rust
 
-## 本地候选版 0.2.0-alpha.3-local.2
+## 本地候选版 0.2.0-alpha.3-local.3
+
+1.635 和 1.615 新增隔离编辑器测试配置。先用单独的 GX Works2 兼容性测试包运行 gxworks2-compat.exe。程序在本地注册安装、编辑器版本、组件架构和离线菜单核对通过后，仅处理哈希固定的合成样本。支持简体中文及英文菜单识别。其他版本或菜单未匹配时保留离线检查。报告中的 fullSuitePassed 仅针对四个样本，不能用于激活原生 DLL 接口。
+
+核心工具 gx_build_ladder 可显式指定 compile_native=false，将普通 FX3U 单 MAIN 梯形图作为待转换的 GXW 源码副本另存。此时 requiresCompile=true，compiledReadback=false。请在目标 GX Works2 内完成转换、程序检查与保存。未指定该参数时仍要求原生编译，失败不会自动改成只写源码。gx_workspace_status 区分 editorTestEligible 与 nativeCompile.ready。1.620 是目前唯一完成原生桥验证的版本。
+
+## 既有版本说明 0.2.0-alpha.3-local.2
 
 本版修正了 FX SFC 中跳转使用局部步序号的问题。常规后继引用与跳转目标的编号含义不同。读取时把跳转的实际 S 号解析为本块步骤，生成和改接时按 S 号编码。无法在本块唯一解析的跳转会标记为拓扑未核验，并阻止定向另存。旧的预览标识需要重新生成。
 
@@ -9,7 +15,7 @@
 - 现有 FX3U SFC 工程按 MAIN.tsk 顺序逐块读取。原生定向另存已在 GX Works2 1.620.0.1 的 2–6 块样本验证，第二块为连续扫描块。使用核心档位的 gx_sfc_write 先预览，再沿用 source_sha256、preview_id、完整修改参数并传入 confirm=true、dry_run=false 和新 path。单次仅支持一个已有动作或转移条件。跳转改接和 spec 生成仍限已验证双块。多块模板创建、任意增删及跨块跳转尚未开放。
 - 用 gx_gxw_capabilities 传 path 和 native_sfc_preflight=true。canEdit 对应定向另存，canGenerate 对应双块模板生成。多块工程的 template.ready=false 可与 existing.ready=true 并存。taskIndex 从零开始。
 - 双击 gxworks2-diagnose.exe 将在同目录写入脱敏 JSON，或把工程副本拖到 EXE 上附加匿名块计数和拓扑状态。可用 --root 指定安装根目录，--stdout 输出 JSON，--output 指定尚不存在的 JSON 文件。诊断不启动 GX Works2，不写工程，不上传数据。ready 表示组件组匹配，不证明具体工程已编译。
-- 1.615、1.635 仅提供版本识别与指纹诊断，尚未开放原生编译。未知组件组合仍允许离线读取。多套安装请指定 GXWORKS2_INSTALL_ROOT。不要替换 DLL 或关闭校验。
+- 1.615、1.635 已提供受控样本的编辑器验证，尚未开放常规工程的直接 DLL 编译。未知组件组合仍允许离线读取。多套安装请指定 GXWORKS2_INSTALL_ROOT。不要替换 DLL 或关闭校验。
 
 ## 运行
 

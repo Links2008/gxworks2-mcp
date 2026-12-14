@@ -148,6 +148,15 @@ fn architecture(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn editor_profile(family: &str) -> Option<&'static str> {
+    match family {
+        "1.615" => Some("gxw2-1615-editor"),
+        "1.620" => Some("gxw2-1620-editor"),
+        "1.635" => Some("gxw2-1635-editor"),
+        _ => None,
+    }
+}
+
 fn scan(root: &Path) -> Value {
     let reference = &PROFILES[0];
     let mut libraries:Vec<_>=reference.libs.iter().map(|library|{
@@ -186,9 +195,40 @@ fn scan(root: &Path) -> Value {
         Some(_) => "other",
         None => "unknown",
     };
+    let editor = root.join("GPPW2/GD2.exe");
+    let editor_version = version(&editor);
+    let editor_hash = fs::read(&editor)
+        .ok()
+        .map(|raw| gxw_reader::project::sha(&raw));
+    let consistent = observed.is_some()
+        && editor_version.as_deref() == observed
+        && libraries.iter().all(|v| v["architecture"] == "x86")
+        && libraries
+            .iter()
+            .skip(1)
+            .all(|v| v["fileVersion"].as_str() == observed);
+    let registered = candidates().iter().any(|p| {
+        p.canonicalize()
+            .ok()
+            .zip(root.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+    });
+    let probe = editor_profile(family);
     let ready = profile.is_some();
+    let eligible = consistent && registered && probe.is_some();
+    let mode = if ready {
+        "verified_native"
+    } else if eligible {
+        "editor_test_only"
+    } else {
+        "offline_only"
+    };
     json!({"root":root,"verifiedProfile":profile.unwrap_or(reference).workspace_version,"detectedVersion":observed,
-        "family":family,"matchedProfile":profile.map(|p|p.id),"adapter":profile.map(|p|p.adapter),
+        "family":family,"matchedProfile":profile.map(|p|p.id),
+        "editorVersion":editor_version,"editorSha256":editor_hash,"registered":registered,"editorProfile":probe,
+        "componentsConsistent":consistent,"editorTestEligible":eligible,"mode":mode,
+        "capabilities":{"offlineRead":true,"offlinePreview":true,"ladderSourceCopy":true,"nativeCompile":ready,
+            "nativeSfcSave":ready,"editorRoundTripTest":eligible},"adapter":profile.map(|p|p.adapter),
         "verifiedCompiler":profile.map(|p|p.compiler_version),"maxSfcBlocks":profile.map(|p|p.max_blocks),
         "ready":ready,"libraries":libraries,"status":if ready{"matched"}else{"unverified_components"}})
 }
@@ -221,6 +261,10 @@ pub(crate) fn portable(explicit: &str) -> Value {
         for key in ["root", "candidates", "error"] {
             item.as_object_mut().unwrap().remove(key);
         }
+        if item["ready"] != true {
+            item["referenceProfile"] = item["verifiedProfile"].take();
+            item["verifiedProfile"] = Value::Null;
+        }
         if let Some(rows) = item["libraries"].as_array_mut() {
             for row in rows {
                 row.as_object_mut().unwrap().remove("path");
@@ -234,6 +278,17 @@ pub(crate) fn portable(explicit: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn candidate_families_do_not_grant_native_access() {
+        for family in ["1.615", "1.635"] {
+            assert!(editor_profile(family).is_some());
+            assert!(PROFILES
+                .iter()
+                .all(|p| !p.workspace_version.starts_with(family)));
+        }
+        assert_eq!(editor_profile("1.636"), None);
+        assert_eq!(editor_profile("1.620"), Some("gxw2-1620-editor"));
+    }
     #[test]
     fn no_implicit_choice_or_fallback() {
         let a = std::env::temp_dir();

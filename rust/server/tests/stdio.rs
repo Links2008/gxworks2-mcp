@@ -128,6 +128,30 @@ fn default_core_catalog_is_compact_and_hides_legacy_calls() {
 }
 
 #[test]
+fn unknown_runtime_can_emit_source_but_never_silently_downgrades() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::spawn(
+        None,
+        &[("GXWORKS2_INSTALL_ROOT", dir.path().to_str().unwrap())],
+    );
+    c.initialize();
+    let file = dir.path().join("source.gxw");
+    let mut args = json!({"cpu":"FX3U","il":"LD M112\nOUT M382\nEND","path":file,"confirm":true});
+    let rejected = c.tool(1, "gx_build_ladder", args.clone());
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert!(!file.exists());
+    args["compile_native"] = json!(false);
+    let source = c.tool(2, "gx_build_ladder", args.clone());
+    assert_eq!(source["ok"], true, "{source}");
+    assert_eq!(source["nativeProcessCount"], 0);
+    assert_eq!(source["requiresCompile"], true);
+    assert_eq!(source["compiledReadback"], false);
+    assert_eq!(source["runnable"], false);
+    let read = c.tool(3, "gx_project_read", json!({"path":file}));
+    assert_eq!(read["body"]["il"], "LD M112\nOUT M382\nEND");
+    assert_eq!(c.tool(4, "gx_build_ladder", args)["ok"], false);
+}
+#[test]
 fn core_file_tools_share_a_source_without_a_workspace_project() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("源工程.gxw");
