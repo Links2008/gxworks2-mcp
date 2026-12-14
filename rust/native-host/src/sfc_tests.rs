@@ -4,6 +4,22 @@ fn example() -> Value {
 }
 
 #[test]
+fn jump_symbol_uses_fx_state_even_when_step_ordinal_is_zero() {
+    let g = graph(&json!({"steps":[
+        {"state":"S4","transitions":[{"to":"S24","when":"M104"}]},
+        {"state":"S24","transitions":[{"to":"S4","when":"M114"}]}
+    ]}))
+    .unwrap();
+    let jump = g.blocks[0]["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == 15)
+        .unwrap();
+    assert_eq!(jump["number"], 4);
+    assert_eq!(g.edges[1], (1, 1, 0));
+}
+#[test]
 fn layout_preserves_transition_priority_and_jump_targets() {
     let g = graph(&example()).unwrap();
     assert_eq!(g.states, [0, 20, 21, 22, 30, 31]);

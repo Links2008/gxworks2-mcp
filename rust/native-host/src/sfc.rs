@@ -297,7 +297,7 @@ fn graph(spec: &Value) -> Result<Graph> {
                 json!({"kind":"line","x":col,"start":y+if two{3}else{2},"end":y+if two{5}else{2}}),
             );
             if target != i + 1 {
-                symbols.push(json!({"kind":"step","x":col,"y":y+if two{6}else{3},"type":15,"action":0,"number":target}));
+                symbols.push(json!({"kind":"step","x":col,"y":y+if two{6}else{3},"type":15,"action":0,"number":states[target]}));
             }
             links.push((i, number, target));
             bodies.push(json!({"kind":"transition","number":number,"body":encode(&logic_instructions(&steps[i]["transitions"][branch]["when"])?)?}));
@@ -366,6 +366,15 @@ fn verify_graph(expected: &Graph, cells: &Value) -> Result<()> {
             let c = grid.get(&(x, y)).ok_or("原生图形连接中断")?;
             let id = usize::try_from(integer(c, "number")?).map_err(|_| "步骤引用无效")?;
             match integer(c, "result")? {
+                1 if entry == 2 && integer(c, "type")? == 15 => {
+                    // A jump cell contains a global FX state number, not the local step index.
+                    let to = expected
+                        .states
+                        .iter()
+                        .position(|&state| usize::from(state) == id)
+                        .ok_or("跳转状态不属于本块")?;
+                    found.push((n, tr.ok_or("跳转缺少转移")?, to))
+                }
                 1 if entry == 2 && nodes.contains_key(&id) => {
                     found.push((n, tr.ok_or("连接缺少转移")?, id))
                 }
@@ -703,7 +712,7 @@ fn edit_request(a: &Value) -> Result<Option<(BodyKind, &Value)>> {
 
 pub(crate) fn preview_id(a: &Value, source: &str) -> String {
     let runtime = runtime::preflight(a["installation_root"].as_str().unwrap_or(""));
-    let mut input = json!({"protocol":"sfc-edit-2","source":source,"action":a["action_edit"],"transition":a["transition_edit"],
+    let mut input = json!({"protocol":"sfc-edit-3","source":source,"action":a["action_edit"],"transition":a["transition_edit"],
         "root":runtime["root"],"profile":runtime["matchedProfile"],"libraries":runtime["libraries"]});
     input.sort_all_objects();
     gxw_reader::project::sha(input.to_string().as_bytes())

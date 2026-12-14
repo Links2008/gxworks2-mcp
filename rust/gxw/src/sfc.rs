@@ -377,6 +377,7 @@ fn describe_block(
     let mut trans = None;
     let mut has_target = false;
     let mut target_operand = None;
+    let mut jump_edges = Vec::new();
     while g.pos < graph.len() {
         let offset = g.pos;
         let tag = g.take(5)?;
@@ -435,6 +436,9 @@ fn describe_block(
                     "whenIl",
                     transitions.get(&t).ok_or("SFC 转移绑定错误")?,
                 );
+                if !scan && matches!(symbol, 29 | 30) {
+                    jump_edges.push((edges.len(), target));
+                }
                 edges.push(edge);
                 has_target = true;
             }
@@ -459,10 +463,23 @@ fn describe_block(
     if seen_actions.len() != actions.len() || seen_edges.len() != transitions.len() {
         return Err("图形引用与注册不一致".into());
     }
+    // Unlike a fall-through reference, a native FX jump addresses S directly.
+    // Resolve after parsing so forward jumps also have a complete target table.
+    for (idx, state) in jump_edges {
+        let mut matches = steps.iter().filter(|step| step["action"] == state);
+        if let (Some(step), None) = (matches.next(), matches.next()) {
+            edges[idx]["target"] = step["number"].clone();
+        } else {
+            diagnostics.push(json!({"code":"UNRESOLVED_JUMP_STATE","transition":edges[idx]["transition"],"state":state}));
+            edges[idx]["target"] = Value::Null;
+        }
+    }
     let mut edge_sources = BTreeSet::new();
     for e in &edges {
-        let target = e["target"].as_u64().unwrap() as usize;
         edge_sources.insert(e["source"].as_u64().unwrap() as usize);
+        let Some(target) = e["target"].as_u64().map(|v| v as usize) else {
+            continue;
+        };
         if !seen_steps.contains(&target) {
             diagnostics.push(json!({"code":"UNRESOLVED_TARGET","source":e["source"],"transition":e["transition"],"target":target}))
         }
@@ -521,7 +538,7 @@ pub fn retarget_jump(
     if number == previous_step {
         return Err(format!("跳转目标已是 S{new_state}"));
     }
-    let number = u16::try_from(number).map_err(|_| "目标步引用超界")?;
+    let number = u16::try_from(new_state).map_err(|_| "目标状态号超界")?;
     let width = operand.len() - 3;
     if width == 1 && number > u16::from(u8::MAX) {
         return Err("目标步引用超出当前跳转的编码宽度".into());
@@ -671,6 +688,61 @@ fn read_details(mut p: Project, start: Instant, detailed: bool) -> Result<Value>
 mod tests {
     use super::*;
 
+    #[test]
+    fn jump_state_is_not_a_local_step_index() {
+        // Captured structure: initial S1 -> S21 (successor ordinal 1);
+        // transition 1 jumps to S1 (state operand 1) rather than itself.
+        let mut src = SfcSource {
+            header: vec![],
+            cache: vec![],
+            tail: vec![],
+            graph: vec![
+                5, 108, 4, 28, 5, 4, 152, 0, 4, 4, 152, 1, 4, 5, 108, 2, 4, 5, 4, 153, 0, 4, 5, 98,
+                2, 0, 5, 4, 152, 1, 4, 5, 108, 1, 10, 5, 5, 108, 4, 20, 5, 4, 152, 1, 4, 4, 152,
+                21, 4, 5, 108, 2, 29, 5, 4, 153, 1, 4, 5, 98, 2, 0, 5, 4, 152, 1, 4, 5, 108, 1, 10,
+                5,
+            ],
+            actions: [1, 21]
+                .into_iter()
+                .map(|v| {
+                    (
+                        v,
+                        SfcAction {
+                            name: v.to_string(),
+                            zooms: vec![v.to_string()],
+                            body: vec![],
+                            fragment_lengths: vec![0],
+                        },
+                    )
+                })
+                .collect(),
+            transitions: [0, 1]
+                .into_iter()
+                .map(|v| {
+                    (
+                        v,
+                        SfcTransition {
+                            name: v.to_string(),
+                            body: vec![],
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let (chart, range) = describe_block(&src, "utf-8", Some(1)).unwrap();
+        assert_eq!(chart["topologyVerified"], true);
+        assert_eq!(chart["transitions"][0]["target"], 1);
+        assert_eq!(chart["transitions"][1]["target"], 0);
+        let pos = range.unwrap().start + 2;
+        let updated = retarget_jump(&src, 1, 21).unwrap();
+        assert_eq!(updated.graph[pos], 21);
+        assert_eq!(updated.previous_state, 1);
+        src.graph[pos] = 0;
+        let (bad, _) = describe_block(&src, "utf-8", None).unwrap();
+        assert_eq!(bad["topologyVerified"], false);
+        assert!(bad["transitions"][1]["target"].is_null());
+        assert!(retarget_jump(&src, 1, 21).is_err());
+    }
     #[test]
     fn task_order_uses_registration_not_lexical_sort() {
         fn text(s: &str) -> Vec<u8> {

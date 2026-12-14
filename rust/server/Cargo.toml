@@ -1,6 +1,6 @@
 [package]
 name = "gxworks2-mcp"
-version = "0.2.0-alpha.3-local.1"
+version = "0.2.0-alpha.3-local.2"
 edition = "2024"
 publish = false
 

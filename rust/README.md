@@ -1,6 +1,10 @@
 # GX Works2 MCP for Windows · Rust
 
-## 本地候选版 0.2.0-alpha.3-local.1
+## 本地候选版 0.2.0-alpha.3-local.2
+
+本版修正了 FX SFC 中跳转使用局部步序号的问题。常规后继引用与跳转目标的编号含义不同。读取时把跳转的实际 S 号解析为本块步骤，生成和改接时按 S 号编码。无法在本块唯一解析的跳转会标记为拓扑未核验，并阻止定向另存。旧的预览标识需要重新生成。
+
+请停用 local.1 的多块测试样本。旧样本中第二个及后续图形块会回跳 S0。以前生成过跳转或改接过目标的工程，请按工艺核对每个实际目标 S 号。本工具不能仅凭文件推断原设计意图，不自动重写存量文件。
 
 - 现有 FX3U SFC 工程按 MAIN.tsk 顺序逐块读取。原生定向另存已在 GX Works2 1.620.0.1 的 2–6 块样本验证，第二块为连续扫描块。使用核心档位的 gx_sfc_write 先预览，再沿用 source_sha256、preview_id、完整修改参数并传入 confirm=true、dry_run=false 和新 path。单次仅支持一个已有动作或转移条件。跳转改接和 spec 生成仍限已验证双块。多块模板创建、任意增删及跨块跳转尚未开放。
 - 用 gx_gxw_capabilities 传 path 和 native_sfc_preflight=true。canEdit 对应定向另存，canGenerate 对应双块模板生成。多块工程的 template.ready=false 可与 existing.ready=true 并存。taskIndex 从零开始。
