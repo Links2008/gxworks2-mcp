@@ -2,13 +2,13 @@
 
 在 Codex 等 MCP 客户端里读取和修改三菱 GXW 工程。Rust Windows 便携版支持梯形图原生编译、已有 SFC 定向修改、Q 系列 ST 读回和 GX Simulator2 验收。
 
-## 先选版本
+## Windows x64 预发布版
 
-**[下载已发布的 beta.2 便携包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-MCP-Rust-0.2.0-beta.2-Windows-x64.zip)** · [beta.2 配套自检包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip) · [发布说明与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.2) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4)
+**[下载 Rust 0.2.0-beta.3 便携包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.3/GXWorks2-MCP-Rust-0.2.0-beta.3-Windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.3) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
 
-**main 正在开发 beta.3，尚未发布。** 上面的 beta.2 仍使用单独的第 3 版自检包。下面的内置命令适用于[从 main 构建](rust/README.md#从源码测试与打包)的 0.2.0-beta.3-dev。两版的自检凭据分开保存。
+**beta.3 只需下载一个 ZIP。** 将整个包解压到新目录并保留所有辅助程序。主程序已内置四个测试样本。使用隔离编辑器的用户请重新完成第 4 版自检，beta.2 的第 3 版凭据不能用于本版。
 
-## beta.3 开发版如何接入
+## beta.3 如何接入
 
 | 需要做什么 | 使用路径 | 核验方式 |
 |---|---|---|
@@ -29,7 +29,7 @@
 
 看到 `summary.editorBackendVerified=true` 后，使用同一个 Windows 用户重启 MCP。只想验证离线解析可加 `--offline`。如有失败，请先检查本地生成的 `GX-compat-*.json`，再使用其中的 `feedbackUrl` 打开预填 Issue。工具不会上传报告或工程。[自检原理、参数与反馈](rust/compat/README.md)
 
-本机实测环境为 **GX Works2 1.620.0.1 简体中文版**。1.615、1.635M、其他界面语言、真实 MX 会话、锁屏及实体 PLC 仍需分别验证。安装版本号本身不能证明兼容。开发版可对部分 FX2N、FX3G 系列指令表尝试只读解码，未开放这些机型的原生写入。
+本机实测环境为 **GX Works2 1.620.0.1 简体中文版**。1.615、1.635M、其他界面语言、真实 MX 会话、锁屏及实体 PLC 仍需分别验证。安装版本号本身不能证明兼容。本版可对部分 FX2N、FX3G 系列指令表尝试只读解码，未开放这些机型的原生写入。
 
 **升级提醒**　alpha.4 和早期本地候选包生成的单 MAIN 工程可能出现 32 位常量截断。即使编译成功，也请在 GX Works2 中与原始 IL 逐项核对。beta.1 修复了常量和扩展 M 触点编码，支持单 MAIN 步进梯形图、并行汇合与设备注释。[查看用法与限制](rust/README.md)
 

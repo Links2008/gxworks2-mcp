@@ -66,4 +66,4 @@ gx_simulator_verify(steps=[
 数据区布局参考开源项目 [NetToGXSim2 的 FX 内存桥](https://github.com/ismaillowkey/Mitsubishi-NetToGXSim2/blob/main/src/NetToGXSim2.Core/GxSim2MemoryBridge.cs)，
 并在本机通过独立界面写入、活进程读回和实际程序反应交叉验证。来源说明见 `third-party/NetToGXSim2-NOTICE.txt`。
 本实现不安装其网络桥、不启动网络监听，也不继承其任意进程回退或读取失败后填零的策略。
-三菱另有 [MX Component 的官方模拟器连接方式](https://fa-faq.mitsubishielectric.co.jp/faq/show/13399)，内置后端不依赖该组件，仍校验 1.620 的三份程序指纹。开发版设置 `GXWORKS2_SIMULATOR_BACKEND=mx` 可显式选择 32 位 ActProgType。该路径要求已登记的同一安装、唯一虚拟 CPU、正确的模拟菜单与面板、M8000 和面板开关一致。不会自动改用其他后端或访问实体 PLC。基准机未安装 MX，跨版本及真实 COM 会话待外部验证。
+三菱另有 [MX Component 的官方模拟器连接方式](https://fa-faq.mitsubishielectric.co.jp/faq/show/13399)，内置后端不依赖该组件，仍校验 1.620 的三份程序指纹。beta.3 设置 `GXWORKS2_SIMULATOR_BACKEND=mx` 可显式选择 32 位 ActProgType。该路径要求已登记的同一安装、唯一虚拟 CPU、正确的模拟菜单与面板、M8000 和面板开关一致。不会自动改用其他后端或访问实体 PLC。基准机未安装 MX，跨版本及真实 COM 会话待外部验证。

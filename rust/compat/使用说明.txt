@@ -1,4 +1,4 @@
-GX Works2 本机兼容性自检    beta.3 开发版 / Windows x64
+GX Works2 本机兼容性自检    beta.3 预发布版 / Windows x64
 
 1. 保存并正常退出 GX Works2 和 GX Simulator2。在解压后的程序目录运行 .\gxworks2-mcp.exe compat-test。独立工具 gxworks2-compat.exe 也可使用。四个样本已内嵌，无需打开个人工程、连接 PLC 或另外下载样本。
 2. 等待 L、S2、S6、S6B 完成。S2 和 S6 各编译两次并独立重开。S6B 用本机 S6 的程序段作对照，仅第六块 Block5 可以变化。运行期间不要修改全局设置或启动仿真器。

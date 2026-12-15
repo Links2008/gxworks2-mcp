@@ -1,8 +1,8 @@
 # GX Works2 MCP for Windows · Rust
 
-## 0.2.0-beta.3-dev · 本机兼容性验证
+## 0.2.0-beta.3 · 本机兼容性验证（预发布）
 
-此版本尚未发布。已发布的 beta.2 继续使用第 3 版独立自检包。开发版将四个固定样本和第 4 版自检集成进主程序。请在当前用户可写的解压目录中运行。
+已验证环境为 **GX Works2 1.620.0.1 简体中文版**。请将整个 ZIP 解压到新目录，保留所有辅助程序。主程序内置四个固定样本和第 4 版自检。使用隔离编辑器的用户请重新自检，beta.2 的凭据不能用于本版。
 
 ```powershell
 .\gxworks2-mcp.exe compat-test --offline
@@ -25,7 +25,7 @@
 
 ## 0.2.0-beta.2 · 存量 SFC 维护（已发布预览版）
 
-已验证环境为 **GX Works2 1.620.0.1 简体中文版**。真实锁屏、1.615、1.635、MX Component 和实体 PLC 仍待验证。其他界面语言请先用[配套兼容性自检包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip)验证。
+已验证环境为 **GX Works2 1.620.0.1 简体中文版**。真实锁屏、1.615、1.635、MX Component 和实体 PLC 仍待验证。仅继续使用 beta.2 的用户请用[beta.2 配套兼容性自检包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip)验证。
 
 已登记的 FX3U/FX3UC 2–6 块工程可预览单个动作的完整替换。先用 `gx_sfc_read` 确认块名、动作号和拓扑，再用 `gx_sfc_write` 传入以下形式的参数。示例地址只适用于对应的离线测试工程。
 
