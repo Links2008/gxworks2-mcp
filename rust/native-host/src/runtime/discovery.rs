@@ -200,24 +200,27 @@ fn architecture(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn family_number(family: &str) -> Option<(u32, u32)> {
+    let minor = family.strip_prefix("1.")?;
+    if !(2..=4).contains(&minor.len()) || !minor.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((1, minor.parse().ok()?))
+}
+
 fn editor_profile(family: &str) -> Option<&'static str> {
     match family {
         "1.615" => Some("gxw2-1615-editor"),
         "1.620" => Some("gxw2-1620-editor"),
         "1.635" => Some("gxw2-1635-editor"),
-        _ if family
-            .strip_prefix("1.")
-            .is_some_and(|n| n.len() == 3 && n.bytes().all(|c| c.is_ascii_digit())) =>
-        {
-            Some("gxw2-1xx-editor-candidate")
-        }
+        _ if family_number(family).is_some() => Some("gxw2-1xx-editor-candidate"),
         _ => None,
     }
 }
 
 fn family_of(version: &str) -> Option<&str> {
     let (major, rest) = version.split_once('.')?;
-    let (minor, _) = rest.split_once('.')?;
+    let minor = rest.split('.').next()?;
     Some(&version[..major.len() + 1 + minor.len()])
 }
 
@@ -226,8 +229,9 @@ fn patch_component(editor: Option<&str>, component: &Value) -> bool {
         .as_str()
         .and_then(family_of)
         .is_some_and(|family| {
-            editor_profile(family).is_some()
-                && editor.is_some_and(|target| editor_profile(target).is_some() && family <= target)
+            family_number(family)
+                .zip(editor.and_then(family_number))
+                .is_some_and(|(lib, target)| lib <= target)
         })
 }
 
@@ -237,22 +241,14 @@ fn incremental_editor_candidates_exclude_newer_and_unknown_dependencies() {
     assert!(!patch_component(Some("1.615"), &json!("1.635.0.1")));
     assert!(!patch_component(Some("1.635"), &json!("0.620.0.1")));
     assert!(!patch_component(None, &Value::Null));
+    assert!(patch_component(Some("1.635"), &json!("1.98.0.0")));
+    assert!(!patch_component(Some("1.635"), &json!("1.1000.0.0")));
+    assert!(patch_component(Some("1.1000"), &json!("1.635.0.1")));
+    for f in ["1.73", "1.91", "1.95", "1.98", "1.1000"] {
+        assert!(editor_profile(f).is_some());
+    }
 }
-#[cfg(windows)]
-fn language_settings() -> (Option<u32>, Option<u32>, Option<u32>) {
-    let app = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(r"Software\MITSUBISHI\SWnDN-GPPW2\App")
-        .ok();
-    let read = |key: &str| app.as_ref().and_then(|k| k.get_value::<u32, _>(key).ok());
-    (read("CodePage"), read("ProjectCodePage"), read("LocaleID"))
-}
-#[cfg(not(windows))]
-fn language_settings() -> (Option<u32>, Option<u32>, Option<u32>) {
-    (None, None, None)
-}
-fn direct_language(ui: Option<u32>, project: Option<u32>, locale: Option<u32>) -> bool {
-    (ui, project, locale) == (Some(936), Some(936), Some(2052))
-}
+use crate::fingerprints::{direct_language, language_settings};
 #[test]
 fn direct_compiler_rejects_unknown_or_foreign_language() {
     assert!(direct_language(Some(936), Some(936), Some(2052)));
@@ -531,7 +527,7 @@ mod tests {
                 .iter()
                 .all(|p| !p.workspace_version.starts_with(family)));
         }
-        for family in ["unknown", "1.62", "1.60x", "2.635"] {
+        for family in ["unknown", "1.6", "1.10000", "1.60x", "2.635"] {
             assert_eq!(editor_profile(family), None);
         }
         assert_eq!(family_of("1.635.0.2"), Some("1.635"));

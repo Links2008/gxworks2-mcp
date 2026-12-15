@@ -62,3 +62,19 @@ pub(crate) fn matched(digests: &[&str]) -> Option<&'static NativeProfile> {
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
 }
+
+#[cfg(windows)]
+pub(crate) fn language_settings() -> (Option<u32>, Option<u32>, Option<u32>) {
+    let app = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\MITSUBISHI\SWnDN-GPPW2\App")
+        .ok();
+    let read = |key: &str| app.as_ref().and_then(|k| k.get_value::<u32, _>(key).ok());
+    (read("CodePage"), read("ProjectCodePage"), read("LocaleID"))
+}
+#[cfg(not(windows))]
+pub(crate) fn language_settings() -> (Option<u32>, Option<u32>, Option<u32>) {
+    (None, None, None)
+}
+pub(crate) fn direct_language(ui: Option<u32>, project: Option<u32>, locale: Option<u32>) -> bool {
+    (ui, project, locale) == (Some(936), Some(936), Some(2052))
+}

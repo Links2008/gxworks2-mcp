@@ -161,10 +161,67 @@ fn resource(file: &Path) -> Res<Vec<u8>> {
         Project::open(file.to_str().ok_or("path_encoding")?).map_err(|_| "gxw_container")?;
     stream(&mut p, "MAIN.res")
 }
-fn blocks(file: &Path) -> Res<std::collections::BTreeMap<String, Vec<u8>>> {
+fn blocks(file: &Path, log: &mut Value) -> Res<std::collections::BTreeMap<String, Vec<u8>>> {
     let mut p =
         Project::open(file.to_str().ok_or("path_encoding")?).map_err(|_| "gxw_container")?;
-    crate::sfc::compiled_blocks(&mut p).map_err(|_| "compiled_block_mismatch")
+    let mut location = None;
+    crate::sfc::compiled_blocks_traced(&mut p, &mut location).map_err(|_| {
+        log["blockDiagnostic"] = json!(location);
+        "compiled_block_mismatch"
+    })
+}
+// Capture only the fixed, understood prefix. Offset 42 is the project code
+// page; bytes beyond that field may contain unrelated application metadata.
+fn project_prefix(bytes: &[u8]) -> Option<&[u8]> {
+    let mut pos = 0;
+    for _ in 0..3 {
+        gxw_reader::project::text_field(bytes, &mut pos, Some(8192)).ok()?;
+    }
+    bytes.get(pos..pos + 46)
+}
+fn project_diff(a: &[u8], b: &[u8]) -> Value {
+    let (Some(left), Some(right)) = (project_prefix(a), project_prefix(b)) else {
+        return json!({"readable":false});
+    };
+    let changes: Vec<_> = left
+        .iter()
+        .zip(right)
+        .enumerate()
+        .filter_map(|(i, (x, y))| {
+            (x != y).then(|| json!({"offset":i,"from":format!("{x:02X}"),"to":format!("{y:02X}")}))
+        })
+        .collect();
+    json!({"readable":true,"bytes":46,"changes":changes})
+}
+fn fixture_diagnostics(before: &Path, after: &Path, sfc: bool, log: &mut Value) {
+    if sfc {
+        let _ = blocks(after, log);
+    }
+    let open = |path: &Path| Project::open(path.to_str()?).ok();
+    let (Some(mut a), Some(mut b)) = (open(before), open(after)) else {
+        return;
+    };
+    let project = |p: &mut Project| {
+        let e = p
+            .entries
+            .iter()
+            .find(|e| !e.scrap && e.name.ends_with(".prj"))?
+            .clone();
+        p.payload(&e).ok()
+    };
+    if let (Some(x), Some(y)) = (project(&mut a), project(&mut b)) {
+        log["projectHeaderDiff"] = project_diff(&x, &y);
+    }
+    let ids = |p: &mut Project| {
+        p.inner
+            .walk()
+            .filter(|e| e.is_stream())
+            .map(|e| e.path().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let (left, right) = (ids(&mut a), ids(&mut b));
+    log["streamCounts"] =
+        json!({"added":right.difference(&left).count(),"removed":left.difference(&right).count()});
 }
 fn changed_block(
     before: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -301,6 +358,7 @@ fn one(
             log["productionReadback"] = json!(true);
         }
         Err(reason) => {
+            fixture_diagnostics(&candidate, &input, sfc, log);
             log["productionReadback"] = json!(false);
             log["verificationError"] = json!(reason);
             return Err("production_readback_failed");
@@ -313,7 +371,7 @@ fn one(
     log["sourceReadback"] = json!(true);
     log["actualResourceSha256"] = json!(output);
     if sfc {
-        let actual = blocks(&input)?;
+        let actual = blocks(&input, log)?;
         log["blockHashes"] = json!(actual
             .iter()
             .map(|(k, v)| (k, sha(v)))
@@ -332,12 +390,13 @@ fn one(
             log["repeat"] = json!({});
             desktop.pass(root, &again, true, true, true, &mut log["repeat"])?;
             crate::verify_editor_fixture(&input, &again, true).map_err(|e| {
+                fixture_diagnostics(&input, &again, true, log);
                 log["verificationError"] = json!(e);
                 "repeat_verification_failed"
             })?;
             let (reread, second_hash) = inspect(&again, case)?;
             log["repeatResourceSha256"] = json!(second_hash);
-            if reread != expect || second_hash != output || blocks(&again)? != actual {
+            if reread != expect || second_hash != output || blocks(&again, log)? != actual {
                 return Err("local_compile_not_idempotent");
             }
             log["idempotent"] = json!(true);
@@ -375,7 +434,7 @@ fn one(
         *local = Some(LocalS6 {
             res: resource(&input)?,
             digest: output,
-            blocks: blocks(&input)?,
+            blocks: blocks(&input, log)?,
         });
     }
     Ok(())
@@ -493,8 +552,33 @@ fn failed_receipt_still_persists_completed_report() {
     assert_eq!(disk["receiptError"], "receipt write denied");
     assert!(disk["feedbackUrl"].is_string());
 }
+fn open_report(
+    requested: Option<&Path>,
+    exe_dir: &Path,
+    name: &str,
+) -> std::io::Result<(PathBuf, fs::File)> {
+    let create = |dir: &Path| {
+        let file = dir.join(name);
+        fs::File::create_new(&file).map(|handle| (file, handle))
+    };
+    if let Some(dir) = requested {
+        fs::create_dir_all(dir)?;
+        return create(dir);
+    }
+    match create(exe_dir) {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::PermissionDenied
+                || e.kind() == std::io::ErrorKind::ReadOnlyFilesystem =>
+        {
+            create(&env::current_dir()?)
+        }
+        result => result,
+    }
+}
+
 #[cfg(windows)]
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut report_dir = None;
     let mut root = String::new();
     let mut offline = false;
     let mut only = None;
@@ -502,6 +586,15 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
         match a.as_str() {
             "--root" => root = args.next().ok_or("--root needs a registered path")?,
             "--offline" => offline = true,
+            "--report-dir" => {
+                let dir = args
+                    .next()
+                    .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                    .ok_or("--report-dir needs a directory")?;
+                if report_dir.replace(PathBuf::from(dir)).is_some() {
+                    return Err("duplicate --report-dir".into());
+                }
+            }
             "--case" => {
                 let c = args.next().ok_or("--case L|S2|S6|S6B")?;
                 if !CASES.iter().any(|(known, _)| *known == c) {
@@ -511,7 +604,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
             }
             "--help" => {
                 println!(
-                    "gxworks2-mcp.exe compat-test [--offline] [--root DIR] [--case L|S2|S6|S6B]"
+                    "gxworks2-mcp.exe compat-test [--offline] [--root DIR] [--report-dir DIR] [--case L|S2|S6|S6B]"
                 );
                 return Ok(());
             }
@@ -520,14 +613,14 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
     }
     let dir = env::current_exe()?.parent().unwrap().to_owned();
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    let report = dir.join(format!("GX-compat-{stamp}-{}.json", std::process::id()));
-    let mut file = fs::File::create_new(&report)?;
+    let name = format!("GX-compat-{stamp}-{}.json", std::process::id());
+    let (report, mut file) = open_report(report_dir.as_deref(), &dir, &name)?;
     let env = crate::installation_report(&root);
     let private = crate::portable_diagnostic(&root);
     let path = PathBuf::from(env["root"].as_str().unwrap_or(""));
     let can_run = env["editorTestEligible"] == true && !offline;
     let menus = can_run && env["menuVerified"] == true;
-    let mut result = json!({"schema":4,"finished":false,"suite":"gxw2-compat-4","targetFamilies":["1.635","1.615"],"editorCandidatePattern":"1.xxx","sourceVersion":"1.620.0.1","environment":private,"offlineOnly":offline,
+    let mut result = json!({"schema":4,"finished":false,"suite":"gxw2-compat-4","targetFamilies":["1.635","1.615"],"editorCandidatePattern":"1.[0-9]{2,4}","sourceVersion":"1.620.0.1","environment":private,"offlineOnly":offline,
     "menuVerified":menus,"cases":[],"directBridgeTested":false,"simulated":false,"physicalPLC":false,
     "mode":if offline{"offline"}else if !can_run{"editor_not_eligible"}else if !menus{"menu_unverified"}else{"isolated_editor"}});
     let mut save = |result: &Value| -> std::io::Result<()> {
@@ -616,10 +709,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
         "反馈入口 {}",
         result["feedbackUrl"].as_str().unwrap_or_default()
     );
-    println!(
-        "已生成 {}，请只回传该 JSON 文件。",
-        report.file_name().unwrap().to_string_lossy()
-    );
+    println!("已生成 {}，请只回传该 JSON 文件。", report.display());
     Ok(())
 }
 
@@ -685,6 +775,60 @@ mod tests {
         assert!(crate::sfc::compiled_blocks(&mut p).is_err());
     }
 
+    #[test]
+    fn diagnostic_locations_and_metadata_redaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prior = tmp.path().join("private.gxw");
+        let altered = tmp.path().join("altered.gxw");
+        fs::write(&prior, SAMPLES[1]).unwrap();
+        for (index, location) in [(0, "header"), (10, "block:1"), (usize::MAX, "trailer")] {
+            let mut p = Project::from_bytes("fixture.gxw", SAMPLES[1].to_vec()).unwrap();
+            let mut raw = stream(&mut p, "MAIN.res").unwrap();
+            let off = tokens::payload_offset(&raw).unwrap();
+            let len = word(&raw, off).unwrap();
+            let id = p
+                .entries
+                .iter()
+                .find(|e| e.name == "MAIN.res")
+                .unwrap()
+                .id
+                .clone();
+            raw[off + 4 + index.min(len - 1)] ^= 1;
+            crate::project::replace(&mut p.inner, &id, &raw).unwrap();
+            let prj = p
+                .entries
+                .iter()
+                .find(|e| e.name.ends_with(".prj"))
+                .unwrap()
+                .clone();
+            let mut metadata = p.payload(&prj).unwrap();
+            let mut start = 0;
+            for _ in 0..3 {
+                gxw_reader::project::text_field(&metadata, &mut start, Some(8192)).unwrap();
+            }
+            metadata[start + 42] ^= 1;
+            crate::project::replace(&mut p.inner, &prj.id, &metadata).unwrap();
+            crate::project::replace(&mut p.outer, "_hdb", &p.inner.into_inner().into_inner())
+                .unwrap();
+            fs::write(&altered, p.outer.into_inner().into_inner()).unwrap();
+            let mut log = json!({});
+            fixture_diagnostics(&prior, &altered, true, &mut log);
+            assert_eq!(log["blockDiagnostic"], location, "{log}");
+            assert_eq!(log["projectHeaderDiff"]["changes"][0]["offset"], 42);
+            assert!(!log.to_string().contains("private"));
+            assert!(crate::verify_editor_fixture(&prior, &altered, true).is_err());
+        }
+    }
+    #[test]
+    fn report_directory_is_explicit_and_never_overwrites() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("reports");
+        let (path, file) = open_report(Some(&dir), root.path(), "a.json").unwrap();
+        assert_eq!(path, dir.join("a.json"));
+        drop(file);
+        assert!(open_report(Some(&dir), root.path(), "a.json").is_err());
+        assert!(!root.path().join("a.json").exists());
+    }
     #[test]
     fn embedded_samples_and_metadata_exclusion() {
         for ((_, hash), raw) in CASES.iter().zip(SAMPLES) {

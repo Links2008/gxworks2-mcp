@@ -16,6 +16,13 @@
 - `GXWORKS2_SIMULATOR_BACKEND=mx` 选择本地 GX Simulator2 的官方 COM 接口。需要 32 位 MX Component、登记安装、唯一 FX 虚拟 CPU、匹配面板和 M8000 读回。内置后端仍锁定已核验版本。输入仍限虚拟 X。未实测 MX 会话、其他 GX Works2 版本及其他界面语言。
 - `compile_native=false` 仅供支持的 FX 单 MAIN 梯形图另存待转换副本。转换失败不会静默降级。
 
+### 跨版本排查
+
+- 自检可加 `--report-dir DIR` 指定报告目录。默认优先写在 EXE 旁，遇到权限不足或只读文件系统时改试当前工作目录。失败报告可包含 `blockDiagnostic`、`projectHeaderDiff` 和流增删数量。偏移从跳过三个变长字符串后的固定区开始计算。未知变更仍阻止交付。
+- 1.xx 到 1.xxxx 的小版本按数字比较，只用于编辑器自检候选筛选。旧版工程未编译提示仅在可保存的隔离副本、已匹配的原厂文案和单一确认按钮条件下处理。只读重开再次出现此提示时拒绝交付。
+- FX2N/FX2NC、FX3G/FX3GC/FX3GA/FX3GE 支持共享操作数的兼容读回。`modelVerified=false` 表示尚未在目标机型核验，不能作为下载或原生写入依据。FX5 未纳入这条解码路径。
+- MX 的默认 `simulator2` 配置沿用[三菱参考手册第 10.11 节](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh082395eng/sh082395engh.pdf#page=337)。若仅对本地 FX3U/FX3UC 仿真显式固定 CPU 和协议，可在 `GXWORKS2_SIMULATOR_BACKEND=mx` 下加 `GXWORKS2_MX_PROFILE=fx3u-explicit`。连接前写入并读回 ActCpuType=0x208 和 ActProtocolType=0x06，并复核模拟器路由。未实测 MX，不适用于其他 CPU。
+
 ## 0.2.0-beta.2 · 存量 SFC 维护（已发布预览版）
 
 已验证环境为 **GX Works2 1.620.0.1 简体中文版**。真实锁屏、1.615、1.635、MX Component 和实体 PLC 仍待验证。其他界面语言请先用[配套兼容性自检包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip)验证。

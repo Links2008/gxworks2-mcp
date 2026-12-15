@@ -25,9 +25,11 @@
 .\gxworks2-mcp.exe compat-test
 ```
 
+程序目录只读时可使用 `.\gxworks2-mcp.exe compat-test --report-dir .\reports` 指定可写目录。未指定目录且程序目录不可写时，会尝试当前工作目录。
+
 看到 `summary.editorBackendVerified=true` 后，使用同一个 Windows 用户重启 MCP。只想验证离线解析可加 `--offline`。如有失败，请先检查本地生成的 `GX-compat-*.json`，再使用其中的 `feedbackUrl` 打开预填 Issue。工具不会上传报告或工程。[自检原理、参数与反馈](rust/compat/README.md)
 
-本机实测环境为 **GX Works2 1.620.0.1 简体中文版**。1.615、1.635M、其他界面语言、真实 MX 会话、锁屏及实体 PLC 仍需分别验证。安装版本号本身不能证明兼容。
+本机实测环境为 **GX Works2 1.620.0.1 简体中文版**。1.615、1.635M、其他界面语言、真实 MX 会话、锁屏及实体 PLC 仍需分别验证。安装版本号本身不能证明兼容。开发版可对部分 FX2N、FX3G 系列指令表尝试只读解码，未开放这些机型的原生写入。
 
 **升级提醒**　alpha.4 和早期本地候选包生成的单 MAIN 工程可能出现 32 位常量截断。即使编译成功，也请在 GX Works2 中与原始 IL 逐项核对。beta.1 修复了常量和扩展 M 触点编码，支持单 MAIN 步进梯形图、并行汇合与设备注释。[查看用法与限制](rust/README.md)
 

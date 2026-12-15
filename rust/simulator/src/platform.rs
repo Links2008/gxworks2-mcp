@@ -305,6 +305,21 @@ fn simulation_label(caption: &str) -> bool {
             | "開始/停止模擬"
     )
 }
+fn resource_language(folder: &Path, configured: std::io::Result<u32>) -> Option<u32> {
+    let supported = [936, 950, 932, 949, 1252];
+    match configured {
+        Ok(code) => supported.contains(&code).then_some(code),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut choices = supported
+                .into_iter()
+                .filter(|code| folder.join(format!("GD2_RC_{code}.dll")).is_file());
+            let code = choices.next()?;
+            choices.next().is_none().then_some(code)
+        }
+        Err(_) => None,
+    }
+}
+
 fn simulation_menu(frame: &Window) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
@@ -316,11 +331,10 @@ fn simulation_menu(frame: &Window) -> bool {
     let Some(folder) = exe.parent() else {
         return false;
     };
-    let lang = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+    let configured = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(r"Software\MITSUBISHI\SWnDN-GPPW2\App")
-        .ok()
-        .and_then(|k| k.get_value::<u32, _>("CodePage").ok());
-    let Some(code @ (936 | 950 | 932 | 949 | 1252)) = lang else {
+        .and_then(|k| k.get_value::<u32, _>("CodePage"));
+    let Some(code) = resource_language(folder, configured) else {
         return false;
     };
     let path: Vec<u16> = folder
@@ -591,6 +605,9 @@ fn transfer_title(name: &str) -> bool {
         name.to_lowercase().replace([' ', '　'], "").as_str(),
         "plc写入"
             | "plc寫入"
+            | "pc書込"
+            | "pc書込み"
+            | "pc書き込み"
             | "plc書込"
             | "plc書込み"
             | "plc書き込み"
@@ -607,7 +624,11 @@ fn transfer_complete(log: &str) -> Result<bool> {
             continue;
         };
         let name = name.trim().to_lowercase();
-        let status = status.trim().to_lowercase();
+        let status = status
+            .trim()
+            .trim_end_matches(['。', '.'])
+            .trim_end()
+            .to_lowercase();
         if [
             "错误",
             "失败",
@@ -633,6 +654,11 @@ fn transfer_complete(log: &str) -> Result<bool> {
             status.as_str(),
             "完成"
                 | "完了"
+                | "完了しました"
+                | "正常に完了しました"
+                | "완료하였습니다"
+                | "완료했습니다"
+                | "완료되었습니다"
                 | "正常終了"
                 | "완료"
                 | "정상 완료"
@@ -643,7 +669,16 @@ fn transfer_complete(log: &str) -> Result<bool> {
         finished |= transfer_title(&name)
             && matches!(
                 status.as_str(),
-                "结束" | "結束" | "終了" | "종료" | "end" | "finished" | "completed"
+                "结束"
+                    | "結束"
+                    | "終了"
+                    | "終了しました"
+                    | "종료"
+                    | "종료하였습니다"
+                    | "종료되었습니다"
+                    | "end"
+                    | "finished"
+                    | "completed"
             );
     }
     Ok(completed && finished)
@@ -819,4 +854,34 @@ fn simulator_menu_must_be_the_offline_toggle() {
         assert!(simulation_label(label));
     }
     assert!(!simulation_label("Write to PLC"));
+}
+
+#[test]
+fn native_transfer_titles_and_completion_forms() {
+    for name in ["PC書込", "PC書込み", "PC書き込み"] {
+        assert!(transfer_title(name));
+        assert!(transfer_complete(&format!("プログラム: 完了しました。\n{name}: 終了")).unwrap());
+    }
+    assert!(transfer_complete("프로그램: 완료하였습니다.\nPLC 쓰기: 종료").unwrap());
+    assert!(!transfer_complete("プログラム: 完了しましたがエラーあり\nPC書込: 終了").unwrap());
+    assert!(transfer_complete("プログラム: 失敗\nPC書込: 終了").is_err());
+}
+
+#[test]
+fn resource_fallback_needs_exactly_one_language_and_a_missing_key() {
+    use std::io::ErrorKind;
+    let missing = || Err(std::io::Error::from(ErrorKind::NotFound));
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    assert_eq!(resource_language(path, missing()), None);
+    std::fs::write(path.join("GD2_RC_932.dll"), b"sample").unwrap();
+    assert_eq!(resource_language(path, missing()), Some(932));
+    assert_eq!(resource_language(path, Ok(0)), None);
+    assert_eq!(
+        resource_language(path, Err(ErrorKind::PermissionDenied.into())),
+        None
+    );
+    std::fs::write(path.join("GD2_RC_936.dll"), b"sample").unwrap();
+    assert_eq!(resource_language(path, missing()), None);
+    assert_eq!(resource_language(path, Ok(936)), Some(936));
 }

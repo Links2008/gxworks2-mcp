@@ -139,6 +139,13 @@ fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
 // Derive boundaries from each registered POU, never by searching for a byte sentinel
 // within an operand. Offsets can move when an earlier action changes length.
 pub(crate) fn compiled_blocks(p: &mut Project) -> Result<BTreeMap<String, Vec<u8>>> {
+    compiled_blocks_traced(p, &mut None)
+}
+pub(crate) fn compiled_blocks_traced(
+    p: &mut Project,
+    location: &mut Option<String>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    *location = Some("header".into());
     let order = gxw_reader::sfc::task_order(p)?;
     let entry = p
         .entries
@@ -158,6 +165,7 @@ pub(crate) fn compiled_blocks(p: &mut Project) -> Result<BTreeMap<String, Vec<u8
         .ok_or("MAIN.res 的 SFC 程序头不匹配")?;
     let mut blocks = BTreeMap::new();
     for (index, name) in order.into_iter().enumerate() {
+        *location = Some(format!("block:{}", index + 1));
         let src = p
             .entries
             .iter()
@@ -172,9 +180,11 @@ pub(crate) fn compiled_blocks(p: &mut Project) -> Result<BTreeMap<String, Vec<u8
         blocks.insert(name, actual.to_vec());
         rest = next;
     }
+    *location = Some("trailer".into());
     if rest != [5, 108, 1, 1, 5, 3, 0x34, 3] {
         return Err("MAIN.res 存在额外块或 SFC 结束标记不匹配".into());
     }
+    *location = None;
     Ok(blocks)
 }
 

@@ -89,6 +89,37 @@ impl Dispatch {
         Ok(())
     }
 }
+// SH-082395ENG §10.11 lists only the unit and simulator target.
+// Explicit FX3U settings are opt-in: other FX models have different CPU codes.
+fn simulator_properties(
+    explicit: bool,
+    mut set: impl FnMut(&str, i32) -> Result<()>,
+) -> Result<()> {
+    set("ActUnitType", 0x30)?;
+    set("ActTargetSimulator", 0)?;
+    if explicit {
+        set("ActCpuType", 0x208)?;
+        set("ActProtocolType", 0x06)?;
+    }
+    Ok(())
+}
+fn configure(dispatch: &Dispatch) -> Result<()> {
+    let explicit = match std::env::var("GXWORKS2_MX_PROFILE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("simulator2") => false,
+        Ok("fx3u-explicit") => true,
+        _ => return Err("GXWORKS2_MX_PROFILE 须为 simulator2 或 fx3u-explicit".into()),
+    };
+    simulator_properties(explicit, |name, v| dispatch.fixed_property(name, v))?;
+    // Recheck the route after all property setters, before opening COM.
+    for (key, expected) in [("ActUnitType", 0x30), ("ActTargetSimulator", 0)] {
+        let value = dispatch.invoke(key, DISPATCH_PROPERTYGET, &mut [])?;
+        if i32::try_from(&value).ok() != Some(expected) {
+            return Err(format!("MX 模拟路由 {key} 已变化"));
+        }
+    }
+    Ok(())
+}
+
 pub struct Mx {
     dispatch: Dispatch,
     _apartment: Apartment,
@@ -99,8 +130,7 @@ impl Mx {
     pub fn available() -> Result<()> {
         let _apt = Apartment::new()?;
         let obj = Dispatch::open(Self::progid())?;
-        obj.fixed_property("ActUnitType", 0x30)?;
-        obj.fixed_property("ActTargetSimulator", 0)
+        configure(&obj)
     }
     fn progid() -> &'static str {
         if cfg!(target_pointer_width = "32") {
@@ -114,8 +144,7 @@ impl Mx {
         let dispatch = Dispatch::open(Self::progid())?;
         // SH-082395ENG §10.11: UNIT_SIMULATOR2, target 0 for the FX simulator.
         // No serial, network, logical-station, or external target is accepted.
-        dispatch.fixed_property("ActUnitType", 0x30)?;
-        dispatch.fixed_property("ActTargetSimulator", 0)?;
+        configure(&dispatch)?;
         engine.check()?;
         dispatch.method("Open", &mut [])?;
         let client = Self {
@@ -175,4 +204,36 @@ impl Drop for Mx {
             let _ = self.dispatch.method("Close", &mut []);
         }
     }
+}
+
+#[test]
+fn explicit_simulator_properties_are_fixed_and_fail_closed() {
+    let mut calls = Vec::new();
+    simulator_properties(true, |k, v| {
+        calls.push((k.to_owned(), v));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        calls,
+        vec![
+            ("ActUnitType".into(), 48),
+            ("ActTargetSimulator".into(), 0),
+            ("ActCpuType".into(), 520),
+            ("ActProtocolType".into(), 6)
+        ]
+    );
+    assert!(simulator_properties(true, |k, _| if k == "ActCpuType" {
+        Err("bad readback".into())
+    } else {
+        Ok(())
+    })
+    .is_err());
+    let mut count = 0;
+    simulator_properties(false, |_, _| {
+        count += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count, 2);
 }

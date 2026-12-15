@@ -104,13 +104,32 @@ fn fx_digit_group(stream: &[u8], cpu: &str, digits: u32) -> Option<(String, usiz
     Some((label, stream.len() - base.len() + size))
 }
 
+// Only the classic families with shared FX operand encodings. FX5 and
+// unknown models must not silently inherit the FX3U opcode table.
+fn legacy_fx(cpu: &str) -> bool {
+    matches!(
+        cpu.split(['/', '-']).next(),
+        Some("FX2N" | "FX2NC" | "FX3G" | "FX3GA" | "FX3GE" | "FX3GC")
+    )
+}
+fn fx_table(cpu: &str) -> bool {
+    cpu.starts_with("FX3U") || legacy_fx(cpu)
+}
+fn mark_read_only(mut v: Value, cpu: &str) -> Value {
+    if legacy_fx(&cpu.to_ascii_uppercase()) {
+        v["editable"] = json!(false);
+        v["readbackProfile"] = json!("classic-fx-compat");
+        v["modelVerified"] = json!(false);
+    }
+    v
+}
 fn operand(stream: &[u8], cpu: &str) -> Option<(String, usize)> {
     let n = *stream.first()? as usize;
     let raw = stream.get(..n)?;
     if n < 4 || raw[n - 1] as usize != n {
         return None;
     }
-    let fx = cpu.starts_with("FX3U");
+    let fx = fx_table(cpu);
     let code = raw[1];
     let data = &raw[2..n - 1];
     let num = data
@@ -263,10 +282,10 @@ fn constants_and_leading_comments() {
 pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Option<String>) {
     let cpu = cpu.to_ascii_uppercase();
     let cpu = cpu.as_str();
-    if cpu.starts_with("FX") && !cpu.starts_with("FX3U") {
+    if cpu.starts_with("FX") && !fx_table(cpu) {
         return (vec![], 0, Some(format!("尚未核验 {cpu} 的原生 FX 指令表")));
     }
-    let table = if cpu.starts_with("FX3U") {
+    let table = if fx_table(cpu) {
         &tables().1
     } else {
         &tables().0
@@ -342,12 +361,15 @@ pub fn tokens(stream: &[u8], cpu: &str, encoding: &str) -> (Vec<Inst>, usize, Op
     (out, pos, stop)
 }
 pub fn decode_tokens(stream: &[u8], cpu: &str, encoding: &str) -> Value {
+    mark_read_only(decode_stream(stream, cpu, encoding), cpu)
+}
+fn decode_stream(stream: &[u8], cpu: &str, encoding: &str) -> Value {
     // Some earlier writers put four-byte values behind a word tag.
     // GX Works2 shows the low word. Keep the original payload in the warning
     // and never silently upgrade the ambiguous program during patching.
     let mut data = std::borrow::Cow::Borrowed(stream);
     let mut warnings = vec![];
-    if cpu.to_ascii_uppercase().starts_with("FX3U") {
+    if fx_table(&cpu.to_ascii_uppercase()) {
         let mut at = 0;
         while at < stream.len() {
             let len = stream[at] as usize;
@@ -538,6 +560,9 @@ pub fn simple_frame(raw: &[u8]) -> crate::Result<std::ops::Range<usize>> {
 }
 
 pub fn pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
+    mark_read_only(decode_pou(raw, cpu, enc), cpu)
+}
+fn decode_pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
     if let Ok(frame) = simple_frame(raw) {
         let mut v = decode_tokens(&raw[frame], cpu, enc);
         v["framing"] = json!("simple-token-frame");
@@ -581,9 +606,10 @@ pub fn pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
     }
     if all.is_empty() {
         if recs.is_empty() {
-            let v = decode_tokens(raw, cpu, enc);
+            let mut v = decode_tokens(raw, cpu, enc);
             if v["decoded"] == true {
-                return json!({"decoded":true,"coverage":1.0,"framing":"continuous-token-stream","il":v["il"],"devices":v["devices"]});
+                v["framing"] = json!("continuous-token-stream");
+                return v;
             }
         }
         return json!({"decoded":false,"coverage":0.0,"stopReason":"no network record and no continuous token stream decoded"});
@@ -596,4 +622,35 @@ pub fn pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
         return json!({"decoded":false,"coverage":0.0,"framing":"network-records","partialIl":il(&all),"stopReason":"请用 gx_sfc_read 完整读取原生 SFC 图形及步骤绑定；此处仅预览子网络","incompleteNetworks":[]});
     }
     json!({"decoded":true,"coverage":1.0,"framing":"network-records","networks":networks,"skippedNetworks":skipped,"il":il(&all),"devices":devices(&all)})
+}
+
+#[test]
+fn classic_fx_extended_operands_are_read_only() {
+    for cpu in [
+        "FX2N",
+        "FX2NC",
+        "FX3G",
+        "FX3GA",
+        "FX3GE",
+        "FX3GC",
+        "FX3G/FX3GC",
+    ] {
+        for (raw, expected) in [
+            (&[7, 0xe9, 0x70, 0x11, 1, 0, 7][..], "K70000"),
+            (&[7, 0xeb, 0x45, 0x23, 1, 0, 7], "H12345"),
+            (&[4, 0xf1, 4, 4, 4, 0x90, 0, 4], "K4M0"),
+            (&[4, 0xf0, 0, 4, 4, 0xa8, 10, 4], "D10Z0"),
+            (&[4, 0xcc, 3, 4], "Z3"),
+            (&[4, 0xcd, 5, 4], "V5"),
+            (&[4, 0x9c, 8, 4], "X10"),
+        ] {
+            assert_eq!(operand(raw, cpu), Some((expected.into(), raw.len())));
+        }
+        let mut stream = vec![3, 0, 3, 4, 0x9c, 8, 4, 3, 0x34, 3];
+        let v = decode_tokens(&stream, cpu, "gb18030");
+        assert_eq!(v["il"], "LD X10\nEND");
+        assert_eq!(v["editable"], false);
+        stream[1] = 0xff;
+        assert_eq!(decode_tokens(&stream, cpu, "gb18030")["decoded"], false);
+    }
 }

@@ -145,7 +145,7 @@ fn valid_cases(cases: &Value) -> bool {
                 && v["reopenVerified"] == true
                 && v["first"]["saveObserved"] == true
                 && v["first"]["conversionCommand"]
-                    == if matches!(label, "S2" | "S6") {
+                    == if matches!(label, "S2" | "S6") || v["first"]["oldProjectNotice"] == true {
                         1185
                     } else {
                         1183
@@ -262,11 +262,11 @@ fn available(allow_editor: bool) -> Res<()> {
 // Accept numeric warning summaries only with explicit zero errors.
 fn warning_summary(s: &str) -> Option<u32> {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(?:程序检查已完成|program check completed)?[\s,，。.:：]*0\s*(?:个错误|errors?|\(errors\)|error\(s\))[\s,，。.:：]*([0-9]+)\s*(?:个警告|warnings?|warning\(s\))[\s,，。.]*$").unwrap()
+        regex::Regex::new(r"(?i)^(?:程序检查已完成|program check completed|checking program completed)?[\s,，。.:：]*0\s*(?:个错误|errors?|\(errors\)|error\(s\))[\s,，。.:：]*([0-9]+)\s*(?:个警告|warnings?|warning\(s\))[\s,，。.]*$").unwrap()
     });
     static LOCALIZED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-        r"^(?:(?:プログラムチェックが完了しました|程式檢查已完成|프로그램\s*체크가\s*완료되었습니다)[。,，.\s]*)?(?:(?:エラー|오류|에러|錯誤)\s*[:：]?\s*0\s*(?:件|個|개)?|0\s*(?:件|個|개)?\s*(?:エラー|오류|에러|錯誤))[\s,，。、.:：]+(?:(?:警告|경고)\s*[:：]?\s*([0-9]+)\s*(?:件|個|개)?|([0-9]+)\s*(?:件|個|개)?\s*(?:警告|경고))[\s,，。.]*$").unwrap()
+        r"^(?:(?:プログラムチェックが完了しました|程式檢查已完成|프로그램\s*체크가\s*완료되었습니다)[。,，.\s]*)?(?:(?:エラー|오류|에러|錯誤)\s*[:：]?\s*0\s*(?:件|個|개)?|0\s*(?:件|個|개)?\s*(?:エラー|오류|에러|錯誤))[\s,，。、.:：]+(?:(?:警告|ワーニング|경고)\s*[:：]?\s*([0-9]+)\s*(?:件|個|개)?|([0-9]+)\s*(?:件|個|개)?\s*(?:警告|ワーニング|경고))[\s,，。.]*$").unwrap()
     });
     let c = RE
         .captures(s.trim())
@@ -277,15 +277,131 @@ fn pane_errors(context: bool, summary: Option<&str>) -> Option<u32> {
     if !context {
         return None;
     }
-    let label = summary?;
-    let (key, value) = label.split_once([':', '：'])?;
-    if !matches!(
-        norm(key).as_str(),
-        "error" | "errors" | "错误" | "錯誤" | "エラー" | "오류"
-    ) {
-        return None;
+    // IDs 20019..20021 in GD2MainFrmCompileResult. Reject reordered,
+    // duplicate or truncated fields rather than trusting a numeric prefix.
+    let mut counts = [0u32; 3];
+    for (i, field) in summary?.split([',', '，']).enumerate() {
+        let (key, value) = field.split_once([':', '：'])?;
+        let valid = match i {
+            0 => matches!(
+                norm(key).as_str(),
+                "error" | "errors" | "错误" | "錯誤" | "エラー" | "오류" | "에러"
+            ),
+            1 => key.trim().eq_ignore_ascii_case("warning"),
+            2 => key.trim().eq_ignore_ascii_case("checkwarning"),
+            _ => false,
+        };
+        let value = value.trim();
+        if !valid || !value.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        counts[i] = value.parse().ok()?;
     }
-    value.trim().parse().ok()
+    Some(counts[0])
+}
+
+fn no_check_errors(message: &str) -> bool {
+    let line = message
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let line = line.trim_end_matches(['.', '。']);
+    for (heading, results) in [
+        (
+            "程序检查已完成",
+            &["无错误", "无错误和警告", "无错误，无警告"][..],
+        ),
+        ("程式檢查已完成", &["無錯誤", "無錯誤和警告"][..]),
+        (
+            "プログラムチェックが完了しました",
+            &[
+                "エラーはありませんでした",
+                "エラー・警告はありませんでした",
+                "エラー・ワーニングはありませんでした",
+            ][..],
+        ),
+        (
+            "프로그램 체크가 완료되었습니다",
+            &[
+                "에러는 없었습니다",
+                "오류가 없습니다",
+                "오류 및 경고가 없습니다",
+            ][..],
+        ),
+        (
+            "checking program completed",
+            &[
+                "no error found",
+                "no errors found",
+                "no errors or warnings",
+                "no errors or warnings found",
+            ][..],
+        ),
+        (
+            "program check completed",
+            &[
+                "no error",
+                "no errors",
+                "no error found",
+                "no errors found",
+                "no errors or warnings",
+                "no errors or warnings found",
+            ][..],
+        ),
+    ] {
+        if let Some(body) = line.strip_prefix(heading) {
+            return results.contains(&body.trim_start_matches(['.', '。', ' ', ':', '：']));
+        }
+    }
+    matches!(
+        line,
+        "no errors or warnings"
+            | "no errors or warnings found"
+            | "エラー・警告はありませんでした"
+            | "エラー・ワーニングはありませんでした"
+    )
+}
+
+fn dialog_category(message: &str) -> &'static str {
+    let s = message.to_lowercase();
+    let has = |terms: &[&str]| terms.iter().any(|term| s.contains(term));
+    if s.contains("windows")
+        && s.contains("gx works2")
+        && s.contains("unicode")
+        && has(&[
+            "语言选择",
+            "語言選擇",
+            "language selected",
+            "言語の選択",
+            "언어 선택",
+        ])
+    {
+        "language_mismatch_dialog"
+    } else if has(&["安全", "security", "セキュリティ", "보안"]) {
+        "security_dialog"
+    } else if has(&["版本", "version", "バージョン", "버전"]) {
+        "version_dialog"
+    } else {
+        "unknown_dialog"
+    }
+}
+
+// Match the informative first sentence, plus the explicit recompile request
+// and the cross-reference footer of GD2DataMng resource 10145.
+fn old_project_notice(message: &str) -> bool {
+    let s = message
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<String>();
+    [
+        ("本工程是在旧版本的gxworks2中创建的工程，因此以未编译状态打开。","请再次编译工程","交叉参照"),
+        ("becausethisprojectiscreatedwiththeoldversionofgxworks2,itopensinuncompelledstate.","pleasecompiletheprojectagain","crossreference"),
+        ("becausethisprojectiscreatedwiththeoldversionofgxworks2,itopensinuncompiledstate.","pleasecompiletheprojectagain","crossreference"),
+        ("このプロジェクトは、旧バージョンのgxworks2で作成されたプロジェクトのため、未コンパイル状態で開きます。","再度コンパイル","クロスリファレンス"),
+        ("該工程是在舊版本的gxworks2中建立的工程，因此以未編譯狀態開啟工程。","請再次編譯工程","交互參照"),
+        ("이프로젝트는오래된버전gxworks2로작성된프로젝트이므로미컴파일상태에서엽니다.","다시컴파일","크로스레퍼런스"),
+    ].iter().any(|(start,request,end)|s.starts_with(start)&&s.contains(request)&&s.ends_with(end))
 }
 
 fn norm(s: &str) -> String {
@@ -775,13 +891,7 @@ impl App<'_> {
             log["exitWarning"] = json!(28379);
             self.click(h, if self.button(h, 1).is_ok() { 1 } else { 2 })?;
         } else {
-            let code = if s.contains("版本") || s.contains("version") {
-                "version_dialog"
-            } else if s.contains("安全") || s.contains("security") {
-                "security_dialog"
-            } else {
-                "unknown_dialog"
-            };
+            let code = dialog_category(&s);
             log["dialogClass"] = json!(code);
             self.describe_dialog(h, log);
             return Err(code);
@@ -910,8 +1020,13 @@ impl App<'_> {
     fn run_check(&self, h: HWND, dialog: HWND, log: &mut Value, restore: &mut Vec<i32>) -> Res<()> {
         for id in 12001..=12005 {
             if !checked(self.button(dialog, id)?)? {
-                restore.push(id);
+                let button = self.button(dialog, id)?;
+                if !self.responsive(button) {
+                    log["disabledCheckOption"] = json!(id);
+                    return Err("check_option_disabled");
+                }
                 self.set_check(dialog, id, true)?;
+                restore.push(id);
             }
         }
         let mut checks = Vec::new();
@@ -972,19 +1087,7 @@ impl App<'_> {
                     log["warnings"] = json!(count);
                     log["checkSummary"] = json!(s.chars().take(512).collect::<String>());
                 }
-                let warning_text = ["warning", "警告", "경고"].iter().any(|w| s.contains(w));
-                if warnings.is_some()
-                    || !warning_text
-                        && (s.contains("程序检查已完成") && s.contains("无错误")
-                            || s.contains("プログラムチェックが完了しました")
-                                && s.contains("エラーはありませんでした")
-                            || s.contains("程式檢查已完成") && s.contains("無錯誤")
-                            || s.contains("프로그램 체크가 완료되었습니다")
-                                && s.contains("에러는 없었습니다")
-                            || s.contains("check")
-                                && s.contains("complet")
-                                && s.contains("no error"))
-                {
+                if warnings.is_some() || no_check_errors(&s) {
                     let id = if self.button(answer, 2).is_ok() { 2 } else { 1 };
                     self.click(answer, id)?;
                     self.wait_dialog_gone(answer)?;
@@ -1004,6 +1107,7 @@ impl App<'_> {
                     "오류가 있",
                     "エラー",
                     "警告",
+                    "ワーニング",
                     "錯誤",
                     "경고",
                     "에러",
@@ -1057,7 +1161,24 @@ impl App<'_> {
             let dialogs = self.dialogs();
             if !dialogs.is_empty() {
                 if let Some(d) = dialogs.into_iter().find(|d| self.actionable(*d)) {
-                    self.known(d, "open", log)?;
+                    let message = self.message(d);
+                    if old_project_notice(&message) {
+                        // A re-open that is still uncompiled is not verification.
+                        if !save
+                            || log["oldProjectNotice"] == true
+                            || self.dialogs().len() != 1
+                            || self.button(d, 1).is_err()
+                            || (2..=7).any(|id| self.button(d, id).is_ok())
+                        {
+                            self.describe_dialog(d, log);
+                            return Err("uncompiled_open_unverified");
+                        }
+                        self.click(d, 1)?;
+                        self.wait_dialog_gone(d)?;
+                        log["oldProjectNotice"] = json!(true);
+                    } else {
+                        self.known(d, "open", log)?;
+                    }
                 }
             } else if let Some(h) = self.frame() {
                 let title = text(h).to_lowercase();
@@ -1084,7 +1205,11 @@ impl App<'_> {
             available(true)?;
             // Materialize dirty source before rebuilding every program. On 1.620
             // a rebuild alone may keep the previous MAIN.res for a new chart.
-            let commands: &[usize] = if rebuild_all { &[1183, 1185] } else { &[1183] };
+            let commands: &[usize] = if rebuild_all || log["oldProjectNotice"] == true {
+                &[1183, 1185]
+            } else {
+                &[1183]
+            };
             log["commands"] = json!(commands);
             for &command in commands {
                 self.post(h, WM_COMMAND, command)?;
@@ -1452,4 +1577,81 @@ fn summary_requires_unambiguous_zero_errors() {
         assert_eq!(warning_summary(&text.replace('0', "10")), None);
     }
     assert_eq!(norm("转换（&C）"), "转换(c)");
+}
+
+#[test]
+fn compound_counts_and_negated_messages_are_strict() {
+    for s in [
+        "Error: 2",
+        "Error: 2, Warning: 1",
+        "Error: 2, Warning: 1, CheckWarning: 0",
+    ] {
+        assert_eq!(pane_errors(true, Some(s)), Some(2));
+    }
+    for s in [
+        "Error: 2, Warning:",
+        "Error: 1, CheckWarning: 3",
+        "Error: 1, Warning: 0, Warning: 0",
+        "Error: -2",
+        "Error: 2xyz",
+        "Error: 2, Warning: 0, CheckWarning: 0,Other: 1",
+    ] {
+        assert!(pane_errors(true, Some(s)).is_none(), "{s}");
+    }
+    assert_eq!(
+        warning_summary("Checking program completed.\n0 errors, 2 warnings"),
+        Some(2)
+    );
+    assert_eq!(warning_summary("エラー 0 件、ワーニング 2 件"), Some(2));
+    assert!(no_check_errors(
+        "Checking program completed.\nNo errors or warnings."
+    ));
+    assert!(no_check_errors("エラー・警告はありませんでした。"));
+    assert!(!no_check_errors(
+        "Checking program completed. No error found. Warning: 2"
+    ));
+    assert!(!no_check_errors(
+        "エラー・警告はありませんでした。エラー 2 件"
+    ));
+    assert!(!old_project_notice("旧版本的GX Works2：请编译"));
+    assert_eq!(dialog_category("旧バージョン"), "version_dialog");
+    assert_eq!(dialog_category("보안 설정"), "security_dialog");
+}
+
+#[test]
+#[ignore = "requires five GX Works2 language resource sets"]
+fn match_installed_localized_messages() {
+    let folder = crate::runtime::installation("").unwrap().join("GPPW2");
+    let message = |dll: &str, lang: u32, id: u32| unsafe {
+        let name = folder.join(format!("{dll}_RC_{lang}.dll"));
+        let lib = LoadLibraryExW(
+            wide(name.to_str().unwrap()).as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        );
+        assert!(!lib.is_null(), "{name:?}");
+        let mut buf = [0u16; 4096];
+        let n = LoadStringW(lib, id, buf.as_mut_ptr(), buf.len() as i32);
+        FreeLibrary(lib);
+        assert!(n > 0, "{name:?} {id}");
+        label(&buf)
+    };
+    for lang in [936, 1252, 932, 950, 949] {
+        for id in 20019..=20021 {
+            let source = message("GD2MainFrmCompileResult", lang, id);
+            let text = source.replacen("%d", "2", 1).replace("%d", "1");
+            assert_eq!(pane_errors(true, Some(&text)), Some(2), "{lang}/{id}");
+        }
+        assert!(no_check_errors(&message("GD2Ctrl", lang, 15322)), "{lang}");
+        assert!(
+            old_project_notice(&message("GD2DataMng", lang, 10145)),
+            "{lang}"
+        );
+        assert_eq!(
+            dialog_category(&message("GD2Ctrl", lang, 15348)),
+            "language_mismatch_dialog",
+            "{lang}"
+        );
+        println!("validated {lang}: 20019/20020/20021/15322/10145/15348");
+    }
 }

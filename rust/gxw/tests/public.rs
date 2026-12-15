@@ -46,6 +46,14 @@ fn variable_description_offsets_comments_and_cpu_routing() {
     assert!(fx["il"].as_str().unwrap().contains(&"中".repeat(31)));
     assert_eq!(
         tokens::decode_tokens(&stream, "FX3G", "gb18030")["decoded"],
+        true
+    );
+    assert_eq!(
+        tokens::decode_tokens(&stream, "FX3G", "gb18030")["editable"],
+        false
+    );
+    assert_eq!(
+        tokens::decode_tokens(&stream, "FX5U", "gb18030")["decoded"],
         false
     );
 }

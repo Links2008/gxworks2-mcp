@@ -79,6 +79,10 @@ fn run() -> Result<Value> {
         return Err("原生请求超出 8 MiB".into());
     }
     let request: Value = serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+    let (ui, project, locale) = fingerprints::language_settings();
+    if !fingerprints::direct_language(ui, project, locale) {
+        return Err("原生桥需要已核验的简中界面、工程代码页与语言配置".into());
+    }
     let digests = fingerprints::PROFILES[0]
         .libs
         .iter()

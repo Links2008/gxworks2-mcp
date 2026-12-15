@@ -47,6 +47,11 @@ fn rejects_unsafe_names() {
     }
     assert!(editor_path(dir, &"长".repeat(200)).is_err());
     assert!(editor_path(dir, "装配线").is_ok());
+    for n in ["a%b", "a'b", "a,b", "a;b"] {
+        assert!(editor_path(dir, n).is_err());
+    }
+    assert!(editor_path(dir, &"字".repeat(30)).is_ok());
+    assert!(editor_path(dir, &"字".repeat(31)).is_err());
 }
 #[cfg(windows)]
 pub(crate) fn editor_path(dir: &Path, name: &str) -> Result<std::path::PathBuf> {
@@ -67,11 +72,14 @@ pub(crate) fn editor_path(dir: &Path, name: &str) -> Result<std::path::PathBuf> 
             )
         })
     });
+    if name.encode_utf16().count() > 30 {
+        return Err("GX Works2 工程名不能超过 30 个 UTF-16 码元（不含扩展名）".into());
+    }
     if name.trim().is_empty()
         || name.ends_with(['.', ' '])
         || name
             .chars()
-            .any(|c| c.is_control() || r#"/\:"*?<>|"#.contains(c))
+            .any(|c| c.is_control() || r#"/\:"*?<>|%',;"#.contains(c))
         || reserved
     {
         return Err("工程名不是有效的 Windows 文件名，已拒绝自动重命名".into());
