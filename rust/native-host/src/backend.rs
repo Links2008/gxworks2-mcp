@@ -43,7 +43,7 @@ fn rejects_unsafe_names() {
     assert!(editor_path(dir, "装配线").is_ok());
 }
 #[cfg(windows)]
-fn editor_path(dir: &Path, name: &str) -> Result<std::path::PathBuf> {
+pub(crate) fn editor_path(dir: &Path, name: &str) -> Result<std::path::PathBuf> {
     let stem = name
         .split('.')
         .next()
@@ -107,6 +107,7 @@ pub(crate) fn compile(
     log["checkStatus"] = json!("accepted");
     log["saveStatus"] = json!("saved");
     log["errors"] = json!(0);
+    log["warnings"] = json!(log["first"]["warnings"].as_u64().unwrap_or(0));
     log["stage"] = json!("editor-reopen");
     let bytes = fs::read(saved).map_err(|e| e.to_string())?;
     let second = saved.with_file_name("reopened.gxw");

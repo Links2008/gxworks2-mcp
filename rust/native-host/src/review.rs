@@ -102,6 +102,13 @@ pub(crate) fn save(args: &Value, report: &mut Value) -> Result<Value> {
     let path = source_path(arg(args, "path")?)?;
     let expected = arg(args, "source_sha256")?;
     let preview_id = arg(args, "preview_id")?;
+    for (field, value) in [("source_sha256", expected), ("preview_id", preview_id)] {
+        if value.trim().is_empty() {
+            return Ok(
+                json!({"ok":false,"code":"missing_argument","field":field,"error":format!("补丁另存必须提供 {field}，请先预览"),"nativeProcessCount":0}),
+            );
+        }
+    }
     let raw = fs::read(&path).map_err(|err| format!("{path}: {err}"))?;
     if sha(&raw) != expected {
         return Ok(

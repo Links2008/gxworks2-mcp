@@ -38,7 +38,7 @@ impl Point {
             "T" | "TN" => 512,
             "M" => 7680,
             "S" => 4096,
-            "D" => 8000,
+            "D" => 8512,
             _ => return Err("仅支持 X/Y/M/S/T/TN/C/CN/D".into()),
         };
         if n >= max && !(f == "M" && (8000..8512).contains(&n)) {
@@ -57,8 +57,8 @@ impl Point {
             "bit" if bit => (1, false),
             "uint16" if !bit && !wide => (16, false),
             "int16" if !bit && !wide => (16, true),
-            "uint32" if wide || f == "D" && n < 7999 => (32, false),
-            "int32" if wide || f == "D" && n < 7999 => (32, true),
+            "uint32" if wide || f == "D" && (n < 7999 || (8000..8511).contains(&n)) => (32, false),
+            "int32" if wide || f == "D" && (n < 7999 || (8000..8511).contains(&n)) => (32, true),
             _ => return Err("无效的模拟器数据类型或连续地址".into()),
         };
         let family = match f {

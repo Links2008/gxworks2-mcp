@@ -301,7 +301,7 @@ fn discovery_and_native_rust_tool_call() {
     let answer = client.request(
         3,
         "tools/call",
-        json!({"name":"gx_device_describe","arguments":{"device":"X1F","count":2}}),
+        json!({"name":"gx_device_describe","arguments":{"device":"X1F","count":2,"cpu":"Q"}}),
     );
     let info: Value =
         serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -1463,4 +1463,39 @@ fn compile_save_reopen_over_stdio() {
             .all(|p| p["il"].as_str().unwrap().contains("OUT T0 K20")),
         "{reopened}"
     );
+}
+
+#[test]
+fn both_profiles_advertise_guarded_writes_and_validate_limits() {
+    for profile in [None, Some("legacy")] {
+        let mut client = Client::spawn(profile, &[]);
+        client.initialize();
+        let list = client.request(1, "tools/list", json!({}));
+        let schema = |name: &str| {
+            &list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap()["inputSchema"]
+        };
+        let spec = schema("gx_sfc_write");
+        for key in ["dry_run", "source_sha256", "preview_id"] {
+            assert!(spec["properties"][key].is_object());
+        }
+        assert!(
+            !spec["required"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|k| k == "path"))
+        );
+        assert!(schema("gx_build_ladder")["properties"]["compile_native"].is_object());
+        for (n, (tool,arguments)) in [
+            ("gx_sfc_write",json!({"template_path":"unused.gxw","dry_run":true,"action_edit":{"block":"Block.Program.pou","action_number":0,"il":"LD X0","rungs":[]}})),
+            ("gx_build_ladder",json!({"cpu":"FX3U","dry_run":true,"device_comments":{}})),
+            ("gx_build_ladder",json!({"cpu":"FX3U","dry_run":true,"device_comments":{"M1":"a".repeat(33)}})),
+        ].into_iter().enumerate(){
+            let reply=client.request(n as u32+2,"tools/call",json!({"name":tool,"arguments":arguments}));
+            assert_eq!(reply["error"]["code"],-32602,"{reply}");
+        }
+    }
 }

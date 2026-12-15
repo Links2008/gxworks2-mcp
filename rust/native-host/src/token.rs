@@ -161,9 +161,7 @@ pub(crate) fn semantic_body(ins: &Instruction) -> String {
                 e.index.map(|i| format!("Z{i}")).unwrap_or_default()
             );
         } else if let Ok((code, n)) = device(a) {
-            if let Some(index) = a.find(|c: char| c.is_ascii_digit()) {
-                *a = format!("{}#{code}.{n}", &a[..index]);
-            }
+            *a = format!("#{code}.{n}");
         }
     }
     clone.body()
@@ -196,11 +194,11 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
             .map(String::as_str)
             .unwrap_or("")
             .to_ascii_uppercase();
-        let counter32 = ins.op == "OUT"
-            && first
-                .strip_prefix('C')
-                .and_then(|n| n.parse::<u16>().ok())
-                .is_some_and(|n| (200..=255).contains(&n));
+        let counter = first
+            .strip_prefix("CN")
+            .or_else(|| first.strip_prefix('C'))
+            .and_then(|n| n.parse::<u16>().ok());
+        let counter32 = ins.op == "OUT" && counter.is_some_and(|n| (200..=255).contains(&n));
         let key = (ins.op.clone(), ins.args.len());
         let original = OPS
             .get(&key)
@@ -217,9 +215,7 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
             ("SET", Some('S')) => &[4, 0x23, 2, 4],
             ("RST", Some('S')) => &[4, 0x24, 2, 4],
             ("RST", Some('T')) => &[4, 0x24, 2, 4],
-            ("RST", Some('C')) if first[1..].parse::<u16>().is_ok_and(|n| n < 200) => {
-                &[4, 0x24, 2, 4]
-            }
+            ("RST", Some('C')) if counter.is_some_and(|n| n < 200) => &[4, 0x24, 2, 4],
             ("RST", Some('C' | 'D' | 'Z' | 'V')) => &[4, 0x24, 3, 4],
             _ => original,
         };
@@ -241,6 +237,7 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
             let enc = match encoding {
                 "gb18030" => encoding_rs::GB18030,
                 "cp932" => encoding_rs::SHIFT_JIS,
+                "big5" => encoding_rs::BIG5,
                 "cp949" => encoding_rs::EUC_KR,
                 "cp1252" => encoding_rs::WINDOWS_1252,
                 "utf-8" => encoding_rs::UTF_8,
@@ -257,4 +254,20 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
         }
     }
     Ok(raw)
+}
+
+#[test]
+fn counter_aliases_and_traditional_chinese_notes() {
+    let source = "LD X0\nOUT CN200 K70000\nLD X1\nRST CN0\nLD X2\nOUT M20 // 測試\nEND";
+    let encoded = encode(&gx_author::parse_il(source).unwrap(), "big5").unwrap();
+    assert_eq!(
+        encoded,
+        encode(
+            &gx_author::parse_il(&source.replace("CN", "C")).unwrap(),
+            "big5"
+        )
+        .unwrap()
+    );
+    let read = gxw_reader::tokens::decode_tokens(&encoded, "FX3U", "big5");
+    assert!(read["il"].as_str().unwrap().contains("測試"), "{read}");
 }

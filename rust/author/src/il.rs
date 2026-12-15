@@ -15,7 +15,7 @@ static CONTACT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^[A-Z]{1,3}[0-9A-F]+(?:\.[0-9A-F]+)?$").unwrap());
 static LABEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z_0-9]{0,31}\s*:$").unwrap());
-static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)(?://|;)\s?").unwrap());
+static NOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)(?://|;|\(\*)\s?").unwrap());
 pub const STRUCT: &[&str] = &[
     "END", "FEND", "RET", "IRET", "EI", "DI", "NEXT", "NOP", "NOPLF", "WDT", "RRET", "STOP",
     "RESET",
@@ -70,22 +70,26 @@ pub fn contact(op: &str) -> Option<(&str, &str)> {
     }
 }
 pub fn parse_line(input: &str) -> Res<Option<Ins>> {
-    let normalized = input.trim().replace('\t', " ");
-    if normalized.is_empty() || ["#", "//", "(*"].iter().any(|s| normalized.starts_with(s)) {
+    let line = input.trim();
+    if line.is_empty() || ["#", "//", "(*", ";"].iter().any(|s| line.starts_with(s)) {
         return Ok(None);
     }
-    let line = normalized.replace("(*", "//").replace("*)", "");
-    if LABEL.is_match(&line) {
+    if LABEL.is_match(line) {
         let mut x = Ins::new("NOP", vec![]);
         x.label = Some(line.trim_end_matches(':').trim().into());
         return Ok(Some(x));
     }
-    let (body, note) = match NOTE.find(&line) {
-        Some(m) if !line[..m.start()].trim().is_empty() => (
-            &line[..m.start()],
-            Some(line[m.end()..].trim().to_owned()).filter(|s| !s.is_empty()),
-        ),
-        _ => (line.as_str(), None),
+    let (body, note) = match NOTE.find(line) {
+        Some(m) if !line[..m.start()].trim().is_empty() => (&line[..m.start()], {
+            let text = line[m.end()..].trim();
+            let text = if m.as_str().trim() == "(*" {
+                text.strip_suffix("*)").unwrap_or(text).trim_end()
+            } else {
+                text
+            };
+            (!text.is_empty()).then(|| text.to_owned())
+        }),
+        _ => (line, None),
     };
     let mut parts = body.split_whitespace();
     let mut op = parts.next().ok_or("empty instruction")?;
@@ -178,7 +182,9 @@ pub fn devices(p: &[Ins]) -> Vec<String> {
         .flat_map(|x| &x.args)
         // Legacy workspace receipts also count K/H operands. Core previews
         // filter these out when computing the actual device count.
-        .filter(|s| DEVICE.is_match(s) || EXTENDED.is_match(s) || crate::validate::address(s).is_some())
+        .filter(|s| {
+            DEVICE.is_match(s) || EXTENDED.is_match(s) || crate::validate::address(s).is_some()
+        })
         .map(|s| s.to_uppercase())
         .filter(|s| seen.insert(s.clone()))
         .collect()
@@ -332,6 +338,7 @@ pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
         }
         let op = r
             .get("instruction")
+            .filter(|v| !v.is_null())
             .map(|v| v.as_str().ok_or("invalid instruction"))
             .transpose()?
             .unwrap_or("OUT")
@@ -339,7 +346,7 @@ pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
         let args = if let Some((arity, bits, width)) = action(&op) {
             if ["out", "coil", "device", "preset"]
                 .iter()
-                .any(|k| r.get(k).is_some())
+                .any(|k| !r[*k].is_null())
             {
                 return Err("mixed operand syntax".into());
             }
@@ -368,28 +375,23 @@ pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
             a.push(dest);
             a
         } else {
-            if !["OUT", "SET", "RST"].contains(&op.as_str()) || r.get("operands").is_some() {
+            if !["OUT", "SET", "RST"].contains(&op.as_str()) || !r["operands"].is_null() {
                 return Err("unknown rung instruction".into());
             }
             let s = ["out", "coil", "device"]
                 .iter()
                 .find_map(|k| r[*k].as_str().filter(|s| !s.is_empty()))
                 .ok_or("missing output device")?;
-            if !DEVICE.is_match(s) {
+            if crate::validate::address(s).is_none() {
                 return Err("invalid output device".into());
             }
             let mut a = vec![s.to_ascii_uppercase()];
-            if let Some(pre) = r.get("preset") {
-                if op != "OUT"
-                    || !matches!(s.as_bytes()[0].to_ascii_uppercase(), b'T' | b'C')
-                    || !s[1..].bytes().all(|b| b.is_ascii_digit())
-                {
+            if let Some(pre) = r.get("preset").filter(|v| !v.is_null()) {
+                let (family, n, bit) = crate::validate::address(&a[0]).ok_or("invalid device")?;
+                if op != "OUT" || bit.is_some() || !matches!(family.as_str(), "TN" | "CN") {
                     return Err("invalid timer/counter preset".into());
                 }
-                let wide = a[0]
-                    .strip_prefix('C')
-                    .and_then(|n| n.parse::<u16>().ok())
-                    .is_some_and(|n| (200..=255).contains(&n));
+                let wide = family == "CN" && (200..=255).contains(&n);
                 a.push(operand(pre, if wide { 32 } else { 16 })?)
             }
             a
@@ -408,4 +410,19 @@ pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
     }
     acc.push(Ins::new("END", vec![]));
     Ok(acc)
+}
+
+#[test]
+fn nullable_rungs_and_hex_outputs() {
+    for dest in ["Y0A", "B1F", "D0.A"] {
+        let ins = compile(&[
+            json!({"logic":"X1","out":dest,"instruction":null,"operands":null,"preset":null}),
+        ])
+        .unwrap();
+        assert_eq!(ins[1].args, [dest]);
+    }
+    assert!(compile(&[
+        json!({"logic":"X0","out":null,"instruction":"MOV","operands":["K1","D10"],"preset":null})
+    ])
+    .is_ok());
 }

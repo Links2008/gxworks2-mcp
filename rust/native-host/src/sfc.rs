@@ -108,6 +108,9 @@ fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
         }
         let bytes = p.payload(&entry)?;
         let src = source_encoded(&bytes, &p.encoding).map_err(|e| format!("{name}: {e}"))?;
+        if src.actions.values().any(|action| action.zooms.len() > 1) {
+            return Err(format!("{name} 含多子段动作，原生编译暂未验证该结构"));
+        }
         let chart = read_graph(&bytes, &p.encoding)?;
         if chart["topologyVerified"] != true || chart["sourceReadback"] == false {
             return Err(format!("{name} 源码或拓扑未核验"));
@@ -632,13 +635,6 @@ fn action_replacement(
     };
     if selected
         .actions
-        .values()
-        .any(|action| action.zooms.len() > 1)
-    {
-        return Err("指定块含多子段动作，原生编译暂未验证该结构".into());
-    }
-    if selected
-        .actions
         .iter()
         .any(|(id, action)| *id != number && action.zooms.contains(zoom))
     {
@@ -785,6 +781,58 @@ pub(crate) fn preview(args: &Value) -> Result<Value> {
     )
 }
 
+fn allowed_stream(name: &str, old: &[u8], new: &[u8], editor: bool) -> bool {
+    (editor && project::editor_metadata(name, old, new))
+        || matches!(
+            name,
+            "MAIN.res"
+                | "Param.lup"
+                | "DeviceAssignment.dat"
+                | "ESCompiler.stg"
+                | "CallTree.dat"
+                | "ProgramAnalysis.dat"
+                | "DebugInformation.dat"
+                | "SystemLabel.sld"
+        )
+}
+
+// A fixed self-test has no permission to change any action, transition or registration.
+pub(crate) fn verify_editor_fixture(input: &Path, saved: &Path) -> Result<Vec<String>> {
+    let open = |path: &Path| Project::open(path.to_str().ok_or("工程路径无效")?);
+    let mut a = open(input)?;
+    let mut b = open(saved)?;
+    if a.cpu != b.cpu
+        || program_registrations(&a) != program_registrations(&b)
+        || gxw_reader::sfc::task_order(&mut a)? != gxw_reader::sfc::task_order(&mut b)?
+    {
+        return Err("原生保存改变了 CPU、程序登记或任务顺序".into());
+    }
+    let old = project::streams(&mut a.inner)?;
+    let new = project::streams(&mut b.inner)?;
+    if old.keys().ne(new.keys()) {
+        return Err("SFC 工程流清单变化".into());
+    }
+    let mut changed = Vec::new();
+    for (id, bytes) in &old {
+        if bytes == &new[id] {
+            continue;
+        }
+        let name = a
+            .entries
+            .iter()
+            .find(|e| &e.id == id)
+            .map(|e| e.name.as_str())
+            .unwrap_or(id);
+        if !(allowed_stream(name, bytes, &new[id], true)
+            || name.ends_with(".Program.pou") && only_conversion_flag(bytes, &new[id], &b.encoding))
+        {
+            return Err(format!("未知数据流改变 {name}"));
+        }
+        changed.push(name.to_owned());
+    }
+    compiled_blocks(&mut b)?;
+    Ok(changed)
+}
 fn program_registrations(project: &Project) -> Vec<(&str, &str, &str)> {
     let mut rows: Vec<_> = project
         .entries
@@ -956,6 +1004,11 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     } else {
         editor_program = Vec::new();
         let native = runtime::call(&installed, &request)?;
+        if native["ok"] != true && native["project"].is_object() {
+            let template = failure_report["template"].clone();
+            *failure_report = native["project"].clone();
+            failure_report["template"] = template;
+        }
         if native["ok"] != true
             || native["blocks"].as_array().map(Vec::len) != Some(blocks.len())
             || blocks
@@ -1011,20 +1064,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
                 || SFC_POUS.contains(&name.as_str()),
                 |edit| name == &edit.block,
             );
-            if !may_edit
-                && !(editor && project::editor_metadata(name, bytes, &after[k]))
-                && !matches!(
-                    name.as_str(),
-                    "MAIN.res"
-                        | "Param.lup"
-                        | "DeviceAssignment.dat"
-                        | "ESCompiler.stg"
-                        | "CallTree.dat"
-                        | "ProgramAnalysis.dat"
-                        | "DebugInformation.dat"
-                        | "SystemLabel.sld"
-                )
-            {
+            if !may_edit && !allowed_stream(name, bytes, &after[k], editor) {
                 return Err(format!("未知数据流改变 {name}"));
             }
             changed.insert(name.clone());

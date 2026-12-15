@@ -4,11 +4,11 @@ GX Works2 1.635 和 1.615 是目标环境，1.620 是基准环境。测试程序
 
 ## 从自检到编译
 
-配套的 alpha.4 测试包完整通过 L、S2、S6、S6B 后，在本机当前用户目录保存与安装根目录、编辑器、组件和语言资源关联的指纹。离线诊断、单项测试和旧报告只供排查。重新连接 MCP 后用 `gx_workspace_status` 查看 `nativeCompile.compileBackend`、`editorReady` 和 `directDllReady`。报告可自行检查后附在 [GitHub Issue](https://github.com/Links2008/gxworks2-mcp/issues/new)。
+beta.2-dev 使用第 3 版自检记录。旧版记录保留，升级后需要使用配套工具重测。完整通过 L、S2、S6、S6B 后，在本机当前用户目录保存与安装根目录、编辑器、组件和语言资源关联的指纹。离线诊断、单项测试和旧报告只供排查。重新连接 MCP 后用 `gx_workspace_status` 查看 `nativeCompile.compileBackend`、`editorReady` 和 `directDllReady`。报告可自行检查后附在 [GitHub Issue](https://github.com/Links2008/gxworks2-mcp/issues/new)。
 
 当 `GXWORKS2_COMPILE_BACKEND=auto` 或省略该配置时，服务优先选择已验证的 `direct-dll`，其余通过自检的安装可使用 `isolated-editor`。也可显式指定其中一种。编辑器后端只处理临时副本，转换并检查后再由独立进程重开，最后核对程序流与编译结果。失败时保留失败阶段。编辑器运行时可与现有 GD2 窗口共存，检测到仿真器时拒绝启动。
 
-自检识别简中、英文、日文、繁中和韩文菜单。已实测 1.620.0.1 简中界面，其他 1.xxx 安装在组件属于同一版本族、安装登记和菜单核对通过后可参加四项测试。每次换补丁都会重新核对指纹。编辑器另存要求可编辑并且 `Project.gd2` 为空的模板。L、S2 和 S6 均可用作测试副本的来源。
+自检识别简中、英文、日文、繁中和韩文菜单。已实测 1.620.0.1 简中界面，对于 1.xxx 增量安装，若登记目录、x86 架构、菜单和版本格式均合格，保留的同系列较早 DLL 可参加固定样本自检。报告分别给出组件版本是否一致和编辑器自检资格。直接 DLL 路径仍要求原有完整哈希匹配。每次换补丁都会重新核对指纹。每项均执行生产级读回校验，报告的 `productionReadback`、`changedStreams` 或 `verificationError` 可用于定位拒绝原因。编辑器另存要求可编辑并且 `Project.gd2` 为空的模板。L、S2 和 S6 均可用作测试副本的来源。
 
 ## 构建
 

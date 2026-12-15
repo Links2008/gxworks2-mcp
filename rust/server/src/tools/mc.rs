@@ -278,8 +278,8 @@ fn range(text: &str, fx: bool) -> Result<(Value, u64), String> {
 fn read_range(connection: &mut Connection, device: &Value, count: u64) -> Result<Vec<u16>, String> {
     let bit = device["bit"].as_u64();
     let bit_unit = device["kind"] == "bit" && bit.is_none();
-    let points = if bit.is_some() { 1 } else { count };
-    if points > if bit_unit { 7168 } else { 960 } {
+    let points = count;
+    if points == 0 || points > if bit_unit { 7168 } else { 960 } {
         return Err("range exceeds MC batch read limit".into());
     }
     let index = device["index"].as_u64().ok_or("missing device index")?;
@@ -316,7 +316,7 @@ fn read_range(connection: &mut Connection, device: &Value, count: u64) -> Result
         .map(|v| u16::from_le_bytes([v[0], v[1]]))
         .collect();
     Ok(match bit {
-        Some(b) => vec![(words[0] >> b) & 1],
+        Some(b) => words.into_iter().map(|word| (word >> b) & 1).collect(),
         None => words,
     })
 }
@@ -591,6 +591,8 @@ mod tests {
             for (unit, expected, payload) in [
                 (0, vec![100, 0, 0, 0xa8, 2, 0], vec![0x34, 0x12, 0xcd, 0xab]),
                 (1, vec![0, 0, 0, 0x90, 3, 0], vec![0x10, 0x10]),
+                (0, vec![100, 0, 0, 0xa8, 3, 0], vec![8, 0, 0, 0, 9, 0]),
+                (0, vec![100, 0, 0, 0xa8, 3, 0], vec![0, 0, 8, 0, 0, 0]),
             ] {
                 let mut request = [0; 21];
                 stream.read_exact(&mut request).unwrap();
@@ -614,14 +616,20 @@ mod tests {
             }
         });
         let result = read_with(
-            &json!({"port":port,"devices":"D100-D101, M0 3"}),
+            &json!({"port":port,"devices":"D100-D101, M0 3, D100.3..D102.3, D100.3 3, D0.3 961"}),
             &format!("tcp://127.0.0.1:{port}"),
         );
         assert_eq!(
-            result["reads"]["D100-D101"]["hex"],
+            result["partial"]["D100-D101"]["hex"],
             json!(["0x1234", "0xABCD"])
         );
-        assert_eq!(result["reads"]["M0 3"]["values"], json!([1, 0, 1]));
+        assert!(result["error"].as_str().unwrap().contains("limit"));
+        assert_eq!(
+            result["partial"]["D100.3..D102.3"]["values"],
+            json!([1, 0, 1])
+        );
+        assert_eq!(result["partial"]["D100.3 3"]["values"], json!([0, 1, 0]));
+        assert_eq!(result["partial"]["M0 3"]["values"], json!([1, 0, 1]));
         peer.join().unwrap();
     }
 }

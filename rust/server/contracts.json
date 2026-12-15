@@ -5,6 +5,7 @@
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
+        "compile_native":{"type":"boolean","default":true,"description":"false 仅另存未编译的单 MAIN 梯形图源码副本。"},
         "device_comments":{"type":"object","minProperties":1,"maxProperties":4096,"additionalProperties":{"type":"string","minLength":1,"maxLength":32},"description":"写入空 COMMENT.qcd。X/Y/M/S/D/T/C/R 支持单行 32 半角或 16 全角。Z/V 独立地址在 1.620 注释表无法检索。"},
         "confirm": {
           "default": false,
@@ -168,7 +169,9 @@
     "annotations": {"readOnlyHint":true,"openWorldHint":false},
     "inputSchema": {
       "properties": {
+        "cpu": {"type":"string","enum":["FX3U","FX3UC","FX3G","FX2N","FX5U","Q","L"],"default":"FX3U","description":"X/Y 默认按 FX3U 八进制，Q/L/FX5U 按十六进制。"},
         "count": {
+          "minimum": 1,
           "default": 1,
           "title": "Count",
           "type": "integer"
@@ -1523,6 +1526,9 @@
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
+        "dry_run":{"type":"boolean","description":"true 返回预览及凭证。定向另存传 false、confirm 和预览凭证。"},
+        "source_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "preview_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},
         "action_edit": {
           "title": "指定程序块的动作替换",
           "type": "object", "required": ["block", "action_number"],
@@ -1597,7 +1603,7 @@
           "type": "string"
         }
       },
-      "required": ["path", "template_path"],
+      "required": ["template_path"],
       "anyOf": [{"required": ["spec"]}, {"required": ["action_edit"]}, {"required": ["transition_edit"]}],
       "title": "gx_sfc_writeArguments",
       "type": "object"

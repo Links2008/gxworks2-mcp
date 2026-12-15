@@ -49,7 +49,7 @@ fn read_frame(
     let started = std::time::Instant::now();
     let mut buf = [0u8; 32];
     let mut frame = Vec::with_capacity(8);
-    let mut noise = None;
+    let mut noise = Vec::with_capacity(2);
     while started.elapsed().as_millis() < 1000 {
         let left = 1000u32
             .saturating_sub(started.elapsed().as_millis() as u32)
@@ -60,13 +60,13 @@ fn read_frame(
             continue;
         }
         for &byte in &buf[..n] {
-            if byte == 0x15 {
-                return Ok(vec![byte]);
-            }
             if byte == 2 {
                 frame.clear();
             } else if frame.is_empty() {
-                noise = Some(byte);
+                // A lone NAK is conclusive only if no frame or other bytes follow.
+                if noise.len() < 2 {
+                    noise.push(byte);
+                }
                 continue;
             }
             frame.push(byte);
@@ -75,10 +75,7 @@ fn read_frame(
             }
         }
     }
-    if frame.is_empty() {
-        frame.extend(noise);
-    }
-    Ok(frame)
+    Ok(if frame.is_empty() { noise } else { frame })
 }
 
 type ExchangeResult = Result<(Vec<u8>, Option<String>), (&'static str, std::io::Error)>;
@@ -300,7 +297,13 @@ mod tests {
     use super::*;
     #[test]
     fn fragmented_response_and_restore_warning() {
-        let mut parts = [&b"\x00\x023"[..], &b""[..], &b"41"[..], &b"2\x03CD\x00"[..]].into_iter();
+        let mut parts = [
+            &b"\x00\x15\x023"[..],
+            &b""[..],
+            &b"41"[..],
+            &b"2\x03CD\x00"[..],
+        ]
+        .into_iter();
         let bytes = read_frame(|buf, _| {
             let part = parts.next().unwrap();
             buf[..part.len()].copy_from_slice(part);

@@ -185,6 +185,13 @@ pub fn export(
         .map_err(|e| e.to_string())?
     }
     let reset:Vec<_>=rs.iter().filter(|r|matches!(r.ins.op.as_str(),"SET"|"RST")).map(|r|json!({"line":r.steps.1+1,"instruction":r.ins.body(),"condition":r.node.as_ref().map(|n|n.display(false)).unwrap_or("None".into()),"comment":r.ins.note.as_deref().unwrap_or("[待填写]")})).collect();
+    // Preserve the session alias for evidence lookup, use the actual file for display.
+    let name = source
+        .and_then(|s| s["file"].as_str())
+        .and_then(|file| std::path::Path::new(file).file_stem())
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '\r', '\n']))
+        .unwrap_or(name);
     let mut info =
         json!({"project":name,"cpu":cpu,"programSha256":version,"deviceComments":comments});
     if let Some(source) = source {

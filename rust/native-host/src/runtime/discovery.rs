@@ -221,6 +221,23 @@ fn family_of(version: &str) -> Option<&str> {
     Some(&version[..major.len() + 1 + minor.len()])
 }
 
+fn patch_component(editor: Option<&str>, component: &Value) -> bool {
+    component
+        .as_str()
+        .and_then(family_of)
+        .is_some_and(|family| {
+            editor_profile(family).is_some()
+                && editor.is_some_and(|target| editor_profile(target).is_some() && family <= target)
+        })
+}
+
+#[test]
+fn incremental_editor_candidates_exclude_newer_and_unknown_dependencies() {
+    assert!(patch_component(Some("1.635"), &json!("1.615.0.1")));
+    assert!(!patch_component(Some("1.615"), &json!("1.635.0.1")));
+    assert!(!patch_component(Some("1.635"), &json!("0.620.0.1")));
+    assert!(!patch_component(None, &Value::Null));
+}
 fn scan(root: &Path) -> Value {
     let reference = &PROFILES[0];
     let mut libraries:Vec<_>=reference.libs.iter().map(|library|{
@@ -270,9 +287,18 @@ fn scan(root: &Path) -> Value {
             .zip(root.canonicalize().ok())
             .is_some_and(|(a, b)| a == b)
     });
-    let probe = editor_profile(family);
+    let editor_family = editor_version.as_deref().and_then(family_of);
+    let probe = editor_family.and_then(editor_profile);
+    // Only the fixed editor self-test may run on incremental installations.
+    // The direct compiler remains gated by the exact library hashes.
+    let compatible_patch = editor_hash.is_some()
+        && libraries.iter().all(|v| v["architecture"] == "x86")
+        && libraries
+            .iter()
+            .skip(1)
+            .all(|v| patch_component(editor_family, &v["fileVersion"]));
     let ready = profile.is_some();
-    let eligible = consistent && registered && probe.is_some();
+    let eligible = (consistent || compatible_patch) && registered && probe.is_some();
     #[cfg(windows)]
     let (menus, skipped) = if eligible {
         crate::editor::verified_menus(root)
@@ -310,7 +336,7 @@ fn scan(root: &Path) -> Value {
     let fingerprints: Vec<_> = libraries.iter().map(|row| &row["actualSha256"]).collect();
     let fingerprint = gxw_reader::project::sha(
         json!([
-            "editor-v2",
+            "editor-v3",
             editor_hash,
             editor_version,
             fingerprints,
@@ -336,7 +362,7 @@ fn scan(root: &Path) -> Value {
     json!({"root":root,"verifiedProfile":profile.unwrap_or(reference).workspace_version,"detectedVersion":observed,
         "family":family,"matchedProfile":profile.map(|p|p.id),
         "editorVersion":editor_version,"editorSha256":editor_hash,"registered":registered,"editorProfile":probe,
-        "componentsConsistent":consistent,"editorTestEligible":eligible,"mode":mode,
+        "componentsConsistent":consistent,"editorFamily":editor_family,"incrementalEditorCandidate":!consistent && compatible_patch,"editorTestEligible":eligible,"mode":mode,
         "editorFingerprint":fingerprint,"verifiedMenuCodePages":menus,"menuVerified":!menus.is_empty(),
         "unverifiedMenuCodePages":skipped,"editorReady":editor_ready,"directDllReady":ready,
         "capabilities":{"offlineRead":true,"offlinePreview":true,"ladderSourceCopy":true,"nativeCompile":ready || editor_ready,

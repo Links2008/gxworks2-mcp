@@ -297,15 +297,21 @@ impl Workspace {
                 continue;
             }
             let f = path.join("program.il");
-            regular(&f)?;
+            if regular(&f).is_err() {
+                continue;
+            }
             let text = fs::read_to_string(&f).unwrap_or_default();
+            let count = text
+                .lines()
+                .filter(|line| !matches!(il::parse_line(line), Ok(None)))
+                .count();
             let modified = path
                 .metadata()
                 .and_then(|m| m.modified())
                 .map(DateTime::<Utc>::from)
                 .map(|t| t.to_rfc3339())
                 .unwrap_or_default();
-            rows.push(json!({"name":name,"instructions":text.lines().filter(|l|!l.trim().is_empty()).count(),"il_file":if f.exists(){Some(f)}else{None},"modified":modified}))
+            rows.push(json!({"name":name,"instructions":count,"il_file":if f.exists(){Some(f)}else{None},"modified":modified}))
         }
         rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         Ok(json!({"workspace":self.root,"projects":rows}))
@@ -323,7 +329,7 @@ pub fn read_program(root: &Path) -> Res<(String, Vec<Ins>)> {
             None => "Q".into(),
             Some(v) => {
                 let s = v.as_str().ok_or("invalid CPU metadata")?;
-                if !s.is_empty() && s.trim().is_empty() {
+                if s.trim().is_empty() {
                     return Err("invalid CPU metadata".into());
                 }
                 s.into()

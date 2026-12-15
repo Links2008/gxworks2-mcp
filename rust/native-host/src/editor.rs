@@ -25,7 +25,7 @@ fn receipt_path(root: &Path) -> Res<std::path::PathBuf> {
     let root = root.canonicalize().map_err(|_| "installation_root")?;
     let id = gxw_reader::project::sha(root.to_string_lossy().to_lowercase().as_bytes());
     Ok(std::path::PathBuf::from(home)
-        .join("GXWorks2-MCP/editor-v2")
+        .join("GXWorks2-MCP/editor-v3")
         .join(id))
 }
 
@@ -120,6 +120,8 @@ fn valid_cases(cases: &Value) -> bool {
                 && v["result"] == "editor_roundtrip_pass"
                 && v["compileProof"] == proof
                 && v["readVerified"] == true
+                && v["productionReadback"] == true
+                && v["reopenVerified"] == true
                 && v["first"]["saveObserved"] == true
                 && v["first"]["conversionCommand"]
                     == if matches!(label, "S2" | "S6") {
@@ -147,7 +149,7 @@ pub(crate) fn verified(root: &Path, fingerprint: &str) -> bool {
     else {
         return false;
     };
-    record["version"] == 2
+    record["version"] == 3
         && record["install"] == path.file_name().unwrap().to_string_lossy().as_ref()
         && record["fingerprint"] == fingerprint
         && valid_cases(&record["cases"])
@@ -159,7 +161,7 @@ pub fn record_success(status: &Value, cases: &Value) -> Result<(), String> {
     }
     let path = receipt_path(Path::new(status["root"].as_str().ok_or("安装目录缺失")?))?;
     regular_receipt(&path)?;
-    let data = json!({"version":2,"install":path.file_name().unwrap().to_string_lossy(),"fingerprint":status["editorFingerprint"].as_str().ok_or("缺少安装指纹")?,"cases":cases});
+    let data = json!({"version":3,"install":path.file_name().unwrap().to_string_lossy(),"fingerprint":status["editorFingerprint"].as_str().ok_or("缺少安装指纹")?,"cases":cases});
     let bytes = protect(data.to_string().as_bytes(), true)?;
     let dir = path.parent().ok_or("自检目录缺失")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -234,10 +236,19 @@ fn available(allow_editor: bool) -> Res<()> {
     }
     Ok(())
 }
+// Accept numeric warning summaries only with explicit zero errors.
+fn warning_summary(s: &str) -> Option<u32> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:程序检查已完成|program check completed)?[\s,，。.:：]*0\s*(?:个错误|errors?|\(errors\)|error\(s\))[\s,，。.:：]*([0-9]+)\s*(?:个警告|warnings?|warning\(s\))[\s,，。.]*$").unwrap()
+    });
+    RE.captures(s.trim())?[1].parse().ok()
+}
 fn norm(s: &str) -> String {
     s.split('\t')
         .next()
         .unwrap_or("")
+        .replace('（', "(")
+        .replace('）', ")")
         .replace('&', "")
         .replace(' ', "")
         .to_lowercase()
@@ -350,15 +361,24 @@ impl Desktop {
     pub fn new(allow_editor: bool) -> Res<Self> {
         let lock = crate::runtime::compiler_lock().map_err(|_| "compiler_busy")?;
         available(allow_editor)?;
-        let name = format!("GXW2_Compat_{}_{}", std::process::id(), unsafe {
-            GetCurrentThreadId()
-        });
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "GXW2_Compat_{}_{}_{}",
+            std::process::id(),
+            unsafe { GetCurrentThreadId() },
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
         let desk = Desk(unsafe {
             CreateDesktopW(wide(&name).as_ptr(), null(), null(), 0, 0x10000000, null())
         });
         let input =
             Desk(unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS | DESKTOP_ENUMERATE) });
-        if deskname(desk.0)? != name || deskname(input.0)? == name {
+        if desk.0.is_null()
+            || input.0.is_null()
+            || deskname(desk.0)? != name
+            || deskname(input.0)? == name
+        {
             return Err("desktop_isolation");
         };
         Ok(Self {
@@ -387,6 +407,10 @@ impl Desktop {
             if result.is_ok() {
                 result = Err(err);
             }
+        }
+        if result.is_ok() && save {
+            gxw_reader::project::Project::open(file.to_str().ok_or("path_encoding")?)
+                .map_err(|_| "saved_container_invalid")?;
         }
         log["elapsedMs"] = json!(began.elapsed().as_millis() as u64);
         result
@@ -616,7 +640,7 @@ impl App<'_> {
                 || s.contains("some operation ended incorrectly"))
         {
             log["exitWarning"] = json!(28379);
-            self.click(h, 2)?;
+            self.click(h, if self.button(h, 1).is_ok() { 1 } else { 2 })?;
         } else {
             let code = if s.contains("版本") || s.contains("version") {
                 "version_dialog"
@@ -628,8 +652,41 @@ impl App<'_> {
             log["dialogClass"] = json!(code);
             return Err(code);
         }
-        pause(360);
+        let until = Instant::now() + Duration::from_secs(6);
+        while self.alive() && self.dialogs().contains(&h) {
+            if Instant::now() >= until {
+                return Err("dialog_not_closed");
+            }
+            pause(80);
+        }
         Ok(())
+    }
+    fn responsive(&self, h: HWND) -> bool {
+        let mut result = 0;
+        self.owns(h)
+            && unsafe {
+                GetWindowLongW(h, GWL_STYLE) as u32 & WS_DISABLED == 0
+                    && SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 400, &mut result)
+                        != 0
+            }
+    }
+    fn wait_idle(&self, h: HWND) -> Res<()> {
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut idle = None;
+        while Instant::now() < until {
+            if !self.owns(h) {
+                return Err("editor_closed");
+            }
+            if self.dialogs().is_empty() && self.responsive(h) {
+                if idle.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(400) {
+                    return Ok(());
+                }
+            } else {
+                idle = None;
+            }
+            pause(80);
+        }
+        Err("frame_not_idle")
     }
     fn inspect(
         &self,
@@ -655,10 +712,13 @@ impl App<'_> {
                     self.known(*d, "open", log)?
                 }
             } else if let Some(h) = self.frame() {
-                if text(h)
-                    .to_lowercase()
-                    .contains(&file.file_name().unwrap().to_string_lossy().to_lowercase())
-                {
+                let title = text(h).to_lowercase();
+                let filename = file
+                    .file_name()
+                    .ok_or("path_encoding")?
+                    .to_string_lossy()
+                    .to_lowercase();
+                if title.contains(&filename) && self.responsive(h) {
                     pause(1000);
                     if self.dialogs().is_empty() {
                         break h;
@@ -691,21 +751,16 @@ impl App<'_> {
                     if !self.owns(h) || !self.alive() {
                         return Err("editor_closed");
                     }
-                    let mut result = 0;
-                    if self.dialogs().is_empty()
-                        && unsafe {
-                            GetWindowLongW(h, GWL_STYLE) as u32 & WS_DISABLED == 0
-                                && SendMessageTimeoutW(
-                                    h,
-                                    WM_NULL,
-                                    0,
-                                    0,
-                                    SMTO_ABORTIFHUNG,
-                                    400,
-                                    &mut result,
-                                ) != 0
+                    let dialogs = self.dialogs();
+                    for &d in &dialogs {
+                        let message = self.message(d);
+                        if !message.is_empty() && self.button(d, 1).is_ok() {
+                            log["conversionFailure"] =
+                                json!(message.chars().take(512).collect::<String>());
+                            return Err("conversion_dialog");
                         }
-                    {
+                    }
+                    if dialogs.is_empty() && self.responsive(h) {
                         if idle.get_or_insert_with(Instant::now).elapsed()
                             >= Duration::from_millis(1500)
                         {
@@ -778,7 +833,13 @@ impl App<'_> {
         loop {
             if let Some(answer) = self.dialogs().into_iter().find(|v| *v != dialog) {
                 let s = self.message(answer);
-                if s.contains("程序检查已完成") && s.contains("无错误")
+                let warnings = warning_summary(&s);
+                if let Some(count) = warnings {
+                    log["warnings"] = json!(count);
+                    log["checkSummary"] = json!(s.chars().take(512).collect::<String>());
+                }
+                if warnings.is_some()
+                    || s.contains("程序检查已完成") && s.contains("无错误")
                     || s.contains("プログラムチェックが完了しました")
                         && s.contains("エラーはありませんでした")
                     || s.contains("程式檢查已完成") && s.contains("無錯誤")
@@ -845,6 +906,7 @@ impl App<'_> {
         if !self.dialogs().is_empty() {
             return Err("check_not_closed");
         }
+        self.wait_idle(h)?;
         if save {
             log["stage"] = json!("save");
             let old = fs::metadata(file)
@@ -855,14 +917,18 @@ impl App<'_> {
             let mut last = None;
             let mut stable = Instant::now();
             loop {
+                if !self.alive() || !self.owns(h) {
+                    return Err("editor_closed");
+                }
                 if let Some(d) = self.dialogs().first() {
+                    last = None;
                     if !self.message(*d).is_empty() {
                         self.known(*d, "save", log)?;
                     }
                 } else if fs::metadata(file)
                     .and_then(|v| v.modified())
                     .is_ok_and(|now| now != old)
-                    && !text(h).is_empty()
+                    && self.responsive(h)
                 {
                     let fingerprint = fs::metadata(file)
                         .ok()
@@ -871,8 +937,6 @@ impl App<'_> {
                         last = fingerprint;
                         stable = Instant::now();
                     } else if stable.elapsed() >= Duration::from_millis(850)
-                        && gxw_reader::project::Project::open(file.to_str().ok_or("path_encoding")?)
-                            .is_ok()
                         && self.dialogs().is_empty()
                     {
                         break;
@@ -894,6 +958,7 @@ impl App<'_> {
             return Err("unhandled_dialog_in_private_job");
         }
         if let Some(h) = self.frame() {
+            self.wait_idle(h)?;
             self.post(h, WM_CLOSE, 0)?;
         }
         let end = Instant::now() + Duration::from_secs(34);
@@ -1001,4 +1066,13 @@ mod tests {
         assert_eq!(result["compileBackend"], "isolated-editor");
         assert_eq!(result["nativeProjectCompile"]["reopenStatus"], "verified");
     }
+}
+
+#[test]
+fn summary_requires_unambiguous_zero_errors() {
+    assert_eq!(warning_summary("0 个错误，2 个警告"), Some(2));
+    assert_eq!(warning_summary("0 error(s), 3 warning(s)"), Some(3));
+    assert_eq!(warning_summary("10 个错误，2 个警告"), None);
+    assert_eq!(warning_summary("2 个警告"), None);
+    assert_eq!(norm("转换（&C）"), "转换(c)");
 }

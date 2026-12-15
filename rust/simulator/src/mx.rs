@@ -139,6 +139,8 @@ impl Backend for Mx {
         self.engine.check()
     }
     fn read(&mut self, d: &str) -> Result<i32> {
+        // SH-082395ENG §11 GetDevice uses LONG and returns both words of FX CN200+.
+        // GetDevice2, which returns only the low word, is intentionally not used.
         let mut val = 0i32;
         let byref = VARIANT {
             Anonymous: VARIANT_0 {

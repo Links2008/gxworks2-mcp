@@ -60,6 +60,9 @@ fn slot(device: &str) -> Result<Slot> {
         "CN" if index < 200 => Ok(Slot::Word(0x1640 + 2 * index)),
         "CN" if index < 256 => Ok(Slot::Counter32(0x17d0 + 4 * (index - 200))),
         "D" if index < 8000 => Ok(Slot::Word(0x2000 + 2 * index)),
+        "D" if index < 8512 => {
+            Err("内置后端未核验特殊 D 寄存器布局，请显式使用 MX 模拟器后端".into())
+        }
         _ => Err("超出已核验版本的虚拟软元件范围".into()),
     }
 }

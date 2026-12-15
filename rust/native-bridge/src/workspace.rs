@@ -112,7 +112,17 @@ impl Report {
 fn poll(compiler: P, checking: bool, ladder: bool) -> Result<Vec<Report>> {
     let offset = if !checking && !ladder { 168 } else { 40 };
     let mut reports = Vec::new();
-    for _ in 0..200 {
+    let timeout = match std::env::var("GXWORKS2_NATIVE_TIMEOUT_SECS") {
+        Ok(s) => s
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (5..=300).contains(n))
+            .ok_or("原生编译超时须为 5 至 300 秒")?,
+        Err(std::env::VarError::NotPresent) => 60,
+        Err(_) => return Err("原生编译超时配置编码无效".into()),
+    };
+    let deadline = Instant::now() + Duration::from_secs(timeout);
+    while Instant::now() < deadline {
         win::pump();
         let (mut pct, mut n, mut code) = (0, 0, 0);
         let mut raw: P = ptr::null_mut();
@@ -155,14 +165,9 @@ fn poll(compiler: P, checking: bool, ladder: bool) -> Result<Vec<Report>> {
         }
         if pct == 100 {
             let rejected = reports.iter().any(Report::rejected);
-            if ladder && (rejected || !checking) {
+            // Let the caller attach both ladder and SFC diagnostics to the receipt.
+            if rejected || (ladder && !checking) {
                 return Ok(reports);
-            }
-            if rejected {
-                return Err(format!(
-                    "原生检查拒绝：{}",
-                    serde_json::to_string(&reports).unwrap()
-                ));
             }
             let ends: Vec<_> = reports
                 .iter()
@@ -319,7 +324,10 @@ pub fn run(
     .map_err(|e| e.to_string())?;
     win::dll_dir(ws_dll.parent().ok_or("原生工作区路径无效")?)?;
     win::initialize()?;
-    let mut strings = win::Strings::new();
+    // This worker serves one request, then exits without COM teardown. In/out
+    // BSTRs may be replaced by the vendor. Never free the original pointers
+    // after handing them to COM, including on early returns.
+    let mut strings = mem::ManuallyDrop::new(win::Strings::new());
     let init = Instant::now();
     let nav = win::create(
         "0bf65a7e-5f7d-4c34-927a-a24ef88a7c8a",

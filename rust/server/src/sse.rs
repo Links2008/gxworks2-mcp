@@ -33,6 +33,9 @@ impl Sessions {
     }
 }
 fn accepts(port: u16, headers: &HeaderMap) -> bool {
+    if headers.get_all("host").iter().count() != 1 || headers.get_all("origin").iter().count() > 1 {
+        return false;
+    }
     let valid = [format!("127.0.0.1:{}", port), format!("localhost:{}", port)];
     let host_ok = headers
         .get("host")
@@ -139,6 +142,7 @@ async fn message(
 }
 
 pub async fn run(port: u16) -> std::io::Result<()> {
+    Server::new()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let state = Sessions {
         writers: Default::default(),
@@ -158,10 +162,7 @@ async fn bounded_request(
     next: axum::middleware::Next,
 ) -> Response {
     let headers = request.headers();
-    if headers.get_all("host").iter().count() != 1
-        || headers.get_all("origin").iter().count() > 1
-        || !accepts(port, headers)
-    {
+    if !accepts(port, headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if request.method() != axum::http::Method::POST {
@@ -192,6 +193,7 @@ pub async fn run_streamable(port: u16) -> std::io::Result<()> {
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     };
 
+    Server::new()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
     let config = StreamableHttpServerConfig::default()
@@ -209,4 +211,17 @@ pub async fn run_streamable(port: u16) -> std::io::Result<()> {
         .route_service("/mcp", service)
         .layer(axum::middleware::from_fn_with_state(port, bounded_request));
     axum::serve(listener, app).await
+}
+
+#[test]
+fn duplicate_authority_headers_are_rejected() {
+    let mut headers = HeaderMap::new();
+    headers.insert("host", "localhost:9999".parse().unwrap());
+    headers.insert("origin", "http://localhost:9999".parse().unwrap());
+    assert!(accepts(9999, &headers));
+    for key in ["host", "origin"] {
+        let mut dup = headers.clone();
+        dup.append(key, headers[key].clone());
+        assert!(!accepts(9999, &dup));
+    }
 }

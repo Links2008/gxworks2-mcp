@@ -78,7 +78,7 @@ impl ServerHandler for Server {
         let profile = self.profile;
         let evidence = self.evidence.clone();
         let response = tokio::task::spawn_blocking(move || {
-            if profile.core() {
+            if profile.core() || (tool.name == "gx_sfc_write" && args.get("dry_run").is_some()) {
                 core::call(&tool.name, &args, &evidence)
             } else {
                 tools::call(&tool.name, &args)

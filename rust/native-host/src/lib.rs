@@ -30,6 +30,21 @@ pub fn preview_sfc_write(args: &Value) -> Result<Value> {
     sfc::preview_write(args)
 }
 
+#[cfg(windows)]
+pub fn editor_fixture_path(dir: &Path, input: &Path) -> Result<PathBuf> {
+    let project = gxw_reader::project::Project::open(input.to_str().ok_or("路径无效")?)?;
+    backend::editor_path(dir, &project.name)
+}
+
+#[cfg(windows)]
+pub fn verify_editor_fixture(before: &Path, saved: &Path, sfc: bool) -> Result<Vec<String>> {
+    if sfc {
+        sfc::verify_editor_fixture(before, saved)
+    } else {
+        project::verify_saved_mode(before, saved, true).map(|(_, changes)| changes)
+    }
+}
+
 pub fn portable_diagnostic(root: &str) -> Value {
     runtime::portable(root)
 }

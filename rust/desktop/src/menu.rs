@@ -33,7 +33,13 @@ pub fn resource_command(frame: Window, parents: &[&str], leaves: &[&str]) -> Opt
     };
     let res = if matches!(id, 1877 | 1878) { 134 } else { 128 };
     let parent = image_path(frame)?.parent()?.to_path_buf();
-    for dll in ["GD2_RC_936.dll", "GD2_RC_1252.dll"] {
+    for dll in [
+        "GD2_RC_936.dll",
+        "GD2_RC_1252.dll",
+        "GD2_RC_932.dll",
+        "GD2_RC_950.dll",
+        "GD2_RC_949.dll",
+    ] {
         let path = parent.join(dll);
         let h = unsafe {
             LoadLibraryExW(

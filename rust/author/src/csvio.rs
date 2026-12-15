@@ -53,6 +53,12 @@ pub fn encode(p: &[Ins], name: &str, cpu: &str, locale: &str) -> Res<Vec<u8>> {
         if x.label.is_some() {
             return Err("IL labels have no verified GX Works2 CSV representation".into());
         }
+        if x.note
+            .as_deref()
+            .is_some_and(|v| v.contains(['\r', '\n', '\0']))
+        {
+            return Err("multiline or NUL CSV comment".into());
+        }
         if x.op.contains(':')
             || x.args.iter().any(|s| {
                 s.is_empty()
@@ -191,7 +197,7 @@ pub fn read(path: &Path) -> Res<(Vec<Ins>, usize, Vec<Vec<String>>)> {
                 }
             }
         }
-        if indices[2].is_some() {
+        if indices[2].is_some() && row.len() > 1 {
             header = Some((i, indices));
             break;
         }
@@ -240,14 +246,14 @@ pub fn read(path: &Path) -> Res<(Vec<Ins>, usize, Vec<Vec<String>>)> {
             p.last_mut()
                 .ok_or("orphan operand continuation")?
                 .args
-                .push(arg.into());
+                .push(arg.to_ascii_uppercase());
         } else {
             let mut x = Ins::new(
                 &op.to_uppercase(),
                 if arg.is_empty() {
                     vec![]
                 } else {
-                    vec![arg.into()]
+                    vec![arg.to_ascii_uppercase()]
                 },
             );
             if comment.contains(['\r', '\n']) {
@@ -264,4 +270,25 @@ pub fn read(path: &Path) -> Res<(Vec<Ins>, usize, Vec<Vec<String>>)> {
         return Err("CSV fields cannot be represented losslessly".into());
     }
     Ok((p, count, records[..head].to_vec()))
+}
+
+#[test]
+fn header_like_names_and_literal_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("roundtrip.csv");
+    let mut p = il::parse("; 注释\nLD X0\nMOV K100 D0 // 注释 (*原文*)\t甲\nEND").unwrap();
+    assert_eq!(p.len(), 3);
+    for name in ["command", "instruction", "mnemonic"] {
+        fs::write(&path, encode(&p, name, "Q", "en").unwrap()).unwrap();
+        assert_eq!(read(&path).unwrap().0, p);
+    }
+    fs::write(
+        &path,
+        "Instruction\tOperand\nld\tx0\nmov\tk100\n\td0\nend\t\n",
+    )
+    .unwrap();
+    p[1].note = None;
+    assert_eq!(read(&path).unwrap().0, p);
+    p[1].note = Some("multi\nline".into());
+    assert!(encode(&p, "test", "Q", "en").is_err());
 }

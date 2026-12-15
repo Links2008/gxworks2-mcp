@@ -59,6 +59,26 @@ pub fn check(rule: &Value, value: &Value, field: &str) -> Result<(), ArgumentErr
             return Err(error(field, format!("需要{expected}")));
         }
     }
+    if let Some(options) = rule["oneOf"].as_array() {
+        if options
+            .iter()
+            .filter(|option| check(option, value, field).is_ok())
+            .take(2)
+            .count()
+            != 1
+        {
+            return Err(error(field, "必须恰好匹配一种参数格式"));
+        }
+    }
+    if let Some(text) = value.as_str() {
+        let count = text.chars().count() as u64;
+        if let Some(min) = rule["minLength"].as_u64().filter(|n| count < *n) {
+            return Err(error(field, format!("至少 {min} 个字符")));
+        }
+        if let Some(max) = rule["maxLength"].as_u64().filter(|n| count > *n) {
+            return Err(error(field, format!("最多 {max} 个字符")));
+        }
+    }
     if let Some(options) = rule["anyOf"].as_array() {
         let mut failures = Vec::with_capacity(options.len());
         for option in options {
@@ -122,6 +142,13 @@ pub fn check(rule: &Value, value: &Value, field: &str) -> Result<(), ArgumentErr
         }
     }
     if let Some(object) = value.as_object() {
+        let count = object.len() as u64;
+        if let Some(min) = rule["minProperties"].as_u64().filter(|n| count < *n) {
+            return Err(error(field, format!("至少 {min} 个属性")));
+        }
+        if let Some(max) = rule["maxProperties"].as_u64().filter(|n| count > *n) {
+            return Err(error(field, format!("最多 {max} 个属性")));
+        }
         if let Some(required) = rule["required"].as_array() {
             for key in required.iter().filter_map(Value::as_str) {
                 if !object.contains_key(key) {
@@ -141,4 +168,24 @@ pub fn check(rule: &Value, value: &Value, field: &str) -> Result<(), ArgumentErr
         }
     }
     Ok(())
+}
+
+#[test]
+fn exclusive_forms_and_unicode_bounds() {
+    use serde_json::json;
+    let rule = json!({"oneOf":[{"required":["il"]},{"required":["rungs"]}],
+        "properties":{"il":{"minLength":1,"maxLength":2}}});
+    assert!(check(&rule, &json!({"il":"汉字"}), "action_edit").is_ok());
+    for v in [
+        json!({}),
+        json!({"il":""}),
+        json!({"il":"三字长"}),
+        json!({"il":"LD","rungs":[]}),
+    ] {
+        assert!(check(&rule, &v, "action_edit").is_err());
+    }
+    let rule = json!({"minProperties":1,"maxProperties":1,"additionalProperties":{"maxLength":2}});
+    for v in [json!({}), json!({"x":"a","y":"b"}), json!({"x":"abc"})] {
+        assert!(check(&rule, &v, "device_comments").is_err());
+    }
 }

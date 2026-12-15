@@ -226,6 +226,12 @@ fn one(root: &Path, dir: &Path, case: &str, digest: &str, run: bool, log: &mut V
         log["offlineSourceEdit"] = json!(true);
     }
     let (expect, _) = inspect(&input, case)?;
+    let candidate = input;
+    let stage = tmp.path().join("editor");
+    fs::create_dir(&stage).map_err(|_| "stage_failure")?;
+    let input =
+        gx_native_host::editor_fixture_path(&stage, &candidate).map_err(|_| "fixture_name")?;
+    fs::copy(&candidate, &input).map_err(|_| "stage_failure")?;
     // No document supplied by the caller can reach the editor.
     let desktop = editor::Desktop::new(false)?;
     log["first"] = json!({});
@@ -237,6 +243,17 @@ fn one(root: &Path, dir: &Path, case: &str, digest: &str, run: bool, log: &mut V
         sfc && case != "S6B",
         &mut log["first"],
     )?;
+    match gx_native_host::verify_editor_fixture(&candidate, &input, sfc) {
+        Ok(changes) => {
+            log["changedStreams"] = json!(changes);
+            log["productionReadback"] = json!(true);
+        }
+        Err(reason) => {
+            log["productionReadback"] = json!(false);
+            log["verificationError"] = json!(reason);
+            return Err("production_readback_failed");
+        }
+    }
     let (after, output) = inspect(&input, case)?;
     if expect != after {
         return Err("source_or_topology_changed");
@@ -306,7 +323,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let path = PathBuf::from(env["root"].as_str().unwrap_or(""));
     let can_run = env["editorTestEligible"] == true && !offline;
     let menus = can_run && env["menuVerified"] == true;
-    let mut result = json!({"schema":2,"suite":"gxw2-compat-2","targetFamilies":["1.635","1.615"],"editorCandidatePattern":"1.xxx","sourceVersion":"1.620.0.1","environment":private,"offlineOnly":offline,
+    let mut result = json!({"schema":3,"suite":"gxw2-compat-3","targetFamilies":["1.635","1.615"],"editorCandidatePattern":"1.xxx","sourceVersion":"1.620.0.1","environment":private,"offlineOnly":offline,
     "menuVerified":menus,"cases":[],"directBridgeTested":false,"simulated":false,"physicalPLC":false,
     "mode":if offline{"offline"}else if !can_run{"editor_not_eligible"}else if !menus{"menu_unverified"}else{"isolated_editor"}});
     let mut save = |result: &Value| -> std::io::Result<()> {

@@ -38,7 +38,7 @@ fn number(value: &Value, key: &str) -> Result<u16> {
         .ok_or_else(|| format!("无效字段 {key}"))
 }
 fn output(input: &[u8], len: usize) -> Result<Vec<u8>> {
-    if len > 65536 || len > input.len() {
+    if len > input.len() {
         return Err("原生返回尺寸超界".into());
     }
     Ok(input[..len].to_vec())
@@ -57,6 +57,7 @@ fn bounded_native_copy() {
     assert!(replace(&mut b, &[0; 4]).is_err());
     assert_eq!(b, [9; 3]);
     assert!(output(&b, 4).is_err());
+    assert_eq!(output(&vec![0; 70000], 70000).unwrap().len(), 70000);
     replace(&mut b, &[1, 2]).unwrap();
     assert_eq!(b, [1, 2, 0]);
 }
@@ -321,9 +322,8 @@ pub fn run(
         return Err("原生对象创建失败".into());
     }
     let mut storage: Vec<Vec<u8>> = (0..11).map(|_| vec![0; ARENA]).collect();
-    let pointers: Vec<P> = storage.iter_mut().map(|b| b.as_mut_ptr().cast()).collect();
     let open = export!(lib, Open, P, u16, P => u32);
-    let opened = unsafe { open(p, 0x208, pointers[8]) };
+    let opened = unsafe { open(p, 0x208, storage[8].as_mut_ptr().cast()) };
     code("Open", opened, 0)?;
     for (index, a, b) in [(0, 10u16, 306u16), (4, 512, 512), (6, 4096, 512)] {
         storage[index][..2].copy_from_slice(&a.to_le_bytes());
@@ -335,12 +335,12 @@ pub fn run(
         unsafe {
             sap(
                 p,
-                pointers[0],
-                pointers[1],
-                pointers[2],
-                pointers[3],
-                pointers[4],
-                pointers[6],
+                storage[0].as_mut_ptr().cast(),
+                storage[1].as_mut_ptr().cast(),
+                storage[2].as_mut_ptr().cast(),
+                storage[3].as_mut_ptr().cast(),
+                storage[4].as_mut_ptr().cast(),
+                storage[6].as_mut_ptr().cast(),
                 3,
             )
         },
@@ -361,7 +361,11 @@ pub fn run(
         code("InitializeCm", unsafe { init(p, &mut r) }, r)?;
         if let Some(tokens) = block.get("tokens") {
             replace(&mut storage[7], &bytes(tokens)?)?;
-            code("DecodeSource", unsafe { decode(p, pointers[7], &mut r) }, r)?;
+            code(
+                "DecodeSource",
+                unsafe { decode(p, storage[7].as_mut_ptr().cast(), &mut r) },
+                r,
+            )?;
         } else {
             let symbols = block["symbols"].as_array().ok_or("缺少图形")?;
             if symbols.len() > 1024 {
@@ -371,7 +375,11 @@ pub fn run(
                 bind_symbol(&lib, p, row)?;
             }
         }
-        code("GraphCheck", unsafe { check(p, pointers[5], &mut r) }, r)?;
+        code(
+            "GraphCheck",
+            unsafe { check(p, storage[5].as_mut_ptr().cast(), &mut r) },
+            r,
+        )?;
         let graph = encode(&lib, p, &mut storage[7])?;
         let bodies = block["bodies"].as_array().ok_or("缺少程序体")?;
         for row in bodies {
@@ -388,7 +396,7 @@ pub fn run(
                     f(
                         p,
                         number(row, "number")?,
-                        pointers[5],
+                        storage[5].as_mut_ptr().cast(),
                         token.len() as u16,
                         &mut r,
                     )
@@ -398,7 +406,7 @@ pub fn run(
         }
         code(
             "BoundGraphCheck",
-            unsafe { check(p, pointers[5], &mut r) },
+            unsafe { check(p, storage[5].as_mut_ptr().cast(), &mut r) },
             r,
         )?;
         let compiled = encode(&lib, p, &mut storage[7])?;
@@ -406,7 +414,7 @@ pub fn run(
         replace(&mut storage[7], &compiled)?;
         code(
             "DecodeCompiled",
-            unsafe { decode(p, pointers[7], &mut r) },
+            unsafe { decode(p, storage[7].as_mut_ptr().cast(), &mut r) },
             r,
         )?;
         let mut actual = Vec::new();
@@ -421,7 +429,11 @@ pub fn run(
             code("BodySize", unsafe { size(p, n, &mut len, &mut r) }, r)?;
             storage[5].fill(0);
             if len > 0 {
-                code("ReadBody", unsafe { read(p, n, pointers[5], &mut r) }, r)?;
+                code(
+                    "ReadBody",
+                    unsafe { read(p, n, storage[5].as_mut_ptr().cast(), &mut r) },
+                    r,
+                )?;
             }
             let body = &storage[5][..len as usize];
             if body != bytes(&row["body"])? {
@@ -438,17 +450,17 @@ pub fn run(
         }
     }
     let assemble = export!(lib,ChangeSFCToPcode,P,i32,P,P,*mut i32,P=>u32);
-    let mut len = 65536;
+    let mut len = i32::try_from(storage[7].len()).map_err(|_| "汇总缓冲区过大")?;
     code(
         "CompileBlocks",
         unsafe {
             assemble(
                 p,
                 blocks.len() as i32,
-                pointers[9],
-                pointers[10],
+                storage[9].as_mut_ptr().cast(),
+                storage[10].as_mut_ptr().cast(),
                 &mut len,
-                pointers[7],
+                storage[7].as_mut_ptr().cast(),
             )
         },
         0,
@@ -463,7 +475,9 @@ pub fn run(
     let mut response = json!({"ok":true,"blocks":outputs,"program":STANDARD.encode(program),"compileKind":"native-sfc-common-program"});
     if let Some(dir) = scratch {
         let mut report = json!({});
-        workspace::run(root, dir, Some(&edits), false, &mut report)?;
+        if let Err(error) = workspace::run(root, dir, Some(&edits), false, &mut report) {
+            return Ok(json!({"ok":false,"error":error,"project":report}));
+        }
         response["project"] = report;
     }
     Ok(response)

@@ -179,3 +179,27 @@ fn fx_limits_and_workspace_path_validation() {
         assert!(run("gx_program_create", json!({"name":bad}))["error"].is_string());
     }
 }
+
+#[test]
+fn overwrite_reports_only_installed_files_and_list_counts_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path());
+    let args = json!({"name":"demo","cpu":"FX3U","il":"LD M1\nOUT M2\nEND","overwrite":true});
+    ws.call("gx_program_create", &args).unwrap().unwrap();
+    let root = dir.path().join("projects/demo");
+    fs::write(root.join("devices.csv"), "M1,old").unwrap();
+    let result = ws.call("gx_program_create", &args).unwrap().unwrap();
+    assert_eq!(
+        result["project"]["files"],
+        json!(["program.il", "program.json"])
+    );
+    assert!(!root.join("devices.csv").exists());
+    fs::write(
+        root.join("program.il"),
+        "; comment\n// hello\nLD M1\nOUT M2\nEND\n",
+    )
+    .unwrap();
+    assert_eq!(ws.projects().unwrap()["projects"][0]["instructions"], 3);
+    fs::write(root.join("program.json"), r#"{"cpu":""}"#).unwrap();
+    assert!(gx_author::workspace::read_program(&root).is_err());
+}

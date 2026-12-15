@@ -32,9 +32,9 @@ pub fn decode(raw: &[u8]) -> Result<String> {
     text_field(raw, &mut p, None)?;
     let header = raw.get(p..p + 42).ok_or("ST 源码头截断")?;
     let prefix = [
-        1, 0, 10, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 225, 7, 2, 0,
+        1, 0, 10, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0,
     ];
-    if !header.starts_with(&prefix) || !header.ends_with(&[0; 7]) {
+    if !header.starts_with(&prefix) || !matches!(word(header, 38)?, 0 | 1) {
         return Err("未识别为已验证的 Q 系列 ST 源码头".into());
     }
     p += 42;
@@ -463,4 +463,32 @@ pub fn compare(args: &Value) -> Result<Value> {
     out["totalBlocks"] = json!(total);
     page.finish(&mut out, total);
     Ok(out)
+}
+
+#[test]
+fn source_header_accepts_variable_time_and_conversion_status() {
+    let mut raw = vec![1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+    raw.extend_from_slice(&[
+        1, 0, 10, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+    ]);
+    for field in [2026u16, 12, 2, 15, 13, 10, 27, 931] {
+        raw.extend(field.to_le_bytes());
+    }
+    let flag = raw.len();
+    raw.extend(1u32.to_le_bytes());
+    raw.push(0xc1);
+    let body = "A:=1;";
+    for n in [28u32, 28, 1, 6] {
+        raw.extend(n.to_le_bytes());
+    }
+    raw.extend(body.encode_utf16().flat_map(u16::to_le_bytes));
+    raw.extend([0; 30]);
+    assert_eq!(decode(&raw).unwrap(), body);
+    raw[flag] = 0;
+    assert_eq!(decode(&raw).unwrap(), body);
+    raw[flag] = 2;
+    assert!(decode(&raw).is_err());
+    raw[flag] = 0;
+    raw[12] = 0;
+    assert!(decode(&raw).is_err());
 }

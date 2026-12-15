@@ -174,7 +174,7 @@ impl Workspace {
     pub fn export_file_handover(&self, name: &str, output: &str, source: &Value) -> Res<Value> {
         let _lock = self.read_lock(name)?;
         let (cpu, program) = self.program(name)?;
-        let rungs = logic::build(&program, true)?;
+        let rungs = logic::build(&program, cpu.to_ascii_uppercase().starts_with("FX"))?;
         let sites = usage(&program, false, &cpu)?;
         handover::export(
             self,
@@ -294,6 +294,9 @@ impl Workspace {
         if matches!(tool, "gx_program_prepare" | "gx_program_create") {
             let prepare = tool == "gx_program_prepare";
             let cpu = text(a, "cpu", if prepare { "" } else { "Q" })?;
+            if cpu.trim().is_empty() {
+                return Err("cpu cannot be blank".into());
+            }
             let title = text(a, "title", name)?;
             let overwrite = boolean(a, "overwrite", false)?;
             let il = text(a, "il", "")?;
@@ -338,7 +341,7 @@ impl Workspace {
             if exists && prepare {
                 workspace::read_program(&root)?;
             }
-            let (mut files, report, meta) = workspace::staged_program(
+            let (mut files, mut report, meta) = workspace::staged_program(
                 &root,
                 name,
                 cpu,
@@ -364,6 +367,7 @@ impl Workspace {
                 return Ok(out);
             }
             workspace::install(&root, &files, !exists, exists)?;
+            report["files"] = json!(files.iter().map(|(name, _)| name).collect::<Vec<_>>());
             return Ok(json!({"project":report,"il":il::render(&p),"ascii":meta["ascii"]}));
         }
         let (cpu, p) = self.program(name)?;

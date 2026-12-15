@@ -43,7 +43,12 @@ fn code(family: &str) -> u8 {
 }
 
 pub fn describe(args: &Value) -> Result<Value, String> {
-    describe_profile(args, false)
+    let fx = match args.get("cpu").map(|s| s.as_str().unwrap_or("")) {
+        None | Some("FX3U" | "FX3G" | "FX2N" | "FX3UC") => true,
+        Some("Q" | "L" | "FX5U") => false,
+        _ => return Err("unsupported CPU".into()),
+    };
+    describe_profile(args, fx)
 }
 pub(super) fn describe_profile(args: &Value, fx3u: bool) -> Result<Value, String> {
     let raw = args["device"].as_str().ok_or("device must be a string")?;
@@ -51,6 +56,9 @@ pub(super) fn describe_profile(args: &Value, fx3u: bool) -> Result<Value, String
         Some(v) => v.as_i64().ok_or("count must be an integer")?,
         None => 1,
     };
+    if count <= 0 {
+        return Err("count must be positive".into());
+    }
     let clean = raw.trim().to_ascii_uppercase().replace(' ', "");
     let Some(m) = ADDRESS.captures(&clean) else {
         return Ok(
@@ -102,7 +110,7 @@ pub(super) fn describe_profile(args: &Value, fx3u: bool) -> Result<Value, String
     let mut result = json!({"input":raw,"canonical":render(index),"family":family,"index":index,
         "index_base":base,"bit":bit,"kind":if word && bit.is_none() {"word"} else {"bit"},
         "mc_device_code":format!("0x{:02X}",code(family)),"word_only":word,
-        "bit_only":!word && !matches!(family,"STN"|"STS"|"STC"),"read_only":family=="S","s_is_step_relay":family=="S"});
+        "bit_only":!word,"read_only":family=="S","s_is_step_relay":family=="S"});
     if count > 1 {
         if count > 1_000_000 {
             return Ok(json!({"error":format!("range too large: {count} points")}));
@@ -137,8 +145,23 @@ mod tests {
             "TN4"
         );
         assert_eq!(
-            describe(&json!({"device":"Xf","count":2})).unwrap()["points"],
+            describe(&json!({"device":"Xf","count":2,"cpu":"Q"})).unwrap()["points"],
             json!(["XF", "X10"])
         );
+    }
+}
+
+#[test]
+fn default_fx_and_counter_contacts() {
+    assert_eq!(
+        describe(&json!({"device":"X07","count":2})).unwrap()["points"],
+        json!(["X7", "X10"])
+    );
+    assert!(describe(&json!({"device":"X08"})).unwrap()["error"].is_string());
+    for count in [-1, 0] {
+        assert!(describe(&json!({"device":"M0","count":count})).is_err());
+    }
+    for dev in ["STS0", "STC0"] {
+        assert_eq!(describe(&json!({"device":dev})).unwrap()["bit_only"], true);
     }
 }

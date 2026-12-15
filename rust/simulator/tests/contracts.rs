@@ -69,6 +69,8 @@ fn unsupported_devices_or_duplicate_virtual_inputs_never_open_provider() {
     }
     for args in [
         json!({"devices":["D7999"],"types":{"D7999":"int32"}}),
+        json!({"devices":["D8511"],"types":{"D8511":"int32"}}),
+        json!({"devices":["D8512"]}),
         json!({"devices":["CN200"],"types":{"CN200":"int16"}}),
         json!({"devices":["D1"],"types":{"D0":"uint16"}}),
         json!({"devices":["X0"],"types":{"X0":"int16"}}),
@@ -141,4 +143,15 @@ fn read_input_and_pulse_use_virtual_device_names() {
     );
     assert_eq!(result["values"]["D9"], -65537);
     assert_eq!(result["values"]["T0"], 1);
+    cpu.x.insert("D8340".into(), 0x2345);
+    cpu.x.insert("D8341".into(), 1);
+    cpu.x.insert("CN200".into(), 0x12345);
+    let data = run(
+        &mut cpu,
+        "gx_simulator_read",
+        json!({"devices":["D8340","D8511","CN200"],"types":{"D8340":"int32"}}),
+    );
+    assert_eq!(data["values"]["D8340"], 0x12345);
+    assert_eq!(data["values"]["CN200"], 0x12345);
+    assert_eq!(data["values"]["D8511"], 0);
 }

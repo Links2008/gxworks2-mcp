@@ -48,7 +48,8 @@ fn width(i: &Instruction) -> Option<u64> {
             return Some(2);
         }
         if let Some(id) = i.args[0]
-            .strip_prefix('C')
+            .strip_prefix("CN")
+            .or_else(|| i.args[0].strip_prefix('C'))
             .and_then(|s| s.parse::<u16>().ok())
         {
             return Some(if id >= 200 { 3 } else { 2 });
