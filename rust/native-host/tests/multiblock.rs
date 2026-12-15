@@ -51,21 +51,34 @@ fn existing_multi_block_roundtrip() {
     assert!((3..=6).contains(&order.len()));
     let target = order.last().unwrap();
     let temp = tempfile::tempdir().unwrap();
-    for (key, change) in [
+    for (case, key, change) in [
         (
+            "il",
+            "action_edit",
+            json!({"block":target,"action_number":18+order.len(),"il":"LD M320\nDMOV H12345 D120\nLD M8340\nOUT M321"}),
+        ),
+        (
+            "rungs",
             "action_edit",
             json!({"block":target,"action_number":18+order.len(),"rungs":[{"logic":"M320","out":"M321"}]}),
         ),
         (
+            "condition",
             "transition_edit",
             json!({"block":target,"transition_number":0,"when":"M322"}),
         ),
     ] {
-        let out = temp.path().join(format!("{key}.gxw"));
+        let out = temp.path().join(format!("{case}.gxw"));
         let mut request = json!({"template_path":input,"confirm":true,"path":out});
         request[key] = change;
         let plan = preview_sfc_write(&request).unwrap();
         assert_ne!(plan["beforeIl"], plan["afterIl"]);
+        if case == "il" {
+            assert_eq!(plan["afterIl"], request[key]["il"]);
+            let mut conflict = request.clone();
+            conflict[key]["rungs"] = json!([]);
+            assert!(preview_sfc_write(&conflict).is_err());
+        }
         request["source_sha256"] = plan["sourceSha256"].clone();
         request["preview_id"] = json!(sfc_preview_id(&request, &p.fingerprint));
         let report = invoke(&request);
@@ -74,6 +87,13 @@ fn existing_multi_block_roundtrip() {
             report["unchangedBlocks"].as_array().unwrap().len(),
             order.len() - 1
         );
+        let diff = report["compiledBlockDiff"].as_array().unwrap();
+        assert_eq!(diff.len(), order.len());
+        for (row, name) in diff.iter().zip(&order) {
+            assert_eq!(row["name"], *name);
+            assert_eq!(row["changed"], name == target);
+            assert_eq!(row["beforeSha256"] == row["afterSha256"], name != target);
+        }
         assert_eq!(report["nativeProjectCompile"]["reopenStatus"], "verified");
         assert_eq!(report["nativeProjectCompile"]["errors"], 0);
         assert_eq!(report["nativeProjectCompile"]["warnings"], 0);

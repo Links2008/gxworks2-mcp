@@ -95,7 +95,8 @@ fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
     let permits = project::editable(p)?;
     let mut sources = BTreeMap::new();
     let mut states = BTreeSet::new();
-    for (i, name) in order.iter().enumerate() {
+    let mut has_scan = false;
+    for name in &order {
         let entry = p
             .entries
             .iter()
@@ -111,14 +112,12 @@ fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
         if chart["topologyVerified"] != true || chart["sourceReadback"] == false {
             return Err(format!("{name} 源码或拓扑未核验"));
         }
-        if i == 1 {
-            if STANDARD.encode(&src.graph) != SCAN || chart["scanBlock"] != true {
-                return Err("任务第二块必须是已核验的连续扫描块".into());
+        if chart["scanBlock"] == true {
+            if has_scan || STANDARD.encode(&src.graph) != SCAN {
+                return Err("需要唯一且已核验的连续扫描块".into());
             }
+            has_scan = true;
         } else {
-            if chart["scanBlock"] == true {
-                return Err("未验证额外扫描块".into());
-            }
             for step in chart["steps"].as_array().ok_or("缺少步骤")? {
                 let state = step["action"].as_u64().ok_or("步骤缺少状态号")?;
                 if !states.insert(state) {
@@ -128,12 +127,58 @@ fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
         }
         sources.insert(name.clone(), src);
     }
+    if !has_scan {
+        return Err("缺少已核验的连续扫描块".into());
+    }
     Ok(sources)
+}
+
+// Derive boundaries from each registered POU, never by searching for a byte sentinel
+// within an operand. Offsets can move when an earlier action changes length.
+fn compiled_blocks(p: &mut Project) -> Result<BTreeMap<String, Vec<u8>>> {
+    let order = gxw_reader::sfc::task_order(p)?;
+    let entry = p
+        .entries
+        .iter()
+        .find(|e| !e.scrap && e.name == "MAIN.res")
+        .cloned()
+        .ok_or("缺少 MAIN.res")?;
+    let res = p.payload(&entry)?;
+    let header = gxw_reader::tokens::payload_offset(&res)?;
+    let len = gxw_reader::project::word(&res, header)?;
+    let code = res
+        .get(header + 4..)
+        .and_then(|s| s.get(..len))
+        .ok_or("MAIN.res 程序长度越界")?;
+    let mut rest = code
+        .strip_prefix(&[5, 108, 1, 0, 5])
+        .ok_or("MAIN.res 的 SFC 程序头不匹配")?;
+    let mut blocks = BTreeMap::new();
+    for (index, name) in order.into_iter().enumerate() {
+        let src = p
+            .entries
+            .iter()
+            .find(|e| !e.scrap && e.name == name)
+            .cloned()
+            .ok_or("缺少登记的 SFC 块")?;
+        let mut expected = Vec::new();
+        gxw_reader::sfc::append_fx_block(&mut expected, index, &p.payload(&src)?, &p.encoding)?;
+        rest = rest
+            .strip_prefix(expected.as_slice())
+            .ok_or_else(|| format!("MAIN.res 的第 {} 块与 {name} 源码不一致", index + 1))?;
+        blocks.insert(name, expected);
+    }
+    if rest != [5, 108, 1, 1, 5, 3, 0x34, 3] {
+        return Err("MAIN.res 存在额外块或 SFC 结束标记不匹配".into());
+    }
+    Ok(blocks)
 }
 
 pub(crate) fn edit_preflight(p: &mut Project) -> Value {
     let order = gxw_reader::sfc::task_order(p);
-    let check = inspect_existing(p).and_then(|sources| edit_blocks(p, &sources, None).map(|_| ()));
+    let check = inspect_existing(p)
+        .and_then(|sources| edit_blocks(p, &sources, None))
+        .and_then(|_| compiled_blocks(p).map(|_| ()));
     json!({"ready":check.is_ok(),"error":check.err(),"taskOrder":order.as_ref().ok(),
            "orderVerified":order.is_ok(),"blockCount":order.as_ref().ok().map(Vec::len),
            "operations":["action_edit","transition_edit.when"],"rebuild":false})
@@ -202,6 +247,37 @@ fn rung_body(rungs: &[Value]) -> Result<(Vec<Instruction>, Vec<Value>)> {
     if v.pop().is_none_or(|i| i.op != "END") {
         return Err("回路编译未返回结束符".into());
     }
+    with_notes(v)
+}
+
+fn action_il(il: &str) -> Result<(Vec<Instruction>, Vec<Value>)> {
+    if il.len() > 65536 {
+        return Err("动作 IL 超过 64 KiB".into());
+    }
+    let mut body = gx_author::parse_il(il)?;
+    if !body
+        .last()
+        .is_some_and(|i| i.coil() || gx_author::fx::sequential(&i.op))
+        || body.iter().any(|i| {
+            i.label.is_some()
+                || !(i.coil()
+                    || gx_author::fx::sequential(&i.op)
+                    || gx_author::is_contact(&i.op)
+                    || matches!(i.op.as_str(), "ANB" | "ORB" | "MPS" | "MRD" | "MPP" | "INV"))
+        })
+    {
+        return Err("动作仅接受非空回路 IL，不含标签、END、STL 或程序控制指令".into());
+    }
+    body.push(Instruction::new("END", vec![]));
+    let validation = gx_author::validate_instructions(&body, "FX3U");
+    if validation["ok"] != true {
+        return Err(format!("动作 IL 校验失败 {validation}"));
+    }
+    body.pop();
+    with_notes(body)
+}
+
+fn with_notes(mut v: Vec<Instruction>) -> Result<(Vec<Instruction>, Vec<Value>)> {
     // GX Works2 rejects ladder comment tokens inside native SFC action bodies.
     let notes = v
         .iter_mut()
@@ -506,8 +582,8 @@ fn select_body(
         .ok_or_else(|| format!("{number_field} 须为有效编号"))? as usize;
     let (replacement, notes, jump) = match kind {
         BodyKind::Action => {
-            fields(a, &["block", number_field, "rungs"])?;
-            let (instructions, notes) = action_replacement(selected, block, number, &a["rungs"])?;
+            fields(a, &["block", number_field, "rungs", "il"])?;
+            let (instructions, notes) = action_replacement(selected, block, number, a)?;
             (Some(encode(&instructions)?), notes, None)
         }
         BodyKind::Transition => {
@@ -545,7 +621,7 @@ fn action_replacement(
     selected: &SfcSource,
     block: &str,
     number: usize,
-    rungs: &Value,
+    edit: &Value,
 ) -> Result<(Vec<Instruction>, Vec<Value>)> {
     let target = selected
         .actions
@@ -568,7 +644,11 @@ fn action_replacement(
     {
         return Err(format!("{block} 中的动作 {number} 与其他动作共用子对象"));
     }
-    rung_body(rungs.as_array().ok_or("action_edit.rungs 须为列表")?)
+    match (edit.get("rungs"), edit.get("il")) {
+        (Some(rungs), None) => rung_body(rungs.as_array().ok_or("action_edit.rungs 须为列表")?),
+        (None, Some(Value::String(il))) => action_il(il),
+        _ => Err("action_edit 须且只能提供 rungs 或 il 之一".into()),
+    }
 }
 
 fn edit_blocks(
@@ -740,7 +820,7 @@ pub(crate) fn preview_id(a: &Value, source: &str) -> String {
     });
     // editorFingerprint includes the four component hashes and language resources.
     // Use the normalized installation identity rather than display paths from the report.
-    let mut input = json!({"protocol":"sfc-edit-4","source":source,"action":a["action_edit"],"transition":a["transition_edit"],
+    let mut input = json!({"protocol":"sfc-edit-5","source":source,"action":a["action_edit"],"transition":a["transition_edit"],
         "root":root,"profile":runtime["matchedProfile"],
         "backend":runtime["compileBackend"],"editorFingerprint":runtime["editorFingerprint"]});
     input.sort_all_objects();
@@ -753,6 +833,7 @@ pub(crate) fn preview_write(a: &Value) -> Result<Value> {
     };
     let mut project = Project::open(arg(a, "template_path")?)?;
     let sources = inspect_existing(&mut project)?;
+    compiled_blocks(&mut project)?;
     let target = select_body(&sources, edit, kind, &project.encoding)?;
     let plans = edit_blocks(&mut project, &sources, Some(&target))?;
     let original = &sources[&target.block];
@@ -838,6 +919,10 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         graph_template.extend_from_slice(&src.cache);
         block["graphTemplate"] = STANDARD.encode(graph_template).into();
     }
+    let original_blocks = edited_body
+        .as_ref()
+        .map(|_| compiled_blocks(&mut project))
+        .transpose()?;
     let before = project::streams(&mut project.inner)?;
     failure_report["stage"] = "runtime-selection".into();
     let installed = runtime::installation(arg(a, "installation_root")?)?;
@@ -1058,7 +1143,18 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     };
     native_report["backend"] = json!(backend);
     let mut unchanged_blocks = Vec::new();
-    if let Some(edit) = &edited_body {
+    let mut compiled_diff = Vec::new();
+    if let (Some(edit), Some(previous)) = (&edited_body, original_blocks) {
+        let next = compiled_blocks(&mut saved)?;
+        for name in gxw_reader::sfc::task_order(&mut saved)? {
+            let old = previous.get(&name).ok_or("缺少原始编译块")?;
+            let new = next.get(&name).ok_or("缺少另存编译块")?;
+            if name != edit.block && old != new {
+                return Err(format!("MAIN.res 非目标块发生改变 {name}"));
+            }
+            compiled_diff.push(json!({"name":name,"changed":old != new,"beforeBytes":old.len(),"afterBytes":new.len(),
+                "beforeSha256":gxw_reader::project::sha(old),"afterSha256":gxw_reader::project::sha(new)}));
+        }
         for (name, id, _) in program_registrations(&project) {
             if sources.contains_key(name) && name != edit.block {
                 unchanged_blocks
@@ -1136,6 +1232,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
             report["transitionTargetAfter"] = json!(format!("S{}", jump.new_state));
         }
         report["unchangedBlocks"] = json!(unchanged_blocks);
+        report["compiledBlockDiff"] = json!(compiled_diff);
         if !edit.notes.is_empty() {
             report["reviewNotes"] = json!({"action":edit.notes});
         }

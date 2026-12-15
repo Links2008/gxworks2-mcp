@@ -197,3 +197,98 @@ fn preview_binds_resolved_installation_not_argument_presence() {
     request["installation_root"] = json!(selected.join("missing-test-installation"));
     assert_ne!(preview_id(&request, "source"), hash);
 }
+
+#[test]
+fn action_il_is_a_fragment_and_keeps_notes_out_of_native_bytes() {
+    let (body, notes) = action_il("LD M8340\nDMOV H12345 D12 // 记录值").unwrap();
+    assert_eq!(notes[0]["comment"], "记录值");
+    assert_eq!(
+        body_il(&token::encode(&body, "utf-8").unwrap()).unwrap(),
+        "LD M8340\nDMOV H12345 D12"
+    );
+    for text in [
+        "",
+        "// blank",
+        "LD X0",
+        "LD X0\nOUT M1\nEND",
+        "STL S1\nOUT M1\nRET",
+        "LD X0\nCJ P1",
+        "LD X8\nOUT M1",
+        "LD X0\nMOV K8M0 D0",
+    ] {
+        assert!(action_il(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+#[ignore = "requires a populated 3..6 block sample and the local x86 GX Works2 bridge"]
+fn existing_multi_block_scan_in_third_slot() {
+    let path = std::env::var("GXW_MULTIBLOCK_SAMPLE").unwrap();
+    let mut p = Project::open(&path).unwrap();
+    let order = gxw_reader::sfc::task_order(&mut p).unwrap();
+    assert!((3..=6).contains(&order.len()));
+    let entries: Vec<_> = order
+        .iter()
+        .map(|name| p.entries.iter().find(|e| e.name == *name).unwrap().clone())
+        .collect();
+    let mut history = project::stream(&mut p.outer, "history.xml").unwrap();
+    // Synthetic fixture only. Swap bodies while retaining each registration and header.
+    let a = p.payload(&entries[1]).unwrap();
+    let b = p.payload(&entries[2]).unwrap();
+    // Use a marker-only scan action. The original startup SETs depend on the template's state assignments.
+    let marker =
+        token::encode(&gx_author::parse_il("LD M8002\nOUT M501").unwrap(), "utf-8").unwrap();
+    let scan =
+        gxw_reader::sfc::editor_candidate(&a, true, 0, Some(&marker), None, &p.encoding).unwrap();
+    let ha = source_encoded(&a, &p.encoding).unwrap().header.len();
+    let hb = source_encoded(&b, &p.encoding).unwrap().header.len();
+    for (id, old, new) in [
+        (&entries[1].id, &a, [&a[..ha], &b[hb..]].concat()),
+        (&entries[2].id, &b, [&b[..hb], &scan[ha..]].concat()),
+    ] {
+        history = project::history(&history, id, old, &new).unwrap();
+        project::replace(&mut p.inner, id, &new).unwrap();
+    }
+    assert!(compiled_blocks(&mut p).is_err(), "stale MAIN.res");
+    let mut code = vec![5, 108, 1, 0, 5];
+    for (i, e) in entries.iter().enumerate() {
+        gxw_reader::sfc::append_fx_block(&mut code, i, &p.payload(e).unwrap(), &p.encoding)
+            .unwrap();
+    }
+    code.extend_from_slice(&[5, 108, 1, 1, 5, 3, 0x34, 3]);
+    let main = p
+        .entries
+        .iter()
+        .find(|e| e.name == "MAIN.res")
+        .unwrap()
+        .clone();
+    let mut res = p.payload(&main).unwrap();
+    let off = gxw_reader::tokens::payload_offset(&res).unwrap();
+    let was = res.clone();
+    let len = gxw_reader::project::word(&res, off).unwrap();
+    res[off..off + 4].copy_from_slice(&(code.len() as u32).to_le_bytes());
+    res.splice(off + 4..off + 4 + len, code);
+    history = project::history(&history, &main.id, &was, &res).unwrap();
+    project::replace(&mut p.inner, &main.id, &res).unwrap();
+    project::replace(&mut p.outer, "_hdb", &p.inner.into_inner().into_inner()).unwrap();
+    project::replace(&mut p.outer, "history.xml", &history).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("scan3.gxw");
+    fs::write(&input, p.outer.into_inner().into_inner()).unwrap();
+    let mut req = json!({"template_path":input,"path":tmp.path().join("saved.gxw"),"confirm":true,
+        "action_edit":{"block":order[1],"action_number":21,"il":"LD M320\nDMOV H12345 D120\nLD M8340\nOUT M321"}});
+    let plan = preview_write(&req).unwrap();
+    req["source_sha256"] = plan["sourceSha256"].clone();
+    req["preview_id"] = json!(preview_id(&req, plan["sourceSha256"].as_str().unwrap()));
+    let result = crate::call("gx_sfc_write", &req).unwrap().unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["blockSummary"][2]["scanBlock"], true);
+    assert_eq!(result["nativeProjectCompile"]["reopenStatus"], "verified");
+    assert_eq!(result["nativeProjectCompile"]["errors"], 0);
+    assert_eq!(result["nativeProjectCompile"]["warnings"], 0);
+    let diff = result["compiledBlockDiff"].as_array().unwrap();
+    assert_eq!(diff.len(), order.len());
+    for (i, row) in diff.iter().enumerate() {
+        assert_eq!(row["changed"], i == 1);
+    }
+}

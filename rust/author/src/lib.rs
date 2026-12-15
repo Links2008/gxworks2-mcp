@@ -14,6 +14,9 @@ pub use handover::EvidenceStore;
 pub use il::compile as rung_instructions;
 pub use il::parse as parse_il;
 pub use il::Ins as Instruction;
+pub fn is_contact(op: &str) -> bool {
+    il::contact(op).is_some()
+}
 use serde_json::{json, Value};
 pub use sfc::compile as compile_stl;
 use std::{collections::BTreeMap, path::PathBuf};

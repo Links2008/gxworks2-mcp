@@ -1,5 +1,25 @@
 # GX Works2 MCP for Windows · Rust
 
+## 0.2.0-beta.2-dev · 存量 SFC 维护（本地开发）
+
+已登记的 FX3U/FX3UC 2–6 块工程可预览单个动作的完整替换。先用 `gx_sfc_read` 确认块名、动作号和拓扑，再用 `gx_sfc_write` 传入以下形式的参数。示例地址只适用于对应的离线测试工程。
+
+```json
+{
+  "template_path": "D:/Samples/S6.gxw",
+  "dry_run": true,
+  "action_edit": {
+    "block": "Block5.Program.pou",
+    "action_number": 24,
+    "il": "LD M320\nDMOV H12345 D120\nLD M8340\nOUT M321"
+  }
+}
+```
+
+`il` 与 `rungs` 只能提供一项。IL 只接受完整动作回路，不含 END、STL、标签或程序控制指令。行尾注释单独列在 `reviewNotes`。另存时保持编辑内容不变，提供新的 `path`，将预览返回的 `previewId` 和 `sourceSha256` 分别放入 `preview_id` 和 `source_sha256`，同时传入 `dry_run=false` 和 `confirm=true`。
+
+预览和另存前按 MAIN.tsk 的注册顺序，用每个 POU 的图形、动作和转移重建对应的编译片段，逐块比对 MAIN.res。另存回执 `compiledBlockDiff` 列出各块前后长度和 SHA-256。无关块变化、源码与编译结果不一致、拓扑未核验以及扫描块缺失或重复都会阻止交付。已有工程必须有一个已识别的连续扫描块，不要求固定排在第二位。此功能不移动扫描块，不重排任务，不新增或删除步骤。spec 创建仍限已核验的标准双块模板。
+
 ## 0.2.0-beta.1 · 单 MAIN 步进梯形图
 
 **升级必读**　alpha.4 和早期未发布的本地候选包可能把超过字范围的 32 位常量写成 16 位标记。本机曾将 K70000 显示为 K4464。即使旧版报告编译通过，也请按原始 IL 核对。新版本在已识别的旧单 MAIN 文件中以 `literalWarnings` 分别标明文件载荷和低字值，禁止直接补丁另存及导出交接。请取回原始需求或 IL 确认数值后另建新文件，不能用截断值推断原始意图。

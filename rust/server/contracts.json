@@ -1519,17 +1519,19 @@
   },
   {
     "title": "编译并另存原生 SFC",
-    "description": "对兼容的 FX3U/FX3UC 双块工程，用 spec 生成 SFC，用 action_edit 替换动作回路，或用 transition_edit 更新转移条件及已有跳转目标。定向编辑保留登记和其余程序块，确认后原生编译并另存。",
+    "description": "对已核验的 FX3U/FX3UC 2–6 块工程，用 action_edit 的 il 或 rungs 替换动作回路（spec 新建仍限双块），或用 transition_edit 更新转移条件及已有跳转目标。定向编辑保留登记和其余程序块，确认后原生编译并另存。",
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
         "action_edit": {
           "title": "指定程序块的动作替换",
-          "type": "object", "required": ["block", "action_number", "rungs"],
+          "type": "object", "required": ["block", "action_number"],
+          "oneOf": [{"required":["rungs"]},{"required":["il"]}],
           "additionalProperties": false,
           "properties": {
             "block": {"type": "string", "description": "在 gx_sfc_read 中核对得到的完整 .Program.pou 名称。"},
             "action_number": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "gx_sfc_read 的动作编号，须有独立登记的子对象。"},
+            "il": {"type":"string","minLength":1,"description":"替换动作的完整回路 IL，不带 END、STL 或标签。与 rungs 二选一。"},
             "rungs": {"type": "array", "items": {"type": "object"}, "description": "替换该动作的完整回路。"}
           }
         },
