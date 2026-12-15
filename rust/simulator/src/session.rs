@@ -51,6 +51,12 @@ impl Backend for Session {
             Self::Mx(s) => s.read(device),
         }
     }
+    fn read_pair(&mut self, low: &str, high: &str) -> Result<i32> {
+        match self {
+            Self::BuiltIn(s) => s.read_pair(low, high),
+            Self::Mx(s) => s.read_pair(low, high),
+        }
+    }
     fn input(&mut self, device: &str, value: i32) -> Result<()> {
         match self {
             Self::BuiltIn(s) => s.input(device, value),

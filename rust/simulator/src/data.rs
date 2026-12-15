@@ -10,6 +10,9 @@ pub trait Backend {
     fn pid(&self) -> u32;
     fn ensure_instance(&self) -> Result<()>;
     fn read(&mut self, device: &str) -> Result<i32>;
+    fn read_pair(&mut self, low: &str, high: &str) -> Result<i32> {
+        Ok((self.read(low)? & 0xffff) | ((self.read(high)? & 0xffff) << 16))
+    }
     fn input(&mut self, device: &str, value: i32) -> Result<()>;
 }
 #[derive(Clone)]
@@ -87,10 +90,10 @@ impl Point {
         }
     }
     fn fetch(&self, b: &mut dyn Backend) -> Result<i64> {
-        let mut raw = b.read(&self.key)? as i64;
-        if let Some(d) = &self.high {
-            raw = (raw & 65535) | (((b.read(d)? as i64) & 65535) << 16)
-        }
+        let mut raw = i64::from(match &self.high {
+            Some(high) => b.read_pair(&self.key, high)?,
+            None => b.read(&self.key)?,
+        });
         if self.bits == 1 && raw != 0 && raw != 1 {
             return Err("模拟器位读数无效".into());
         }

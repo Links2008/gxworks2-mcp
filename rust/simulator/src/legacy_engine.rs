@@ -27,7 +27,10 @@ use windows_sys::Win32::{
 // Register table used by this exact FX Simulator2 engine. It is not part of the MCP API.
 const TABLE_POINTER: usize = 0x51dfac;
 const ENGINE_IMAGE_BASE: usize = 0x0040_0000;
-const TABLE_END: usize = 0x5e80;
+// 1.620 FXSimRun2: ordinary D ends at 0x5e80. A 192-word gap precedes
+// the special D bank, verified against a BMOV mirror inside the virtual CPU.
+const SPECIAL_D: usize = 0x6000;
+const TABLE_END: usize = SPECIAL_D + 512 * 2;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Slot {
@@ -60,9 +63,7 @@ fn slot(device: &str) -> Result<Slot> {
         "CN" if index < 200 => Ok(Slot::Word(0x1640 + 2 * index)),
         "CN" if index < 256 => Ok(Slot::Counter32(0x17d0 + 4 * (index - 200))),
         "D" if index < 8000 => Ok(Slot::Word(0x2000 + 2 * index)),
-        "D" if index < 8512 => {
-            Err("内置后端未核验特殊 D 寄存器布局，请显式使用 MX 模拟器后端".into())
-        }
+        "D" if index < 8512 => Ok(Slot::Word(SPECIAL_D + 2 * (index - 8000))),
         _ => Err("超出已核验版本的虚拟软元件范围".into()),
     }
 }
@@ -231,6 +232,18 @@ impl Backend for Legacy {
         }
     }
 
+    fn read_pair(&mut self, low: &str, high: &str) -> Result<i32> {
+        // Avoid separate system reads when the two halves are changing.
+        match (slot(low)?, slot(high)?) {
+            (Slot::Word(lo), Slot::Word(hi))
+                if low.starts_with('D') && high.starts_with('D') && hi == lo + 2 =>
+            {
+                let base = self.checked_base()?;
+                Ok(i32::from_le_bytes(self.copy_region(base + lo)?))
+            }
+            _ => Err("双字读取需要同一区域连续两个 D 寄存器".into()),
+        }
+    }
     fn input(&mut self, device: &str, value: i32) -> Result<()> {
         if !self.writable || !device.starts_with('X') || !matches!(value, 0 | 1) {
             return Err("只允许向已授权的本地虚拟 X 输入写入 0 或 1".into());
@@ -295,9 +308,12 @@ mod tests {
             }
         );
         assert_eq!(slot("CN255").unwrap(), Slot::Counter32(0x17d0 + 55 * 4));
-        assert_eq!(slot("D7999").unwrap(), Slot::Word(TABLE_END - 2));
+        assert_eq!(slot("D7999").unwrap(), Slot::Word(0x5e7e));
+        assert_eq!(slot("D8000").unwrap(), Slot::Word(SPECIAL_D));
+        assert_eq!(slot("D8340").unwrap(), Slot::Word(SPECIAL_D + 680));
+        assert_eq!(slot("D8511").unwrap(), Slot::Word(TABLE_END - 2));
         for invalid in [
-            "X400", "X8", "M7680", "M8512", "D8000", "CN256", "0x51dfac", "X0.0",
+            "X400", "X8", "M7680", "M8512", "D8512", "CN256", "0x51dfac", "X0.0",
         ] {
             assert!(slot(invalid).is_err(), "{invalid}");
         }

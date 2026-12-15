@@ -6,6 +6,12 @@ pub(crate) fn choose(status: &Value, requested: &str) -> Result<&'static str> {
     match requested {
         "auto" | "direct-dll" if status["ready"] == true => Ok("direct-dll"),
         "auto" | "isolated-editor" if status["editorReady"] == true => Ok("isolated-editor"),
+        "auto" | "direct-dll"
+            if status["profileDirectoryMatches"] == false
+                && status["matchedProfile"].is_string() =>
+        {
+            Err(runtime::PROFILE_MISMATCH.into())
+        }
         "auto" | "isolated-editor" if status["editorTestEligible"] == true => {
             Err("请核验菜单并在这套安装上完成 gxworks2-compat.exe 四项编辑器自检".into())
         }
@@ -102,7 +108,15 @@ pub(crate) fn compile(
     let copy = editor_path(&local, &project.name)?;
     fs::copy(staged, &copy).map_err(|e| e.to_string())?;
     log["first"] = json!({});
-    desktop.pass(root, &copy, sfc, true, rebuild_all, &mut log["first"])?;
+    if let Err(e) = desktop.pass(root, &copy, sfc, true, rebuild_all, &mut log["first"]) {
+        if e == "program_check_failed" {
+            log["checkStatus"] = json!("rejected");
+            if let Some(count) = log["first"]["errors"].as_u64() {
+                log["errors"] = json!(count);
+            }
+        }
+        return Err(e.into());
+    }
     fs::copy(&copy, saved).map_err(|e| e.to_string())?;
     log["checkStatus"] = json!("accepted");
     log["saveStatus"] = json!("saved");

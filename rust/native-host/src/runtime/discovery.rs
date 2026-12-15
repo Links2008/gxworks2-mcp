@@ -297,7 +297,8 @@ fn scan(root: &Path) -> Value {
             .iter()
             .skip(1)
             .all(|v| patch_component(editor_family, &v["fileVersion"]));
-    let ready = profile.is_some();
+    let profile_dir_matches = super::profile_dir_matches();
+    let ready = profile.is_some() && profile_dir_matches;
     let eligible = (consistent || compatible_patch) && registered && probe.is_some();
     #[cfg(windows)]
     let (menus, skipped) = if eligible {
@@ -364,12 +365,12 @@ fn scan(root: &Path) -> Value {
         "editorVersion":editor_version,"editorSha256":editor_hash,"registered":registered,"editorProfile":probe,
         "componentsConsistent":consistent,"editorFamily":editor_family,"incrementalEditorCandidate":!consistent && compatible_patch,"editorTestEligible":eligible,"mode":mode,
         "editorFingerprint":fingerprint,"verifiedMenuCodePages":menus,"menuVerified":!menus.is_empty(),
-        "unverifiedMenuCodePages":skipped,"editorReady":editor_ready,"directDllReady":ready,
+        "unverifiedMenuCodePages":skipped,"editorReady":editor_ready,"directDllReady":ready,"profileDirectoryMatches":profile_dir_matches,
         "capabilities":{"offlineRead":true,"offlinePreview":true,"ladderSourceCopy":true,"nativeCompile":ready || editor_ready,
             "editorLadder":editor_ready,"editorSfcEdit":editor_ready,
             "nativeSfcSave":ready||editor_ready,"editorRoundTripTest":eligible},"adapter":profile.map(|p|p.adapter),
         "verifiedCompiler":profile.map(|p|p.compiler_version),"maxSfcBlocks":profile.map(|p|p.max_blocks),
-        "ready":ready,"libraries":libraries,"status":if ready{"matched"}else{"unverified_components"}})
+        "ready":ready,"libraries":libraries,"status":if ready{"matched"}else if profile.is_some(){"profile_directory_mismatch"}else{"unverified_components"}})
 }
 
 pub(crate) fn preflight(explicit: &str) -> Value {

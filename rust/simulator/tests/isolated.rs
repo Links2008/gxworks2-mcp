@@ -268,7 +268,7 @@ fn simulator_worker() {
     std::env::set_var("GXWORKS2_MCP_HOME", folder.join("workspace"));
     let prepared = gx_author::call(
         "gx_program_prepare",
-        &json!({"name":"simtest","cpu":"FX3U","il":"LD X000\nOUT M32\nEND"}),
+        &json!({"name":"simtest","cpu":"FX3U","il":"LD X000\nOUT M32\nLD M8000\nDMOV K74565 D8340\nLD M8000\nDMOV K-70000 D8350\nLD M8000\nDMOV K305419896 D8510\nLD M8000\nBMOV D8000 D100 K512\nLD M8000\nMOV K12345 D700\nEND"}),
     )
     .unwrap()
     .unwrap();
@@ -369,6 +369,61 @@ fn simulator_worker() {
     );
     assert_eq!(baseline["pid"], target);
     assert_eq!(baseline["values"]["M8000"], 1);
+    // The disposable ladder mirrors all special registers into D100..D611.
+    // Compare in RUN: STOP can clear ordinary D registers. The clock and scan
+    // registers can change between the BMOV scan and the two sampled words.
+    thread::sleep(Duration::from_millis(400));
+    let typed = call(
+        "gx_simulator_read",
+        json!({"devices":["D700","D8340","D8350","D8510","D8511","D610","D611","D440","D450"],
+        "types":{"D8510":"uint32","D610":"uint32","D8340":"uint32","D8350":"int32","D440":"uint32","D450":"int32"}}),
+    );
+    assert_eq!(typed["pid"], target);
+    assert_eq!(typed["values"]["D700"], 12345);
+    for (dev, value) in [
+        ("D8340", 74565),
+        ("D440", 74565),
+        ("D8350", -70000),
+        ("D8510", 305419896),
+        ("D8511", 4660),
+        ("D610", 305419896),
+        ("D611", 4660),
+        ("D450", -70000),
+    ] {
+        assert_eq!(typed["values"][dev], value, "{dev}: {typed}");
+    }
+    for round in 0..2 {
+        let mut nonzero = Vec::new();
+        let mut different = Vec::new();
+        for start in (0..512).step_by(128) {
+            let devices: Vec<_> = (start..start + 128)
+                .flat_map(|n| [format!("D{}", 100 + n), format!("D{}", 8000 + n)])
+                .collect();
+            let sample = gx_simulator::call("gx_simulator_read", &json!({"devices":devices}))
+                .unwrap()
+                .unwrap();
+            assert_eq!(sample["pid"], target, "{sample}");
+            for n in start..start + 128 {
+                let mirror = sample["values"][format!("D{}", 100 + n)].as_u64().unwrap();
+                let direct = sample["values"][format!("D{}", 8000 + n)].as_u64().unwrap();
+                if direct != 0 {
+                    nonzero.push(8000 + n);
+                }
+                if direct != mirror {
+                    different.push(8000 + n);
+                }
+            }
+        }
+        log(&format!(
+            "D8000 mirror round={round} words=512 nonzero={nonzero:?} different={different:?}"
+        ));
+        assert!(nonzero.contains(&8001));
+        assert!(
+            different.iter().all(|n| (8010..=8019).contains(n)),
+            "{different:?}"
+        );
+        thread::sleep(Duration::from_millis(1100));
+    }
     let steps = json!([{"inputs":{"X0":0,"X1":0},"expect":{"M32":0}},
     {"inputs":{"X0":1},"expect":{"X0":1,"M32":1},"hold_ms":80},
     {"inputs":{"X0":0},"expect":{"X0":0,"M32":0}}]);

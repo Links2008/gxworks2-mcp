@@ -243,6 +243,21 @@ fn warning_summary(s: &str) -> Option<u32> {
     });
     RE.captures(s.trim())?[1].parse().ok()
 }
+fn pane_errors(context: bool, summary: Option<&str>) -> Option<u32> {
+    if !context {
+        return None;
+    }
+    let label = summary?;
+    let (key, value) = label.split_once([':', '：'])?;
+    if !matches!(
+        norm(key).as_str(),
+        "error" | "errors" | "错误" | "錯誤" | "エラー" | "오류"
+    ) {
+        return None;
+    }
+    value.trim().parse().ok()
+}
+
 fn norm(s: &str) -> String {
     s.split('\t')
         .next()
@@ -351,8 +366,58 @@ fn menu_flag(id: u32, name: &str) -> u8 {
         _ => 0,
     }
 }
+enum InputDesktop {
+    Visible(String),
+    Locked,
+}
+
+fn session_locked() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::*;
+    let mut data = null_mut();
+    let mut len = 0;
+    unsafe {
+        if WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut data,
+            &mut len,
+        ) == 0
+            || data.is_null()
+        {
+            return false;
+        }
+        let locked = if len as usize >= std::mem::size_of::<WTSINFOEXW>() {
+            let info = data.cast::<WTSINFOEXW>().read_unaligned();
+            info.Level == 1
+                && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
+        } else {
+            false
+        };
+        WTSFreeMemory(data.cast());
+        locked
+    }
+}
+fn inaccessible_input(code: i32, locked: bool) -> Res<InputDesktop> {
+    if code == windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32 && locked {
+        Ok(InputDesktop::Locked)
+    } else {
+        Err("input_desktop_unavailable")
+    }
+}
+fn input_identity() -> Res<InputDesktop> {
+    let input = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if input.is_null() {
+        let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        return inaccessible_input(error, session_locked());
+    }
+    let input = Desk(input);
+    Ok(InputDesktop::Visible(deskname(input.0)?))
+}
+
 pub struct Desktop {
     desk: Desk,
+    input_locked: bool,
     name: String,
     allow_editor: bool,
     _lock: fs::File,
@@ -361,28 +426,42 @@ impl Desktop {
     pub fn new(allow_editor: bool) -> Res<Self> {
         let lock = crate::runtime::compiler_lock().map_err(|_| "compiler_busy")?;
         available(allow_editor)?;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = format!(
-            "GXW2_Compat_{}_{}_{}",
-            std::process::id(),
-            unsafe { GetCurrentThreadId() },
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
+        let input = input_identity()?;
+        Self::create(allow_editor, lock, input)
+    }
+    fn create(allow_editor: bool, lock: fs::File, input: InputDesktop) -> Res<Self> {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let caller = deskname(unsafe { GetThreadDesktop(GetCurrentThreadId()) })?;
+        // CreateDesktopW can return an existing desktop. Use a fresh unpredictable
+        // name and never switch desktops, including during workstation lock.
+        let mut nonce = [0u8; 16];
+        if unsafe {
+            BCryptGenRandom(
+                null_mut(),
+                nonce.as_mut_ptr(),
+                16,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        } != 0
+        {
+            return Err("desktop_name_failed");
+        }
+        let name = format!("GXW2_Compat_{:032x}", u128::from_le_bytes(nonce));
         let desk = Desk(unsafe {
             CreateDesktopW(wide(&name).as_ptr(), null(), null(), 0, 0x10000000, null())
         });
-        let input =
-            Desk(unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS | DESKTOP_ENUMERATE) });
         if desk.0.is_null()
-            || input.0.is_null()
             || deskname(desk.0)? != name
-            || deskname(input.0)? == name
+            || caller.eq_ignore_ascii_case(&name)
+            || matches!(&input,InputDesktop::Visible(other) if other.eq_ignore_ascii_case(&name))
         {
             return Err("desktop_isolation");
-        };
+        }
         Ok(Self {
             desk,
+            input_locked: matches!(input, InputDesktop::Locked),
             name,
             allow_editor,
             _lock: lock,
@@ -398,6 +477,7 @@ impl Desktop {
         log: &mut Value,
     ) -> Res<()> {
         available(self.allow_editor)?;
+        log["lockedInputAtCreation"] = json!(self.input_locked);
         let app = unsafe { self.start(root, file) }?;
         let began = Instant::now();
         let require_menu = !verified_menus(root).1.is_empty();
@@ -507,11 +587,24 @@ fn text(h: HWND) -> String {
     };
     label(&buf)
 }
-fn checked(h: HWND) -> bool {
+fn checked(h: HWND) -> Res<bool> {
     let mut n = 0;
-    unsafe {
-        SendMessageTimeoutW(h, BM_GETCHECK, 0, 0, SMTO_ABORTIFHUNG, 450, &mut n) != 0 && n == 1
+    if unsafe {
+        SendMessageTimeoutW(
+            h,
+            BM_GETCHECK,
+            0,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            450,
+            &mut n,
+        )
+    } == 0
+        || n > 1
+    {
+        return Err("check_state_unavailable");
     }
+    Ok(n == 1)
 }
 impl App<'_> {
     fn alive(&self) -> bool {
@@ -574,7 +667,7 @@ impl App<'_> {
                     .iter()
                     .all(|h| unsafe { GetWindowLongW(*h, GWL_STYLE) as u32 & WS_DISABLED == 0 })
             {
-                if checked(button) {
+                if checked(button)? {
                     return Ok(());
                 }
                 if !posted {
@@ -650,16 +743,10 @@ impl App<'_> {
                 "unknown_dialog"
             };
             log["dialogClass"] = json!(code);
+            self.describe_dialog(h, log);
             return Err(code);
         }
-        let until = Instant::now() + Duration::from_secs(6);
-        while self.alive() && self.dialogs().contains(&h) {
-            if Instant::now() >= until {
-                return Err("dialog_not_closed");
-            }
-            pause(80);
-        }
-        Ok(())
+        self.wait_dialog_gone(h)
     }
     fn responsive(&self, h: HWND) -> bool {
         let mut result = 0;
@@ -688,6 +775,189 @@ impl App<'_> {
         }
         Err("frame_not_idle")
     }
+    fn check_errors(&self, h: HWND) -> Option<u32> {
+        // GX Works2 1.620 reports errors in the output pane, sometimes with
+        // no result dialog. Never treat an empty or zero count as success.
+        let mut context = false;
+        let mut summary = None;
+        for child in self.windows(Some(h)) {
+            if class(child) != "Edit" {
+                continue;
+            }
+            match unsafe { GetDlgCtrlID(child) } {
+                10010 => {
+                    context = matches!(
+                        norm(&text(child)).as_str(),
+                        "程序检查"
+                            | "checkprogram"
+                            | "programcheck"
+                            | "程式檢查"
+                            | "プログラムチェック"
+                            | "프로그램체크"
+                    )
+                }
+                10013 => summary = Some(text(child)),
+                _ => (),
+            }
+        }
+        pane_errors(context, summary.as_deref())
+    }
+    fn actionable(&self, d: HWND) -> bool {
+        [1, 3, 4, 5, 6, 7]
+            .into_iter()
+            .any(|id| self.button(d, id).is_ok_and(|b| self.responsive(b)))
+    }
+    fn describe_dialog(&self, d: HWND, log: &mut Value) {
+        if self.owns(d) {
+            let message = self.message(d);
+            log["blockedDialog"] = json!({"title":text(d).chars().take(120).collect::<String>(),
+                "message":message.chars().take(512).collect::<String>(),
+                "buttonIds":(1..=7).filter(|id|self.button(d,*id).is_ok()).collect::<Vec<_>>()});
+        }
+    }
+    fn wait_dialog_gone(&self, d: HWND) -> Res<()> {
+        let end = Instant::now() + Duration::from_secs(6);
+        while self.alive() && self.dialogs().contains(&d) {
+            if Instant::now() >= end {
+                return Err("dialog_not_closed");
+            }
+            pause(80);
+        }
+        Ok(())
+    }
+    fn finish_check(&self, dialog: HWND, restore_single: bool, log: &mut Value) -> Res<()> {
+        if restore_single {
+            self.select_scope(dialog, 12012, "selection_restore_failed")?;
+            log["singleBlockRestored"] = json!(true);
+        }
+        if self.dialogs().contains(&dialog) {
+            if self.dialogs().len() != 1 || !self.responsive(dialog) {
+                return Err("check_dialog_busy");
+            }
+            self.click(dialog, 2)?;
+            self.wait_dialog_gone(dialog)?;
+        }
+        if !self.dialogs().is_empty() {
+            return Err("check_not_closed");
+        }
+        Ok(())
+    }
+    fn run_check(&self, h: HWND, dialog: HWND, log: &mut Value) -> Res<()> {
+        let mut checks = vec![];
+        for id in [12001, 12002, 12003, 12004, 12005] {
+            if let Ok(box_) = self.button(dialog, id) {
+                if checked(box_)? {
+                    checks.push(id);
+                }
+            }
+        }
+        if !checks.contains(&12001) {
+            return Err("instruction_check_not_selected");
+        }
+        log["checkOptions"] = json!(checks);
+        let run = self.button(dialog, 12013)?;
+        let capt = norm(&text(run));
+        if !["执行", "execute", "実行", "執行", "실행"]
+            .iter()
+            .any(|word| capt.contains(word))
+        {
+            return Err("check_button_layout");
+        }
+        let previous = self.check_errors(h);
+        let mut stable_error = None;
+        let mut busy = false;
+        self.click(dialog, 12013)?;
+        let end = Instant::now() + Duration::from_secs(25);
+        loop {
+            if !self.alive() || !self.owns(h) {
+                return Err("editor_closed");
+            }
+            let dialogs = self.dialogs();
+            let ready = dialogs.as_slice() == [dialog]
+                && self.responsive(dialog)
+                && self
+                    .button(dialog, 12013)
+                    .is_ok_and(|button| self.responsive(button));
+            if !ready {
+                busy = true;
+            }
+            let errors = if ready { self.check_errors(h) } else { None };
+            if let Some(count) = errors.filter(|n| *n > 0 && (busy || previous != Some(*n))) {
+                let (last, since) = stable_error.get_or_insert_with(|| (count, Instant::now()));
+                if *last != count {
+                    *last = count;
+                    *since = Instant::now();
+                }
+                if since.elapsed() >= Duration::from_millis(400) {
+                    log["errors"] = json!(count);
+                    log["checkFailure"] = json!(format!("Error: {count}"));
+                    log["checkResultSource"] = json!("program_check_pane");
+                    return Err("program_check_failed");
+                }
+            } else {
+                stable_error = None;
+            }
+            for answer in dialogs.into_iter().filter(|v| *v != dialog) {
+                let s = self.message(answer);
+                let warnings = warning_summary(&s);
+                if let Some(count) = warnings {
+                    log["warnings"] = json!(count);
+                    log["checkSummary"] = json!(s.chars().take(512).collect::<String>());
+                }
+                if warnings.is_some()
+                    || s.contains("程序检查已完成") && s.contains("无错误")
+                    || s.contains("プログラムチェックが完了しました")
+                        && s.contains("エラーはありませんでした")
+                    || s.contains("程式檢查已完成") && s.contains("無錯誤")
+                    || s.contains("프로그램 체크가 완료되었습니다")
+                        && s.contains("에러는 없었습니다")
+                    || s.contains("check") && s.contains("complet") && s.contains("no error")
+                {
+                    let id = if self.button(answer, 2).is_ok() { 2 } else { 1 };
+                    self.click(answer, id)?;
+                    self.wait_dialog_gone(answer)?;
+                    log["checkResultSource"] = json!("result_dialog");
+                    return Ok(());
+                }
+                if [
+                    "发现错误",
+                    "个错误",
+                    "错误数",
+                    "个警告",
+                    "errors found",
+                    "error(s)",
+                    "warning(s)",
+                    "エラーがあり",
+                    "個錯誤",
+                    "오류가 있",
+                ]
+                .iter()
+                .any(|m| s.contains(m))
+                {
+                    log["checkFailure"] = json!(s.chars().take(512).collect::<String>());
+                    if self.button(answer, 1).is_ok() {
+                        self.click(answer, 1)?;
+                    } else if self.button(answer, 2).is_ok() {
+                        self.click(answer, 2)?;
+                    }
+                    self.wait_dialog_gone(answer)?;
+                    return Err("program_check_failed");
+                }
+                if self.actionable(answer) {
+                    self.describe_dialog(answer, log);
+                    return Err("unknown_check_dialog");
+                }
+                // Progress and result windows can overlap. A progress label is not a verdict.
+                if !s.is_empty() {
+                    log["pendingCheckDialog"] = json!(true);
+                }
+            }
+            if Instant::now() > end {
+                return Err("program_check_timeout");
+            }
+            pause(160)
+        }
+    }
     fn inspect(
         &self,
         file: &Path,
@@ -707,9 +977,9 @@ impl App<'_> {
                 return Err("open_timeout");
             }
             let dialogs = self.dialogs();
-            if let Some(d) = dialogs.first() {
-                if !self.message(*d).is_empty() {
-                    self.known(*d, "open", log)?
+            if !dialogs.is_empty() {
+                if let Some(d) = dialogs.into_iter().find(|d| self.actionable(*d)) {
+                    self.known(d, "open", log)?;
                 }
             } else if let Some(h) = self.frame() {
                 let title = text(h).to_lowercase();
@@ -754,7 +1024,8 @@ impl App<'_> {
                     let dialogs = self.dialogs();
                     for &d in &dialogs {
                         let message = self.message(d);
-                        if !message.is_empty() && self.button(d, 1).is_ok() {
+                        if self.actionable(d) {
+                            self.describe_dialog(d, log);
                             log["conversionFailure"] =
                                 json!(message.chars().take(512).collect::<String>());
                             return Err("conversion_dialog");
@@ -777,7 +1048,11 @@ impl App<'_> {
         self.post(h, WM_COMMAND, 1124)?;
         let end = Instant::now() + Duration::from_secs(10);
         let dialog = loop {
-            if let Some(d) = self.dialogs().into_iter().find(|h| {
+            if !self.owns(h) {
+                return Err("editor_closed");
+            }
+            let dialogs = self.dialogs();
+            if let Some(d) = dialogs.iter().copied().find(|h| {
                 let s = norm(&text(*h));
                 [
                     "程序检查",
@@ -789,8 +1064,13 @@ impl App<'_> {
                 ]
                 .iter()
                 .any(|word| s.contains(word))
+                    && self.button(*h, 12013).is_ok()
             }) {
                 break d;
+            }
+            if let Some(d) = dialogs.into_iter().find(|d| self.actionable(*d)) {
+                self.describe_dialog(d, log);
+                return Err("unexpected_check_prompt");
             }
             if Instant::now() > end {
                 return Err("program_check_unavailable");
@@ -801,111 +1081,21 @@ impl App<'_> {
         let mut restore_single = false;
         if sfc {
             let all = self.button(dialog, 12011)?;
-            restore_single = checked(self.button(dialog, 12012)?);
-            if restore_single == checked(all) {
+            restore_single = checked(self.button(dialog, 12012)?)?;
+            if restore_single == checked(all)? {
                 return Err("check_scope_ambiguous");
             }
             self.select_scope(dialog, 12011, "all_blocks_not_selected")?;
             log["allBlocksSelected"] = json!(true);
         }
-        let mut checks = vec![];
-        for id in [12001, 12002, 12003, 12004, 12005] {
-            if let Ok(box_) = self.button(dialog, id) {
-                if checked(box_) {
-                    checks.push(id);
-                }
-            }
+        let result = self.run_check(h, dialog, log);
+        let cleanup = self.finish_check(dialog, restore_single, log);
+        if let Err(e) = cleanup {
+            log["checkCleanup"] = json!(e);
         }
-        if !checks.contains(&12001) {
-            return Err("instruction_check_not_selected");
-        }
-        log["checkOptions"] = json!(checks);
-        let run = self.button(dialog, 12013)?;
-        let capt = norm(&text(run));
-        if !["执行", "execute", "実行", "執行", "실행"]
-            .iter()
-            .any(|word| capt.contains(word))
-        {
-            return Err("check_button_layout");
-        }
-        self.click(dialog, 12013)?;
-        let end = Instant::now() + Duration::from_secs(25);
-        loop {
-            if let Some(answer) = self.dialogs().into_iter().find(|v| *v != dialog) {
-                let s = self.message(answer);
-                let warnings = warning_summary(&s);
-                if let Some(count) = warnings {
-                    log["warnings"] = json!(count);
-                    log["checkSummary"] = json!(s.chars().take(512).collect::<String>());
-                }
-                if warnings.is_some()
-                    || s.contains("程序检查已完成") && s.contains("无错误")
-                    || s.contains("プログラムチェックが完了しました")
-                        && s.contains("エラーはありませんでした")
-                    || s.contains("程式檢查已完成") && s.contains("無錯誤")
-                    || s.contains("프로그램 체크가 완료되었습니다")
-                        && s.contains("에러는 없었습니다")
-                    || s.contains("check") && s.contains("complet") && s.contains("no error")
-                {
-                    let id = if self.button(answer, 2).is_ok() { 2 } else { 1 };
-                    self.click(answer, id)?;
-                    let until = Instant::now() + Duration::from_secs(6);
-                    while self.dialogs().contains(&answer) {
-                        if Instant::now() >= until {
-                            return Err("check_result_not_closed");
-                        }
-                        pause(80);
-                    }
-                    break;
-                }
-                if [
-                    "发现错误",
-                    "个错误",
-                    "错误数",
-                    "个警告",
-                    "errors found",
-                    "error(s)",
-                    "warning(s)",
-                    "エラーがあり",
-                    "個錯誤",
-                    "오류가 있",
-                ]
-                .iter()
-                .any(|m| s.contains(m))
-                {
-                    log["checkFailure"] = json!(s.chars().take(512).collect::<String>());
-                    if self.button(answer, 1).is_ok() {
-                        self.click(answer, 1)?;
-                    } else if self.button(answer, 2).is_ok() {
-                        self.click(answer, 2)?;
-                    }
-                    return Err("program_check_failed");
-                }
-                // Progress and result windows can overlap. A progress label is not a verdict.
-                if !s.is_empty() {
-                    log["pendingCheckDialog"] = json!(true);
-                }
-            }
-            if Instant::now() > end {
-                return Err("program_check_timeout");
-            }
-            pause(160)
-        }
+        result?;
+        cleanup?;
         log["checkNoErrors"] = json!(true);
-        if restore_single {
-            self.select_scope(dialog, 12012, "selection_restore_failed")?;
-            log["singleBlockRestored"] = json!(true);
-        }
-        if self.dialogs().contains(&dialog) {
-            self.click(dialog, 2)?;
-            let until = Instant::now() + Duration::from_secs(6);
-            while self.dialogs().contains(&dialog) && Instant::now() < until {
-                pause(80);
-            }
-        }
-        if !self.dialogs().is_empty() {
-            return Err("check_not_closed");
-        }
         self.wait_idle(h)?;
         if save {
             log["stage"] = json!("save");
@@ -920,10 +1110,11 @@ impl App<'_> {
                 if !self.alive() || !self.owns(h) {
                     return Err("editor_closed");
                 }
-                if let Some(d) = self.dialogs().first() {
+                let dialogs = self.dialogs();
+                if !dialogs.is_empty() {
                     last = None;
-                    if !self.message(*d).is_empty() {
-                        self.known(*d, "save", log)?;
+                    if let Some(d) = dialogs.into_iter().find(|d| self.actionable(*d)) {
+                        self.known(d, "save", log)?;
                     }
                 } else if fs::metadata(file)
                     .and_then(|v| v.modified())
@@ -987,6 +1178,92 @@ impl App<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_lock_can_explain_inaccessible_input() {
+        assert!(matches!(
+            inaccessible_input(5, true),
+            Ok(InputDesktop::Locked)
+        ));
+        assert!(inaccessible_input(5, false).is_err());
+        assert!(inaccessible_input(6, true).is_err());
+        assert_eq!(pane_errors(true, Some("Error: 2")), Some(2));
+        assert_eq!(pane_errors(false, Some("Error: 2")), None);
+        assert_eq!(pane_errors(true, Some("Error: 2 warnings")), None);
+        assert_eq!(pane_errors(true, Some("Warning: 2")), None);
+    }
+
+    #[test]
+    #[ignore = "inject only the locked input decision; execute GX Works2 on an actual separate desktop"]
+    fn editor_real_injected_lock() {
+        let root = crate::runtime::installation("").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("fx3u-blank.gxw");
+        let candidate = crate::call(
+            "gx_build_ladder",
+            &json!({"cpu":"FX3U","path":file,
+            "il":"LD X0\nOUT M40\nEND","confirm":true,"compile_native":false}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(candidate["ok"], true);
+        let InputDesktop::Visible(original) = input_identity().unwrap() else {
+            panic!("test requires visible session")
+        };
+        let desktop = Desktop::create(
+            false,
+            crate::runtime::compiler_lock().unwrap(),
+            inaccessible_input(5, true).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(original, desktop.name);
+        let mut first = json!({});
+        let mut second = json!({});
+        desktop
+            .pass(&root, &file, false, true, false, &mut first)
+            .unwrap();
+        let bytes = fs::read(&file).unwrap();
+        desktop
+            .pass(&root, &file, false, false, false, &mut second)
+            .unwrap();
+        assert_eq!(bytes, fs::read(&file).unwrap());
+        assert_eq!(first["saveObserved"], true);
+        for report in [&first, &second] {
+            assert_eq!(report["lockedInputAtCreation"], true);
+            assert_eq!(report["exitCode"], 0);
+            assert_eq!(report["checkNoErrors"], true);
+        }
+        assert!(matches!(input_identity(),Ok(InputDesktop::Visible(name)) if name==original));
+        println!("injected lock branch: {first} {second}");
+    }
+
+    #[test]
+    #[ignore = "requires verified isolated editor backend and local GX Works2 1.620"]
+    fn editor_real_pane_rejection() {
+        assert_eq!(
+            std::env::var("GXWORKS2_COMPILE_BACKEND").as_deref(),
+            Ok("isolated-editor")
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        for (il, count) in [
+            ("LD X0\nOUT M40\nLD X1\nOUT M40\nEND", 2),
+            ("AND X0\nOUT M10\nEND", 1),
+        ] {
+            let out = tmp.path().join("denied.gxw");
+            let result = crate::call(
+                "gx_build_ladder",
+                &json!({"cpu":"FX3U","path":out,"il":il,"confirm":true}),
+            )
+            .unwrap()
+            .unwrap();
+            let receipt = &result["nativeProjectCompile"];
+            assert_eq!(result["ok"], false, "{result}");
+            assert_eq!(receipt["errors"], count, "{result}");
+            assert_eq!(receipt["checkStatus"], "rejected");
+            assert_eq!(receipt["first"]["exitCode"], 0);
+            assert!(!out.exists());
+        }
+    }
 
     #[test]
     fn rejects_plaintext_and_altered_receipts() {

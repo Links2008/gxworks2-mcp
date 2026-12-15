@@ -22,11 +22,14 @@
 
 ### beta.2-dev 兼容性变化
 
+- 隔离编辑器在程序检查结果栏出现明确错误时拒绝交付，记录错误数并关闭检查对话框。结果栏为空或显示零错误均不能单独作为成功依据。未知模态提示阻止继续操作。
+- 输入桌面访问被拒绝时，只有当前 Windows 会话明确报告锁定，才允许继续创建独立桌面。此路径不切换桌面、不解锁会话。锁定判断已做注入测试，真实锁屏及远程断开仍待实测。
+
 - Legacy 的 `gx_sfc_write` 定向编辑请显式传 `dry_run=true` 预览，再按上面的方式另存。旧版直接调用仍走原有确认逻辑。两种档位的 `gx_build_ladder` 都声明 `compile_native`。
 - `gx_device_describe` 的 X/Y 默认按 FX3U 八进制解释。Q、L 和 FX5U 按本项目对应的地址配置显式传 `cpu`。MC 连接继续使用端点配置。字内位范围按字逐个取同一位。
-- `GXWORKS2_NATIVE_TIMEOUT_SECS` 取 5 至 300 秒，默认 60 秒。整个原生桥进程仍受外层总时限约束。
+- `GXWORKS2_NATIVE_TIMEOUT_SECS` 取 5 至 300 秒，默认 60 秒。整个原生桥进程仍受外层总时限约束。直接编译要求 LOCALAPPDATA 与当前用户的 Windows 本地应用数据目录一致，避免原生工作区和编译桥使用不同的临时目录。
 - 隔离编辑器升级到第 3 版自检记录。需要用配套工具完整重测，详见[自检说明](compat/README.md)。直接 DLL 路径的匹配条件未放宽。
-- 模拟器的特殊 D8000–D8511 通过显式选择的 MX 后端请求，32 位读取不能跨越普通区和特殊区的边界。内置后端尚未确认特殊 D 寄存器布局，会返回明确的限制说明。未验证本机 MX 运行时。根据[三菱 MX Component 参考手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh082395eng/sh082395engh.pdf#page=449)，FX 的 CN200 及以后用 GetDevice 接收完整 32 位值。GX Simulator2 的连接设置见该手册第 10.11 节。
+- 内置模拟器在已核验的 1.620 FXSimRun2 上支持只读 D8000–D8511。32 位读取不能跨越普通区和特殊区，也不能从 D8511 起读双字。特殊 D 的含义和变化取决于模拟器状态，不能据此判断实体轴状态。未验证本机 MX 运行时。根据[三菱 MX Component 参考手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh082395eng/sh082395engh.pdf#page=449)，FX 的 CN200 及以后用 GetDevice 接收完整 32 位值。GX Simulator2 的连接设置见该手册第 10.11 节。
 
 ## 0.2.0-beta.1 · 单 MAIN 步进梯形图
 

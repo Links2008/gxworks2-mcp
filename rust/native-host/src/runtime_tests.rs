@@ -75,3 +75,29 @@ fn vendor_removes_directory_shortly_after_owner_file() {
     finalizer.join().unwrap();
     assert!(!native.exists());
 }
+
+#[test]
+fn local_profile_must_resolve_to_the_same_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    assert!(same_profile_dir(root.path(), &root.path().join(".")));
+    assert!(!same_profile_dir(other.path(), root.path()));
+    assert!(!same_profile_dir(Path::new("."), root.path()));
+    assert!(!same_profile_dir(&root.path().join("missing"), root.path()));
+}
+
+#[test]
+fn native_lock_waits_for_contention_but_keeps_a_deadline() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("fixture.lock");
+    let first = acquire_lock(&path, Duration::ZERO).unwrap();
+    let err = acquire_lock(&path, Duration::from_millis(35)).unwrap_err();
+    assert!(err.contains("等待超时"), "{err}");
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(first);
+    });
+    let second = acquire_lock(&path, Duration::from_secs(3)).unwrap();
+    release.join().unwrap();
+    drop(second);
+}

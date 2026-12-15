@@ -33,21 +33,52 @@ pub(crate) fn reopen(root: &Path, scratch: &Path, gxw: &[u8], hdb: &[u8]) -> Res
 }
 
 #[cfg(windows)]
-fn compiler_environment(cmd: &mut Command) {
-    if env::var_os("COMMONPROGRAMFILES(X86)").is_some_and(|s| !s.is_empty()) {
-        return;
-    }
+fn shell_folder(id: i32) -> Option<PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     #[link(name = "shell32")]
     extern "system" {
         fn SHGetFolderPathW(hwnd: isize, id: i32, token: isize, flags: u32, out: *mut u16) -> i32;
     }
     let mut path = [0u16; 260];
-    if unsafe { SHGetFolderPathW(0, 0x2c, 0, 0, path.as_mut_ptr()) } == 0 {
-        if let Some(n) = path.iter().position(|v| *v == 0).filter(|v| *v > 0) {
-            cmd.env("COMMONPROGRAMFILES(X86)", OsString::from_wide(&path[..n]));
-        }
+    if unsafe { SHGetFolderPathW(0, id, 0, 0, path.as_mut_ptr()) } != 0 {
+        return None;
     }
+    let n = path.iter().position(|v| *v == 0).filter(|v| *v > 0)?;
+    Some(PathBuf::from(OsString::from_wide(&path[..n])))
+}
+
+#[cfg(windows)]
+fn compiler_environment(cmd: &mut Command) {
+    if env::var_os("COMMONPROGRAMFILES(X86)").is_some_and(|s| !s.is_empty()) {
+        return;
+    }
+    if let Some(folder) = shell_folder(0x2c) {
+        cmd.env("COMMONPROGRAMFILES(X86)", folder);
+    }
+}
+
+fn same_profile_dir(configured: &Path, actual: &Path) -> bool {
+    configured.is_absolute()
+        && actual.is_absolute()
+        && configured
+            .canonicalize()
+            .ok()
+            .zip(actual.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+}
+
+pub(crate) const PROFILE_MISMATCH:&str="直接编译桥的 LOCALAPPDATA 与当前 Windows 用户的本地应用数据目录不一致或无法确认。请移除进程级覆盖并重启 MCP，或使用已自检的隔离编辑器。";
+#[cfg(windows)]
+fn profile_dir_matches() -> bool {
+    // The COM workspace and the bridge must agree on the owner of DZTempData.
+    // Do not redirect writes outside a caller's explicitly isolated profile.
+    env::var_os("LOCALAPPDATA")
+        .zip(shell_folder(0x1c))
+        .is_some_and(|(env_path, folder)| same_profile_dir(Path::new(&env_path), &folder))
+}
+#[cfg(not(windows))]
+fn profile_dir_matches() -> bool {
+    false
 }
 pub fn path() -> Result<PathBuf> {
     if let Some(explicit) = env::var_os("GXWORKS2_NATIVE_BRIDGE").filter(|s| !s.is_empty()) {
@@ -175,22 +206,35 @@ fn disappeared(path: &Path) -> bool {
     }
 }
 pub(crate) fn compiler_lock() -> Result<fs::File> {
-    let lock_path = env::temp_dir().join("gxworks2-mcp-native1620.lock");
+    acquire_lock(
+        &env::temp_dir().join("gxworks2-mcp-native1620.lock"),
+        Duration::from_secs(20),
+    )
+}
+fn acquire_lock(lock_path: &Path, timeout: Duration) -> Result<fs::File> {
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&lock_path)
+        .open(lock_path)
         .map_err(|e| format!("打开原生编译锁 {}: {e}", lock_path.display()))?;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + timeout;
     loop {
         match lock.try_lock_exclusive() {
             Ok(()) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.raw_os_error().is_some_and(|code| {
+                        Some(code) == fs2::lock_contended_error().raw_os_error()
+                    }) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(format!("原生编译器正在使用，等待超时：{e}"));
+                }
                 thread::sleep(Duration::from_millis(30))
             }
-            Err(e) => return Err(format!("原生编译器正在使用：{e}")),
+            Err(e) => return Err(format!("原生编译锁失败：{e}")),
         }
     }
     Ok(lock)
@@ -232,6 +276,9 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
         Err(_) => return Err("原生编译超时配置编码无效".into()),
     };
     let status = preflight(root.to_str().ok_or("安装路径无效")?);
+    if status["profileDirectoryMatches"] == false {
+        return Err(PROFILE_MISMATCH.into());
+    }
     let profile = status["matchedProfile"]
         .as_str()
         .ok_or("原生组件未匹配已验证配置，请运行 gxworks2-diagnose")?;
