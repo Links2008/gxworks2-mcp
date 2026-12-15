@@ -21,7 +21,7 @@ fn point(s: &str) -> Res<(String, bool, i64, i64)> {
         "X" | "Y" | "C" | "CN" => 256,
         "T" | "TN" => 512,
         "S" => 4096,
-        "D" => 8000,
+        "D" => 8512,
         "M" => 7680,
         _ => return Err("仅支持 X/Y/M/S/T/TN/C/CN/D".into()),
     };
@@ -40,6 +40,12 @@ fn point(s: &str) -> Res<(String, bool, i64, i64)> {
         format!("{f}{n}")
     };
     Ok((key, bit, lo, hi))
+}
+fn high_word(index: u32) -> Res<String> {
+    if !matches!(index, 0..=7998 | 8000..=8510) {
+        return Err("D 双字不可跨普通区和特殊区，也不能超过 D8511".into());
+    }
+    Ok(format!("D{}", index + 1))
 }
 struct Eval<'a> {
     v: BTreeMap<String, i64>,
@@ -83,8 +89,7 @@ impl Eval<'_> {
             self.points.insert(name.clone());
             let mut val = self.v.get(&name).copied();
             if f == "D" && bits == 32 {
-                let high = format!("D{}", idx + 1);
-                point(&high)?;
+                let high = high_word(idx)?;
                 self.points.insert(high.clone());
                 val = val
                     .zip(self.v.get(&high))
@@ -272,8 +277,7 @@ pub fn diagnose(
                 if !valid {
                     return Err("双字采样值超界".into());
                 }
-                let next = format!("D{}", k[1..].parse::<u32>().map_err(|_| "无效 D 地址")? + 1);
-                point(&next)?;
+                let next = high_word(k[1..].parse::<u32>().map_err(|_| "无效 D 地址")?)?;
                 if eval.v.insert(next, (i >> 16) & 65535).is_some() {
                     return Err("双字快照地址重叠".into());
                 }

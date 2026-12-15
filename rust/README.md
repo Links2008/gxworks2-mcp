@@ -1,6 +1,8 @@
 # GX Works2 MCP for Windows · Rust
 
-## 0.2.0-beta.2-dev · 存量 SFC 维护（本地开发）
+## 0.2.0-beta.2 · 存量 SFC 维护（预发布）
+
+已验证环境为 **GX Works2 1.620.0.1 简体中文版**。真实锁屏、1.615、1.635、MX Component 和实体 PLC 仍待验证。其他界面语言请先用[配套兼容性自检包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip)验证。
 
 已登记的 FX3U/FX3UC 2–6 块工程可预览单个动作的完整替换。先用 `gx_sfc_read` 确认块名、动作号和拓扑，再用 `gx_sfc_write` 传入以下形式的参数。示例地址只适用于对应的离线测试工程。
 
@@ -20,7 +22,7 @@
 
 预览和另存前按 MAIN.tsk 的注册顺序，用每个 POU 的图形、动作和转移重建对应的编译片段，逐块比对 MAIN.res。另存回执 `compiledBlockDiff` 列出各块前后长度和 SHA-256。无关块变化、源码与编译结果不一致、拓扑未核验以及扫描块缺失或重复都会阻止交付。已有工程必须有一个已识别的连续扫描块，不要求固定排在第二位。此功能不移动扫描块，不重排任务，不新增或删除步骤。spec 创建仍限已核验的标准双块模板。
 
-### beta.2-dev 兼容性变化
+### beta.2 兼容性变化
 
 - 隔离编辑器在程序检查结果栏出现明确错误时拒绝交付，记录错误数并关闭检查对话框。结果栏为空或显示零错误均不能单独作为成功依据。未知模态提示阻止继续操作。
 - 输入桌面访问被拒绝时，只有当前 Windows 会话明确报告锁定，才允许继续创建独立桌面。此路径不切换桌面、不解锁会话。锁定判断已做注入测试，真实锁屏及远程断开仍待实测。
@@ -29,7 +31,7 @@
 - `gx_device_describe` 的 X/Y 默认按 FX3U 八进制解释。Q、L 和 FX5U 按本项目对应的地址配置显式传 `cpu`。MC 连接继续使用端点配置。字内位范围按字逐个取同一位。
 - `GXWORKS2_NATIVE_TIMEOUT_SECS` 取 5 至 300 秒，默认 60 秒。整个原生桥进程仍受外层总时限约束。直接编译要求 LOCALAPPDATA 与当前用户的 Windows 本地应用数据目录一致，避免原生工作区和编译桥使用不同的临时目录。
 - 隔离编辑器升级到第 3 版自检记录。需要用配套工具完整重测，详见[自检说明](compat/README.md)。直接 DLL 路径的匹配条件未放宽。
-- 内置模拟器在已核验的 1.620 FXSimRun2 上支持只读 D8000–D8511。32 位读取不能跨越普通区和特殊区，也不能从 D8511 起读双字。特殊 D 的含义和变化取决于模拟器状态，不能据此判断实体轴状态。未验证本机 MX 运行时。根据[三菱 MX Component 参考手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh082395eng/sh082395engh.pdf#page=449)，FX 的 CN200 及以后用 GetDevice 接收完整 32 位值。GX Simulator2 的连接设置见该手册第 10.11 节。
+- 内置模拟器在已核验的 1.620 FXSimRun2 上支持只读 D8000–D8511，实时诊断可采样这些寄存器并进行有符号双字比较。32 位读取不能跨越普通区和特殊区，也不能从 D8511 起读双字。特殊 D 的含义和变化取决于模拟器状态，不能据此判断实体轴状态。未验证本机 MX 运行时。根据[三菱 MX Component 参考手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh082395eng/sh082395engh.pdf#page=449)，FX 的 CN200 及以后用 GetDevice 接收完整 32 位值。GX Simulator2 的连接设置见该手册第 10.11 节。
 
 ## 0.2.0-beta.1 · 单 MAIN 步进梯形图
 

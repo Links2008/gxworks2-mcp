@@ -177,16 +177,20 @@ fn pause(ms: u64) {
 struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
-        unsafe {
-            CloseHandle(self.0);
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                CloseHandle(self.0);
+            }
         }
     }
 }
 struct Desk(HDESK);
 impl Drop for Desk {
     fn drop(&mut self) {
-        unsafe {
-            CloseDesktop(self.0);
+        if !self.0.is_null() {
+            unsafe {
+                CloseDesktop(self.0);
+            }
         }
     }
 }
@@ -1154,10 +1158,13 @@ impl App<'_> {
         }
         let end = Instant::now() + Duration::from_secs(34);
         while self.alive() {
-            if let Some(d) = self.dialogs().first() {
-                if !self.message(*d).is_empty() {
-                    self.known(*d, "close", log)?;
-                }
+            // A blank helper may precede the actual 28379 message. Some
+            // localized builds use IDCANCEL as their only acknowledgement.
+            if let Some(d) = self.dialogs().into_iter().find(|d| {
+                (self.button(*d, 1).is_ok() || self.button(*d, 2).is_ok())
+                    && !self.message(*d).trim().is_empty()
+            }) {
+                self.known(d, "close", log)?;
             }
             if Instant::now() > end {
                 return Err("exit_timeout");

@@ -4,7 +4,7 @@ GX Works2 1.635 和 1.615 是目标环境，1.620 是基准环境。测试程序
 
 ## 从自检到编译
 
-beta.2-dev 使用第 3 版自检记录。旧版记录保留，升级后需要使用配套工具重测。完整通过 L、S2、S6、S6B 后，在本机当前用户目录保存与安装根目录、编辑器、组件和语言资源关联的指纹。离线诊断、单项测试和旧报告只供排查。重新连接 MCP 后用 `gx_workspace_status` 查看 `nativeCompile.compileBackend`、`editorReady` 和 `directDllReady`。报告可自行检查后附在 [GitHub Issue](https://github.com/Links2008/gxworks2-mcp/issues/new)。
+beta.2 使用第 3 版自检记录。旧版记录保留，升级后需要使用配套工具重测。完整通过 L、S2、S6、S6B 后，在本机当前用户目录保存与安装根目录、编辑器、组件和语言资源关联的指纹。离线诊断、单项测试和旧报告只供排查。重新连接 MCP 后用 `gx_workspace_status` 查看 `nativeCompile.compileBackend`、`editorReady` 和 `directDllReady`。报告可自行检查后附在 [GitHub Issue](https://github.com/Links2008/gxworks2-mcp/issues/new)。
 
 当 `GXWORKS2_COMPILE_BACKEND=auto` 或省略该配置时，服务优先选择已验证的 `direct-dll`，其余通过自检的安装可使用 `isolated-editor`。也可显式指定其中一种。编辑器后端只处理临时副本，转换并检查后再由独立进程重开，最后核对程序流与编译结果。失败时保留失败阶段。编辑器运行时可与现有 GD2 窗口共存，检测到仿真器时拒绝启动。
 

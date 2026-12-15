@@ -203,3 +203,27 @@ fn overwrite_reports_only_installed_files_and_list_counts_instructions() {
     fs::write(root.join("program.json"), r#"{"cpu":""}"#).unwrap();
     assert!(gx_author::workspace::read_program(&root).is_err());
 }
+
+#[test]
+fn special_d_diagnostics_accept_signed_pairs_without_crossing_banks() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(root.path());
+    let run = |tool: &str, args: Value| ws.call(tool, &args).unwrap();
+    run("gx_program_prepare",json!({"cpu":"FX3U","name":"axis","il":"LDD= D8340 K74565\nOUT M33\nLDD< D8350 K0\nOUT M34\nEND"})).unwrap();
+    for (target, actual) in [("M33", 74565), ("M34", -70000)] {
+        let d = run(
+            "gx_diagnose_output",
+            json!({"name":"axis","device":target,
+            "snapshot":{"M8000":1,(target):1,"D8340":9029,"D8341":1,"D8350":-70000,"D8511":1},
+            "snapshot_types":{"D8350":"int32"}}),
+        )
+        .unwrap();
+        assert_eq!(d["writers"][0]["evidence"]["leftActual"], actual, "{d}");
+        assert_eq!(d["status"], "active");
+    }
+    for invalid in ["D7999", "D8511", "D8512"] {
+        let rejected=run("gx_diagnose_output",json!({"name":"axis","device":"M33","snapshot":{(invalid):1},"snapshot_types":{(invalid):"int32"}})).unwrap();
+        assert_eq!(rejected["ok"], false, "{invalid} {rejected}");
+        assert!(rejected["error"].is_string());
+    }
+}

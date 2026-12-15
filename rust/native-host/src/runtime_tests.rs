@@ -101,3 +101,34 @@ fn native_lock_waits_for_contention_but_keeps_a_deadline() {
     release.join().unwrap();
     drop(second);
 }
+
+#[cfg(windows)]
+#[test]
+fn early_bridge_rejection_survives_stdin_failure() {
+    use std::os::windows::process::ExitStatusExt;
+    let status = std::process::ExitStatus::from_raw(7);
+    let broken = || Err("broken pipe".to_string());
+    let reply = bridge_receipt(
+        status,
+        br#"{"ok":false,"error":"bad profile","stage":"startup"}"#,
+        b"",
+        broken(),
+    )
+    .unwrap();
+    assert_eq!(reply["error"], "bad profile");
+    assert_eq!(reply["stage"], "startup");
+    let failure = bridge_receipt(status, b"", b"library missing", broken()).unwrap_err();
+    assert!(
+        failure.contains("library missing")
+            && failure.contains("broken pipe")
+            && failure.contains('7'),
+        "{failure}"
+    );
+    assert!(bridge_receipt(
+        std::process::ExitStatus::from_raw(0),
+        br#"{"ok":true}"#,
+        b"",
+        broken()
+    )
+    .is_err());
+}

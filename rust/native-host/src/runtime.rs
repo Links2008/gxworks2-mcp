@@ -323,17 +323,32 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
         })?;
     #[cfg(windows)]
     let job = match child_job(&child) {
-        Ok(job) => job,
+        Ok(job) => Some(job),
+        // An already exited child cannot run uncontained. Drain both pipes to
+        // recover its startup error, but never send an unisolated request.
+        Err(_) if matches!(child.try_wait(), Ok(Some(_))) => None,
         Err(e) => {
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("原生进程隔离失败 {e}"));
         }
     };
+    #[cfg(windows)]
+    let isolated = job.is_some();
+    #[cfg(not(windows))]
+    let isolated = true;
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let send = thread::spawn(move || stdin.write_all(&input));
+    let send = thread::spawn(move || {
+        if !isolated {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "原生桥在隔离完成前已退出",
+            ));
+        }
+        stdin.write_all(&input)
+    });
     let capture = thread::spawn(move || {
         let mut data = Vec::new();
         stdout.take(8_388_609).read_to_end(&mut data).map(|_| data)
@@ -377,9 +392,9 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
         .map_or(Ok(()), |d| cleanup_worker(Path::new(d), pid));
     let outcome = (|| -> Result<Value> {
         let status = status?;
-        written
-            .map_err(|_| "原生请求发送线程失败")?
-            .map_err(|e| e.to_string())?;
+        let written = written
+            .map_err(|_| "原生请求发送线程失败".to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
         let output = output
             .map_err(|_| "读取原生回执失败")?
             .map_err(|e| e.to_string())?;
@@ -387,19 +402,35 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
             return Err("原生回执超出 8 MiB".into());
         }
         let stderr = stderr.ok().and_then(|r| r.ok()).unwrap_or_default();
-        let diagnostic = String::from_utf8_lossy(&stderr);
-        let mut result: Value = serde_json::from_slice(&output)
-            .map_err(|e| format!("原生回执解析失败 ({status}): {e}; {diagnostic}"))?;
-        if !result.is_object() {
-            return Err(format!("原生回执不是对象 ({status})"));
-        }
-        if !status.success() && result["ok"] != false {
-            return Err(format!("原生进程异常 {status}: {diagnostic}"));
-        }
+        let mut result = bridge_receipt(status, &output, &stderr, written)?;
         result["nativeMs"] = (started.elapsed().as_secs_f64() * 1000.0).into();
         Ok(result)
     })();
     finish(outcome, cleanup)
+}
+
+fn bridge_receipt(
+    status: std::process::ExitStatus,
+    output: &[u8],
+    stderr: &[u8],
+    written: Result<()>,
+) -> Result<Value> {
+    let diagnostic = String::from_utf8_lossy(stderr);
+    let parsed = serde_json::from_slice::<Value>(output);
+    // A structured rejection is authoritative even after a broken stdin.
+    if matches!(&parsed,Ok(r) if r["ok"]==false && r["error"].as_str().is_some_and(|msg|!msg.is_empty()))
+    {
+        return parsed.map_err(|e| e.to_string());
+    }
+    written.map_err(|e| format!("原生请求发送失败 ({status}): {e}; {diagnostic}"))?;
+    let result = parsed.map_err(|e| format!("原生回执解析失败 ({status}): {e}; {diagnostic}"))?;
+    if !result.is_object() {
+        return Err(format!("原生回执不是对象 ({status}): {diagnostic}"));
+    }
+    if !status.success() && result["ok"] != false {
+        return Err(format!("原生进程异常 {status}: {diagnostic}"));
+    }
+    Ok(result)
 }
 
 fn finish(outcome: Result<Value>, cleanup: Result<()>) -> Result<Value> {

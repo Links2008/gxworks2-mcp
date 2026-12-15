@@ -268,7 +268,7 @@ fn simulator_worker() {
     std::env::set_var("GXWORKS2_MCP_HOME", folder.join("workspace"));
     let prepared = gx_author::call(
         "gx_program_prepare",
-        &json!({"name":"simtest","cpu":"FX3U","il":"LD X000\nOUT M32\nLD M8000\nDMOV K74565 D8340\nLD M8000\nDMOV K-70000 D8350\nLD M8000\nDMOV K305419896 D8510\nLD M8000\nBMOV D8000 D100 K512\nLD M8000\nMOV K12345 D700\nEND"}),
+        &json!({"name":"simtest","cpu":"FX3U","il":"LD X000\nOUT M32\nLD M8000\nDMOV K74565 D8340\nLD M8000\nDMOV K-70000 D8350\nLD M8000\nDMOV K305419896 D8510\nLDD= D8340 K74565\nOUT M33\nLDD< D8350 K0\nOUT M34\nLD M8000\nBMOV D8000 D100 K512\nLD M8000\nMOV K12345 D700\nEND"}),
     )
     .unwrap()
     .unwrap();
@@ -457,6 +457,13 @@ fn simulator_worker() {
     let diagnostic = gx_simulator::diagnose(&json!({"name":"simtest","device":"M32"}));
     assert_eq!(diagnostic["status"], "blocked", "{diagnostic}");
     assert_eq!(diagnostic["sampling"]["pid"], target);
+    for (device, expected) in [("M33", 74565), ("M34", -70000)] {
+        let d = gx_simulator::diagnose(&json!({"name":"simtest","device":device}));
+        assert_eq!(d["sampling"]["pid"], target, "{d}");
+        assert_eq!(d["writers"][0]["evidence"]["leftActual"], expected, "{d}");
+        assert_eq!(d["status"], "active", "{d}");
+        log(&format!("Live diagnosis {device}: {expected} active"));
+    }
     let stopped = call(
         "gx_simulator_control",
         json!({"confirm":true,"action":"stop"}),

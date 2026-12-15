@@ -2,11 +2,11 @@
 
 在 Codex 等 MCP 客户端里读取和修改三菱 GXW 工程。Rust Windows 便携版支持梯形图原生编译、已有 SFC 定向修改、Q 系列 ST 读回和 GX Simulator2 验收。
 
-**[下载 Rust 0.2.0-beta.1 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.1/GXWorks2-MCP-Rust-0.2.0-beta.1-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.1) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
+**[下载 Rust 0.2.0-beta.2 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-MCP-Rust-0.2.0-beta.2-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.2) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
 
-**[下载 1.635 / 1.615 兼容性测试包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.4/GXWorks2-Compatibility-Test-0.2.0-alpha.4-Windows-x64.zip)** · [测试方法与报告说明](rust/compat/README.md)
+**[下载 beta.2 配套兼容性自检包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip)** · [测试方法与报告说明](rust/compat/README.md)
 
-测试包在隔离桌面使用内置样本。1.620.0.1 已完成基准测试，1.635 和 1.615 仍待实测。测试结果不会自动启用对应版本的 DLL 编译接口。
+**已验证环境为 GX Works2 1.620.0.1 简体中文版。** beta.2 支持 2–6 块存量 SFC 的定向维护与分块校验，支持内置模拟器特殊 D 寄存器读回和实时诊断。真实 Windows 锁屏、1.615、1.635、MX 和实体 PLC 仍待验证。隔离编辑器需重新完成第 3 版四项自检，测试通过不会启用未验证的直接 DLL 接口。
 
 **升级提醒**　alpha.4 和早期本地候选包生成的单 MAIN 工程可能出现 32 位常量截断。即使编译成功，也请在 GX Works2 中与原始 IL 逐项核对。beta.1 修复了常量和扩展 M 触点编码，支持单 MAIN 步进梯形图、并行汇合与设备注释。[查看用法与限制](rust/README.md)
 

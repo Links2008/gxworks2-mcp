@@ -290,6 +290,46 @@ fn one(root: &Path, dir: &Path, case: &str, digest: &str, run: bool, log: &mut V
     log["reopenVerified"] = json!(true);
     Ok(())
 }
+fn finish_report(
+    result: &mut Value,
+    receipt: Option<Result<(), String>>,
+    mut save: impl FnMut(&Value) -> std::io::Result<()>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    result["feedbackUrl"] = json!(
+        "https://github.com/Links2008/gxworks2-mcp/issues/new?title=GX%20Works2%20Compatibility"
+    );
+    if let Some(status) = &receipt {
+        result["summary"]["editorBackendVerified"] = json!(status.is_ok());
+        if let Err(e) = status {
+            result["receiptError"] = json!(e);
+        }
+    }
+    save(result)?;
+    if let Some(Err(error)) = receipt {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_receipt_still_persists_completed_report() {
+    let mut report = json!({"summary":{"fullSuitePassed":true},"finished":true});
+    let mut disk = Value::Null;
+    let failure = finish_report(
+        &mut report,
+        Some(Err("receipt write denied".into())),
+        |result| {
+            disk = result.clone();
+            Ok(())
+        },
+    );
+    assert!(failure.is_err());
+    assert_eq!(disk["finished"], true);
+    assert_eq!(disk["summary"]["fullSuitePassed"], true);
+    assert_eq!(disk["summary"]["editorBackendVerified"], false);
+    assert_eq!(disk["receiptError"], "receipt write denied");
+    assert!(disk["feedbackUrl"].is_string());
+}
 #[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
@@ -375,20 +415,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     result["summary"] = json!({"expected":total,"attempted":cases.len(),"editorPassed":passed,"casesWithExitWarning":warnings,
  "fullSuitePassed":passed==CASES.len(),"nativeBridgeAuthorizedByReport":false});
     result["finished"] = json!(true);
-    if passed == CASES.len() && menus && only.is_none() {
+    let receipt = if passed == CASES.len() && menus && only.is_none() {
         let current = gx_native_host::installation_report(&root);
-        if current["editorFingerprint"] != env["editorFingerprint"]
-            || current["root"] != env["root"]
-        {
-            return Err("测试期间安装环境变化，请重测".into());
-        }
-        editor::record_success(&current, &result["cases"])?;
-        result["summary"]["editorBackendVerified"] = json!(true);
-    }
-    result["feedbackUrl"] = json!(
-        "https://github.com/Links2008/gxworks2-mcp/issues/new?title=GX%20Works2%20Compatibility"
-    );
-    save(&result)?;
+        Some(
+            if current["editorFingerprint"] != env["editorFingerprint"]
+                || current["root"] != env["root"]
+            {
+                Err("测试期间安装环境变化，请重测".to_string())
+            } else {
+                editor::record_success(&current, &result["cases"])
+            },
+        )
+    } else {
+        None
+    };
+    finish_report(&mut result, receipt, &mut save)?;
     println!("编辑器实测 {passed}/{total} 项通过，{warnings} 项出现退出提示。");
     println!("反馈入口 https://github.com/Links2008/gxworks2-mcp/issues/new");
     println!(
