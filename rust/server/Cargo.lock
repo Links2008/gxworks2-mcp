@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "gxworks2-mcp"
-version = "0.2.0-beta.1+fix.1"
+version = "0.2.0-beta.1"
 dependencies = [
  "async-stream",
  "axum",

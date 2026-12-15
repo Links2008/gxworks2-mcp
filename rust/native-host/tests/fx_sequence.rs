@@ -48,6 +48,8 @@ fn sequence_native_forms() {
     let mut bad = vec![];
     for (case,il) in [
         ("sequence","LD M8002\nSET S0\nSTL S0\nLD X0\nOUT S20\nSTL S20\nOUT Y0\nRET\nEND"),
+        ("contacts","LD X0\nDMOV H12345 D12\nLD M2000\nOUT M10\nLD M8340\nOUT M11\nLDI M8350\nAND M8340\nOUT M12\nLD M8002\nOUT M13\nEND"),
+        ("contact_bounds","LD M1535\nAND M1536\nANI M7679\nOR M8000\nORI M8255\nOUT M20\nLD M8256\nAND M8511\nOR M2000\nORI M8340\nOUT M21\nEND"),
         ("relays","LD X0\nOUT M1535\nLD X1\nOUT M1536\nLD X2\nSET M2000\nLD X3\nRST M2000\nLD M8029\nSET M8340\nEND"),
         ("indices","LD X0\nMOV K4M0 D10Z0\nLD X1\nMOV D100Z0 K4M32\nEND"),
         ("pulse","LD X0\nDPLSY K40000 K123456 Y0\nLD X1\nDPLSR K45000 K765432 K500 Y1\nEND"),

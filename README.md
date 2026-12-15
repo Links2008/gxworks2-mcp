@@ -2,13 +2,15 @@
 
 在 Codex 等 MCP 客户端里读取和修改三菱 GXW 工程。Rust Windows 便携版支持梯形图原生编译、已有 SFC 定向修改、Q 系列 ST 读回和 GX Simulator2 验收。
 
-**[下载 Rust 0.2.0-alpha.3 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.3/GXWorks2-MCP-Rust-0.2.0-alpha.3-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-alpha.3) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
+**[下载 Rust 0.2.0-beta.1 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.1/GXWorks2-MCP-Rust-0.2.0-beta.1-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.1) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
 
-**[下载 1.635 / 1.615 兼容性测试包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.3/GXWorks2-Compatibility-Test-1.635-1.615-Windows-x64.zip)** · [测试方法与报告说明](rust/compat/README.md)
+**[下载 1.635 / 1.615 兼容性测试包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-alpha.4/GXWorks2-Compatibility-Test-0.2.0-alpha.4-Windows-x64.zip)** · [测试方法与报告说明](rust/compat/README.md)
 
 测试包在隔离桌面使用内置样本。1.620.0.1 已完成基准测试，1.635 和 1.615 仍待实测。测试结果不会自动启用对应版本的 DLL 编译接口。
 
-当前开发版 alpha.4 增加隔离编辑器编译后端。升级后请重新运行配套的四项自检。通过后，MCP 可用独立桌面的 GX Works2 编译副本、检查程序和重开核验。运行期间请避免同时修改 GX Works2 全局转换选项。用 `gx_workspace_status` 查看实际选择的 `nativeCompile.compileBackend`。上方 alpha.3 测试包仅采集诊断。[自检和反馈方法](rust/compat/README.md#从自检到编译)
+**升级提醒**　alpha.4 和早期本地候选包生成的单 MAIN 工程可能出现 32 位常量截断。即使编译成功，也请在 GX Works2 中与原始 IL 逐项核对。beta.1 修复了常量和扩展 M 触点编码，支持单 MAIN 步进梯形图、并行汇合与设备注释。[查看用法与限制](rust/README.md)
+
+使用隔离编辑器编译时，请在当前 Windows 用户下完成四项自检。用 `gx_workspace_status` 查看实际选择的 `nativeCompile.compileBackend`。运行期间请避免同时修改 GX Works2 全局转换选项。[自检和反馈方法](rust/compat/README.md#从自检到编译)
 
 > **升级提醒**　旧版生成或改接过跳转的 FX SFC 工程，请核对每个跳转指向的实际 S 状态号，尤其是初始步不为 S0 的块。升级后需重新预览，已有工程不会自动修复。
 

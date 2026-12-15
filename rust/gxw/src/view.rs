@@ -432,12 +432,24 @@ pub fn read(name: &str, args: &Value) -> Result<Value> {
     }
     if name == "gx_gxw_open" {
         result["deviceComments"] = p.comments()["comments"].clone();
-        result["editable"] = json!(decoded
-            .iter()
-            .any(|v| v["decoded"] == true && v["coverage"] == 1.0 && v["il"].is_string()));
+        // A stale or empty MAIN.res must not mask a warning in the source POU (or vice versa).
+        let literal_risk = decoded.iter().any(|v| {
+            v["literalWarnings"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        });
+        result["editable"] = json!(
+            !literal_risk
+                && decoded.iter().any(|v| v["decoded"] == true
+                    && v["coverage"] == 1.0
+                    && v["editable"] != false
+                    && v["il"].is_string())
+        );
         result["decodedPrograms"] = json!(decoded);
         if !crate::string(args, "import_into", "")?.is_empty() {
-            if let Err(e) = import_project(&mut p, &mut result, args, &perms) {
+            if literal_risk {
+                result["importError"] = json!("旧工程存在常量截断风险，请核对原始 IL 后重新建档");
+            } else if let Err(e) = import_project(&mut p, &mut result, args, &perms) {
                 result["importError"] = json!(e)
             }
         }

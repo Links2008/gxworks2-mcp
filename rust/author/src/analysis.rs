@@ -210,7 +210,7 @@ struct Model {
 }
 fn model(p: &[Ins]) -> Res<Model> {
     let mut m = Model::default();
-    for (d, entries) in usage(p, false)? {
+    for (d, entries) in usage(p, false, "FX3U")? {
         for s in entries {
             let i = s["rung"].as_u64().unwrap() as usize;
             let k = s["kind"].as_str().unwrap();
@@ -250,7 +250,10 @@ fn model(p: &[Ins]) -> Res<Model> {
         }
         if (base == "ZRST"
             && (x.args.len() != 2 || crate::fx::range(&x.args[0], &x.args[1]).is_none()))
-            || (matches!(base, "BMOV" | "FMOV" | "DFMOV") && crate::fx::block_count(x).is_none())
+            || (matches!(
+                base,
+                "BMOV" | "FMOV" | "DFMOV" | "FROM" | "TO" | "DFROM" | "DTO"
+            ) && crate::fx::block_count(x).is_none())
         {
             m.unresolved.insert(x.body());
         }
@@ -453,7 +456,7 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
                 .entry(state.to_owned())
                 .or_insert(json!({"kind":"transition_reachability"}));
             let action = il::parse(step["il"].as_str().unwrap_or(""))?;
-            for (device, sites) in usage(&action, false)? {
+            for (device, sites) in usage(&action, false, "FX3U")? {
                 if sites
                     .iter()
                     .any(|s| s["kind"].as_str().is_some_and(|s| s.contains('W')))

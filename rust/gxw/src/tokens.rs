@@ -3,6 +3,16 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+// FX contact headers carry the step count for extended M addresses.
+pub const FX_M_CONTACTS: [(&str, u8); 6] = [
+    ("LD", 0),
+    ("LDI", 1),
+    ("OR", 6),
+    ("ORI", 7),
+    ("AND", 12),
+    ("ANI", 13),
+];
+
 type Table = HashMap<Vec<u8>, (String, usize)>;
 fn tables() -> &'static (Table, Table) {
     static TABLES: OnceLock<(Table, Table)> = OnceLock::new();
@@ -34,6 +44,9 @@ fn tables() -> &'static (Table, Table) {
         .unwrap();
         add(&mut fx, &data["opcodes"]);
         add(&mut fx, &data["supplemental_encodings"]);
+        for (name, code) in FX_M_CONTACTS {
+            fx.insert(vec![4, code, 2, 4], (name.into(), 1));
+        }
         fx.insert(vec![4, 0x21, 3, 4], ("OUT".to_owned(), 2));
         fx.insert(vec![4, 0x20, 2, 4], ("OUT".to_owned(), 1));
         fx.insert(vec![5, 0x63, 0x11, 0x1d, 5], ("DDRVA".to_owned(), 4));

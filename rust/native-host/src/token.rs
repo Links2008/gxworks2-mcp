@@ -168,6 +168,22 @@ pub(crate) fn semantic_body(ins: &Instruction) -> String {
     }
     clone.body()
 }
+pub(crate) fn m_contact(ins: &Instruction) -> Option<(u8, u8)> {
+    let [arg] = ins.args.as_slice() else {
+        return None;
+    };
+    let n = arg.strip_prefix('M')?.parse::<u16>().ok()?;
+    let steps = match n {
+        0..=1535 | 8000..=8255 => 1,
+        1536..=7679 | 8256..=8511 => 2,
+        _ => return None,
+    };
+    let (_, code) = gxw_reader::tokens::FX_M_CONTACTS
+        .into_iter()
+        .find(|(name, _)| *name == ins.op)?;
+    Some((code, steps))
+}
+
 pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
     let mut raw = Vec::new();
     for ins in program {
@@ -207,7 +223,11 @@ pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
             ("RST", Some('C' | 'D' | 'Z' | 'V')) => &[4, 0x24, 3, 4],
             _ => original,
         };
-        raw.extend_from_slice(opcode);
+        if let Some((code, 2)) = m_contact(ins) {
+            raw.extend_from_slice(&[4, code, 2, 4]);
+        } else {
+            raw.extend_from_slice(opcode);
+        }
         for (slot, arg) in ins.args.iter().enumerate() {
             push_operand(
                 &mut raw,

@@ -19,6 +19,8 @@ pub fn base(op: &str) -> &str {
                         | "DTO"
                         | "ZCP"
                         | "DZCP"
+                        | "DBAND"
+                        | "DZONE"
                         | "DLIMIT"
                         | "DABS"
                         | "DSCL"
@@ -36,7 +38,9 @@ pub fn wide(op: &str, slot: usize) -> bool {
         "DPLSV" | "DHSCS" | "DHSCR" => slot == 0,
         "DABS" => slot == 2,
         "DPLSY" | "DPLSR" | "DZRN" | "DDRVI" | "DDRVA" | "DHSZ" => slot < 2,
-        "DZCP" | "DCMP" | "DLIMIT" | "DBAND" | "DZONE" => slot < 3,
+        "DCMP" => slot < 2,
+        "DZCP" => slot < 3,
+        "DLIMIT" | "DBAND" | "DZONE" => slot < 4,
         "DFROM" | "DTO" => slot == 2,
         "DSZR" => false,
         _ => matches!(
@@ -130,6 +134,8 @@ pub fn sequential(op: &str) -> bool {
                 | "DHSCR"
                 | "DHSZ"
                 | "DABS"
+                | "DBAND"
+                | "DZONE"
                 | "DLIMIT"
                 | "DSCL"
         )
@@ -187,15 +193,19 @@ pub fn range(a: &str, b: &str) -> Option<(Extended, usize)> {
         .then_some((start, end.number))
 }
 pub fn block_count(i: &il::Ins) -> Option<usize> {
-    if !matches!(base(&i.op), "BMOV" | "FMOV" | "DFMOV") {
-        return None;
-    }
-    i.args
-        .get(2)?
-        .strip_prefix('K')?
-        .parse()
-        .ok()
-        .filter(|n| (1..=8192).contains(n))
+    let (slot, max) = match base(&i.op) {
+        "BMOV" | "FMOV" | "DFMOV" => (2, 8192),
+        "FROM" | "TO" => (3, 32767),
+        "DFROM" | "DTO" => (3, 16383),
+        _ => return None,
+    };
+    let arg = i.args.get(slot)?;
+    let count = if let Some(h) = arg.strip_prefix('H') {
+        usize::from_str_radix(h, 16).ok()?
+    } else {
+        arg.strip_prefix('K')?.parse().ok()?
+    };
+    (1..=max).contains(&count).then_some(count)
 }
 pub fn extended(arg: &str) -> Res<Option<Extended>> {
     static PAT: LazyLock<Regex> =

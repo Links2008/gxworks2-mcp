@@ -68,7 +68,7 @@ fn interval_writes_include_pulse_and_group_forms() {
     let ws = Workspace::new(tmp.path());
     create(&ws,"ranges","LD X0\nZRSTP M0 M31\nLD X1\nBMOVP D0 K4M32 K2\nLD X2\nFMOVP K0 K4M64 K4\nLD X3\nDSZR X2 X3 Y1 Y5\nLD X4\nDFROMP K0 K1 D100 K1\nEND");
     for name in [
-        "M0", "M7", "M31", "M32", "M63", "M64", "M127", "Y1", "Y5", "D100",
+        "M0", "M7", "M31", "M32", "M63", "M64", "M127", "Y1", "Y5", "D100", "D101",
     ] {
         let result = run(&ws, "gx_where_used", json!({"name":"ranges","device":name}));
         assert_eq!(result["sites"][0]["kind"], "W", "{name} {result}");
@@ -126,4 +126,76 @@ fn fx_limits_apply_in_workspace() {
             && !v.contains("WRITE_TIMER_COUNTER_RESET"),
         "{v}"
     );
+}
+
+#[test]
+fn comparison_outputs_use_cpu_radix_and_transfer_counts_use_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(tmp.path());
+    create(&ws, "io", "LD X0\nCMP D0 D10 Y6\nLD X1\nZCP D0 D10 D20 Y17\nLD X2\nFROM K0 K1 D30 K2\nLD X3\nTOP K0 K1 D40 K2\nLD X4\nDFROMP K0 K1 D100 K2\nLD X5\nDTO K0 K1 D200 K2\nEND");
+    let sites = run(&ws, "gx_where_used", json!({"name":"io"}));
+    let basic = run(&ws, "gx_device_usage", json!({"name":"io"}));
+    for (device, kind) in [
+        ("Y6", "W"),
+        ("Y7", "W"),
+        ("Y10", "W"),
+        ("Y20", "W"),
+        ("Y21", "W"),
+        ("D31", "W"),
+        ("D41", "R"),
+        ("D101", "W"),
+        ("D102", "W"),
+        ("D103", "W"),
+        ("D203", "R"),
+    ] {
+        assert_eq!(sites["usage"][device][0]["kind"], kind, "{device} {sites}");
+        // The legacy summary only lists the explicit comparison operand.
+        if device.starts_with('D') || device == "Y6" {
+            assert!(basic[device].is_array(), "{device} {basic}");
+        }
+    }
+    for device in ["Y8", "Y18", "D32", "D42", "D104", "D204"] {
+        assert!(
+            sites["usage"][device].is_null() && basic[device].is_null(),
+            "{device}"
+        );
+    }
+    run(
+        &ws,
+        "gx_program_create",
+        json!({"name":"q","cpu":"Q","il":"LD X0\nCMP D0 D10 Y6\nEND"}),
+    );
+    let q = run(&ws, "gx_where_used", json!({"name":"q","device":"Y8"}));
+    assert_eq!(q["sites"][0]["kind"], "W");
+}
+
+#[test]
+fn high_indexed_ranges_stay_analyzable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(tmp.path());
+    let il = "LD X0\nDMOV D7999Z0 D200\nLD X1\nBMOV D7995Z0 D100 K10\nLD X2\nOUT Y0\nEND";
+    create(&ws, "hi", il);
+    create(&ws, "changed", &il.replace("K10", "K9"));
+    let sites = run(&ws, "gx_where_used", json!({"name":"hi"}));
+    assert_eq!(sites["usage"]["D7999"][0]["indexed"], true);
+    assert_eq!(sites["usage"]["Z0"].as_array().unwrap().len(), 2);
+    assert!(sites["usage"]["D8000"].is_null());
+    assert_eq!(sites["usage"]["D109"][0]["kind"], "W");
+    let d = run(
+        &ws,
+        "gx_diagnose_output",
+        json!({"name":"hi","device":"Y0","snapshot":{"X2":0,"Y0":0}}),
+    );
+    assert_eq!(d["status"], "blocked", "{d}");
+    let impact = run(
+        &ws,
+        "gx_change_impact",
+        json!({"before_name":"hi","after_name":"changed"}),
+    );
+    assert_eq!(
+        impact["indexedReferences"],
+        json!(["D7995Z0", "D7999Z0"]),
+        "{impact}"
+    );
+    assert_eq!(impact["analysisComplete"], false);
 }

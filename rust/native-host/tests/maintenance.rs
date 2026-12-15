@@ -51,6 +51,32 @@ fn native_literal_tags_and_word_resets() {
         .unwrap()
         .unwrap();
     assert_eq!(index["ok"], true, "{index}");
+
+    // Recreate the old tag in the uncompiled POU without changing stream lengths.
+    let mut data = std::fs::read(&file).unwrap();
+    let mut changed = 0;
+    for at in 0..=data.len() - 7 {
+        if data[at..at + 7] == bytes[pos..pos + 7] {
+            data[at + 1] = 0xe8;
+            changed += 1;
+        }
+    }
+    assert!(changed > 0);
+    let legacy = temp.path().join("legacy.gxw");
+    std::fs::write(&legacy, data).unwrap();
+    let opened = gxw_reader::call(
+        "gx_gxw_open",
+        &json!({"path":legacy,"import_into":"legacy-review","program":"MAIN.Program.pou"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(opened["decodedPrograms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["editable"] == false && p["literalWarnings"][0]["wordValue"] == "K4464"));
+    assert_eq!(opened["editable"], false, "{opened}");
+    assert!(opened["importError"].as_str().unwrap().contains("截断"));
 }
 #[test]
 fn extended_forms_accepted_by_source_preview() {
@@ -65,6 +91,9 @@ fn extended_forms_accepted_by_source_preview() {
         "DHSZ K50000 K60000 C235 M20",
         "DABS X0 Y0 D10",
         "DLIMIT K-80000 K80000 D10 D20",
+        "DLIMIT K-80000 K80000 D10 K8M0",
+        "DBAND K-80000 K80000 D10 K8M0",
+        "DZONE K-80000 K80000 D10 K8M0",
         "DSCL K40000 D10 D20",
         "MOV K4M0Z0 D10",
         "DMOV K8M0 D20",
@@ -74,6 +103,7 @@ fn extended_forms_accepted_by_source_preview() {
     }
     for body in [
         "MOV K8M0 D0",
+        "DCMP K100000 K200000 K8M0",
         "MOV D8000Z0 D10",
         "DIV K70000 K1 D0",
         "DEC K80000",

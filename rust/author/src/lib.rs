@@ -172,7 +172,7 @@ impl Workspace {
         let _lock = self.read_lock(name)?;
         let (cpu, program) = self.program(name)?;
         let rungs = logic::build(&program, true)?;
-        let sites = usage(&program, false)?;
+        let sites = usage(&program, false, &cpu)?;
         handover::export(
             self,
             name,
@@ -230,7 +230,7 @@ impl Workspace {
         let _lock = self.read_lock(name)?;
         let (cpu, p) = self.program(name)?;
         let rs = logic::build(&p, true)?;
-        let sites = usage(&p, false)?;
+        let sites = usage(&p, false, &cpu)?;
         let comments = self.comments(name)?;
         let mut req = args.clone();
         req["snapshot"] = json!({});
@@ -474,7 +474,7 @@ impl Workspace {
                 },
             );
         }
-        let sites = usage(&p, tool == "gx_device_usage")?;
+        let sites = usage(&p, tool == "gx_device_usage", &cpu)?;
         if tool == "gx_lint_program" {
             return Ok(analysis::lint(name, &p, &sites));
         }
@@ -517,7 +517,8 @@ fn action_info(op: &str) -> (&str, Option<(usize, usize, usize)>) {
     let base = fx::base(op);
     (base, il::action(base))
 }
-fn usage(p: &[il::Ins], basic: bool) -> Res<BTreeMap<String, Vec<Value>>> {
+fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Value>>> {
+    let octal_io = matches!(validate::family(cpu), Some("FX2N" | "FX3G" | "FX3U"));
     let mut budget = 32768usize;
     let mut sites: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (i, item) in p.iter().enumerate() {
@@ -567,11 +568,12 @@ fn usage(p: &[il::Ins], basic: bool) -> Res<BTreeMap<String, Vec<Value>>> {
         let block_count = fx::block_count(item);
         for (j, op) in item.args.iter().enumerate() {
             let kind = direction(base, j, item.args.len());
-            let repeat = if j == 1 || (j == 0 && base == "BMOV") {
-                block_count.unwrap_or(1)
-            } else {
-                1
-            };
+            let transfer = matches!(
+                (base, j),
+                ("BMOV", 0 | 1) | ("FMOV" | "DFMOV", 1) | ("FROM" | "TO" | "DFROM" | "DTO", 2)
+            );
+            let count = block_count.filter(|_| transfer);
+            let repeat = count.unwrap_or(1);
             if let Ok(Some(x)) = fx::extended(op) {
                 if let Some(index) = x.index {
                     expanded(&mut sites, format!("Z{index}"), "R", op, false, true)?;
@@ -585,10 +587,13 @@ fn usage(p: &[il::Ins], basic: bool) -> Res<BTreeMap<String, Vec<Value>>> {
                 } else {
                     x.digits * 4
                 };
-                let width = size
-                    .checked_mul(repeat)
-                    .filter(|w| *w <= x.limit() - x.number)
-                    .ok_or("位组范围或变址基址越界")?;
+                // A negative runtime index may move the entire range below the limit.
+                let available = x.limit() - x.number;
+                let width = size * repeat;
+                if width > available && x.index.is_none() {
+                    return Err("位组范围越界".into());
+                }
+                let width = width.min(available);
                 for offset in 0..width {
                     let name = x.at(offset);
                     expanded(
@@ -603,12 +608,12 @@ fn usage(p: &[il::Ins], basic: bool) -> Res<BTreeMap<String, Vec<Value>>> {
                 continue;
             }
             if let Some(key) = validate::canonical(op) {
-                if block_count.is_some() && (j == 1 || (j == 0 && base == "BMOV")) {
-                    let amount = repeat * if base == "DFMOV" { 2 } else { 1 };
+                if let Some(n) = count {
+                    let amount = n * if fx::wide(base, j) { 2 } else { 1 };
                     for off in 0..amount {
                         expanded(
                             &mut sites,
-                            offset_name(op, off).ok_or("无效块传送范围")?,
+                            offset_name(op, off, octal_io).ok_or("无效块传送范围")?,
                             kind,
                             op,
                             false,
@@ -634,13 +639,11 @@ fn usage(p: &[il::Ins], basic: bool) -> Res<BTreeMap<String, Vec<Value>>> {
                                 } else {
                                     bits / 16
                                 }
-                            } else if ["LDD", "ANDD", "ORD"]
-                                .iter()
-                                .any(|p| item.op.starts_with(p))
-                            {
+                            } else if fx::wide(base, j) {
                                 width = 2
                             }
-                        } else if matches!(base, "CMP" | "DCMP" | "ZCP") && j + 1 == item.args.len()
+                        } else if matches!(base, "CMP" | "DCMP" | "ZCP" | "DZCP")
+                            && j + 1 == item.args.len()
                         {
                             width = 3
                         }
@@ -652,7 +655,7 @@ fn usage(p: &[il::Ins], basic: bool) -> Res<BTreeMap<String, Vec<Value>>> {
                         } else {
                             site["implicit"] = true.into();
                             site["baseDevice"] = key.clone().into();
-                            offset_name(op, offset).unwrap_or_else(|| key.clone())
+                            offset_name(op, offset, octal_io).unwrap_or_else(|| key.clone())
                         };
                         sites.entry(actual).or_default().push(site)
                     }
@@ -673,7 +676,7 @@ fn direction(op: &str, j: usize, n: usize) -> &'static str {
         "DPLSV" | "PLSV" if j >= 1 => "W",
         "DABS" if j >= 1 => "W",
         "DPLSY" | "DPLSR" | "DZRN" | "PLSY" | "PLSR" | "ZRN" | "DZCP" | "DHSCS" | "DHSCR"
-        | "DHSZ" | "DABS" | "DLIMIT" | "DSCL"
+        | "DHSZ" | "DABS" | "DLIMIT" | "DZONE" | "DBAND" | "DSCL"
             if j + 1 == n =>
         {
             "W"
@@ -682,8 +685,14 @@ fn direction(op: &str, j: usize, n: usize) -> &'static str {
         _ => "R",
     }
 }
-fn offset_name(op: &str, offset: usize) -> Option<String> {
+fn offset_name(op: &str, offset: usize, octal_io: bool) -> Option<String> {
     let (f, n, b) = validate::address(op)?;
+    if octal_io && matches!(f.as_str(), "X" | "Y") {
+        let n = u64::from_str_radix(&op[1..], 8)
+            .ok()?
+            .checked_add(offset as u64)?;
+        return Some(format!("{f}{n:o}"));
+    }
     let n = n.checked_add(offset as u64)?;
     let s = if matches!(f.as_str(), "X" | "Y" | "B" | "W" | "ZR") {
         format!("{n:X}")

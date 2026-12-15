@@ -36,14 +36,8 @@ fn width(i: &Instruction) -> Option<u64> {
     if i.op == "RET" && i.args.is_empty() {
         return Some(1);
     }
-    if i.args.len() == 1
-        && matches!(i.op.as_str(), "LD" | "LDI" | "AND" | "ANI" | "OR" | "ORI")
-        && i.args[0]
-            .strip_prefix('M')
-            .and_then(|s| s.parse::<u16>().ok())
-            .is_some_and(|n| (8000..=8255).contains(&n))
-    {
-        return Some(1);
+    if let Some((_, steps)) = crate::token::m_contact(i) {
+        return Some(steps.into());
     }
     if i.op == "RST" && i.args.len() == 1 {
         if i.args[0]

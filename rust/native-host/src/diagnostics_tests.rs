@@ -11,6 +11,30 @@ fn location(il: &str, encoding: &str, step: u64, args: &str, name: &str, code: u
     receipt["checkReports"][0]["sourceLocation"].clone()
 }
 #[test]
+fn fx_contact_width_boundaries_and_following_coil() {
+    for op in ["LD", "LDI", "AND", "ANI", "OR", "ORI"] {
+        for (n, steps) in [
+            (1535, 1),
+            (1536, 2),
+            (7679, 2),
+            (8000, 1),
+            (8255, 1),
+            (8256, 2),
+            (8511, 2),
+        ] {
+            let ins = gx_author::parse_il(&format!("{op} M{n}")).unwrap();
+            assert_eq!(width(&ins[0]), Some(steps), "{op} M{n}");
+        }
+    }
+    let il = "LD M2000\nOUT M40\nLD M8340\nAND M8340\nOUT M40\nEND";
+    for (step, line) in [(2, 2), (7, 5)] {
+        assert_eq!(
+            location(il, "gb18030", step, "M40", "MAIN", 84710144)["instructionNumber"],
+            line
+        );
+    }
+}
+#[test]
 fn startup_contact_does_not_stop_source_mapping() {
     let il = "LD M8002\nSET S0\nSTL S0\nLD X0\nSET S20\nSTL S20\nOUT Y0\nLD X1\nOUT S0\nRET\nEND";
     for (step, line) in [(1, 2), (10, 9)] {
