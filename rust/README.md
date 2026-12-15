@@ -1,6 +1,22 @@
 # GX Works2 MCP for Windows · Rust
 
-## 0.2.0-beta.2 · 存量 SFC 维护（预发布）
+## 0.2.0-beta.3-dev · 本机兼容性验证
+
+此版本尚未发布。已发布的 beta.2 继续使用第 3 版独立自检包。开发版将四个固定样本和第 4 版自检集成进主程序。请在当前用户可写的解压目录中运行。
+
+```powershell
+.\gxworks2-mcp.exe compat-test --offline
+.\gxworks2-mcp.exe compat-test
+```
+
+第一条只核对解析与预览。第二条需先退出 GX Works2 和仿真器。S2、S6 用当前安装重复编译并独立重开，S6B 以本机 S6 为基准，只允许 Block5 的编译片段发生变化。编译结果仍须与已识别源码、动作和拓扑一致。自检不写用户工程，不会自动上传报告。只有完整四项通过，并成功记录本用户本机凭据后才可使用隔离编辑器。更换安装、语言或资源后请重测。
+
+- 直接编译需要已验证的核心 DLL、936 语言资源和简中语言配置。编译锁位于 Windows 用户的本地应用数据目录，等待时间跟随 `GXWORKS2_NATIVE_TIMEOUT_SECS`。
+- 隔离编辑器执行前确认 12001–12005 五项检查，临时补选后恢复。无法确认、未知提示、校验不一致或未完成重开均阻止交付。报告只保留受限的控件信息、过滤后的提示词、代码页和固定头字段差异，请人工检查后再通过预填链接提交。
+- `GXWORKS2_SIMULATOR_BACKEND=mx` 选择本地 GX Simulator2 的官方 COM 接口。需要 32 位 MX Component、登记安装、唯一 FX 虚拟 CPU、匹配面板和 M8000 读回。内置后端仍锁定已核验版本。输入仍限虚拟 X。未实测 MX 会话、其他 GX Works2 版本及其他界面语言。
+- `compile_native=false` 仅供支持的 FX 单 MAIN 梯形图另存待转换副本。转换失败不会静默降级。
+
+## 0.2.0-beta.2 · 存量 SFC 维护（已发布预览版）
 
 已验证环境为 **GX Works2 1.620.0.1 简体中文版**。真实锁屏、1.615、1.635、MX Component 和实体 PLC 仍待验证。其他界面语言请先用[配套兼容性自检包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip)验证。
 

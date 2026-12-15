@@ -78,6 +78,9 @@ pub(crate) struct Legacy {
 
 impl Legacy {
     pub(crate) fn connect(engine: Engine, writable: bool) -> Result<Self> {
+        if engine.mx {
+            return Err("MX 会话禁止使用内置设备表".into());
+        }
         engine.check()?;
         let read_rights = PROCESS_QUERY_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_VM_READ;
         let rights = if writable {

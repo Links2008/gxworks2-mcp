@@ -390,6 +390,61 @@ pub fn decode_tokens(stream: &[u8], cpu: &str, encoding: &str) -> Value {
         v
     }
 }
+/// Match a validated FX SFC graph with its interleaved instruction bodies.
+/// Only a different length of the same decoded operand is interchangeable.
+/// Opcodes, step widths, graph markers, comments, and K/H tags stay exact.
+/// Return the consumed length in the *actual* stream for byte-level sibling checks.
+pub fn fx_compiled_prefix(expected: &[u8], actual: &[u8]) -> Option<usize> {
+    fn record(bytes: &[u8]) -> Option<&[u8]> {
+        let n = usize::from(*bytes.first()?);
+        let frame = bytes.get(..n)?;
+        (n >= 3 && frame.last() == frame.first()).then_some(frame)
+    }
+    let mut src = expected;
+    let mut pos = 0;
+    while !src.is_empty() {
+        let a = record(src)?;
+        let b = record(actual.get(pos..)?)?;
+        if a != b {
+            if a[1] != b[1]
+                || a.len() == b.len()
+                || !(device(a[1]).is_some() || matches!(a[1], 0xe8 | 0xe9 | 0xea | 0xeb))
+            {
+                return None;
+            }
+            let (left, la) = operand(a, "FX3U")?;
+            let (right, lb) = operand(b, "FX3U")?;
+            if la != a.len() || lb != b.len() || left != right {
+                return None;
+            }
+        }
+        src = &src[a.len()..];
+        pos += b.len();
+    }
+    Some(pos)
+}
+
+#[test]
+fn fx_semantic_equivalence_is_bounded() {
+    let a = [3, 0, 3, 4, 0x90, 7, 4];
+    let b = [3, 0, 3, 5, 0x90, 7, 0, 5, 3, 0x34, 3];
+    assert_eq!(fx_compiled_prefix(&a, &b), Some(8));
+    for at in [1, 4, 5, 6, 7] {
+        let mut changed = b;
+        changed[at] ^= 1;
+        assert_eq!(fx_compiled_prefix(&a, &changed), None, "offset {at}");
+    }
+    assert_eq!(
+        fx_compiled_prefix(&[4, 0xe8, 1, 4], &[7, 0xe9, 1, 0, 0, 0, 7]),
+        None
+    );
+    assert_eq!(
+        fx_compiled_prefix(&[4, 0xe8, 1, 4], &[7, 0xe8, 1, 0, 1, 0, 7]),
+        None
+    );
+    assert_eq!(fx_compiled_prefix(&a, &b[..7]), None);
+}
+
 pub fn payload_offset(raw: &[u8]) -> crate::Result<usize> {
     let mut pos = 0;
     for _ in 0..2 {

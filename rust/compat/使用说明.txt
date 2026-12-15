@@ -1,37 +1,9 @@
-GX Works2 兼容性测试包    Windows x64
-适用范围    优先测试 1.635 和 1.615，1.620 为对照版本。其他 1.xxx 安装在通过环境及菜单检查后也可运行四项自检。
+GX Works2 本机兼容性自检    beta.3 开发版 / Windows x64
 
-本次升级须重新进行完整自检，第 3 版记录要求生产级读回校验，旧记录不能替代本次自检。隔离编译期间请避免在其他 GX Works2 窗口修改全局转换选项。
+1. 保存并正常退出 GX Works2 和 GX Simulator2。在解压后的程序目录运行 .\gxworks2-mcp.exe compat-test。独立工具 gxworks2-compat.exe 也可使用。四个样本已内嵌，无需打开个人工程、连接 PLC 或另外下载样本。
+2. 等待 L、S2、S6、S6B 完成。S2 和 S6 各编译两次并独立重开。S6B 用本机 S6 的程序段作对照，仅第六块 Block5 可以变化。运行期间不要修改全局设置或启动仿真器。
+3. 在程序旁打开 GX-compat-*.json。summary.fullSuitePassed 表示四项工程测试通过。summary.editorBackendVerified 为 true 才表示第 4 版凭据写入成功。失败时查看 receiptError、result 和阶段详情。退出提示 28379 会单独记录。
+4. 使用同一 Windows 用户重启 MCP，查看 gx_workspace_status 中的 nativeCompile.compileBackend。升级或变更安装及语言后需重测。自检只验证隔离编辑器，不授权直接 DLL 调用。
+5. 如需反馈，先人工核对报告，再通过 feedbackUrl 打开预填 Issue 并选择是否附上 JSON。工具不上传文件。请勿提交用户凭据或个人工程。
 
-一、运行
-1. 在安装了 GX Works2 的电脑上，把整个 ZIP 解压到可写的本地文件夹。保留 samples 文件夹。不要在压缩包内直接运行。
-2. 保存自己的工作，正常退出 GX Works2 和 GX Simulator2。在当前 Windows 登录会话里双击 gxworks2-compat.exe。无需安装 Rust、Python、MCP 或 MX Component，不需要接 PLC。
-3. 等待窗口显示完成并退出。本机约需 1 至 2 分钟，其他电脑可能更久。运行期间不要启动其他 GX Works2 或模拟器，不要休眠。
-4. 测试完成后，在同一 Windows 用户下启动配套的 Rust MCP。调用 gx_workspace_status，查看 nativeCompile.compileBackend。direct-dll 表示已匹配直接编译接口，isolated-editor 表示使用后台独立桌面。unavailable 时查看 compileHint。
-5. 反馈入口为 https://github.com/Links2008/gxworks2-mcp/issues/new 。可在 GitHub 新建公开 Issue，写明 GX Works2 版本、界面语言和失败阶段，检查后附上程序所在目录新生成的 GX-compat-数字.json。只需该报告，工程和安装介质请留在本机。
-
-二、这个程序做什么
-自动查看安装信息。仅在已登记的目标版本、组件和已知离线菜单都符合条件时，在独立的后台桌面上运行 GX Works2。只操作哈希匹配的内置样本临时副本。不会打开你的工程，不连接 PLC，不启动仿真，不联网或自动发送数据。编辑器本身可能记录临时工程的最近使用历史。程序不会更改工程安全检查的全局设置。仅对已核对的测试副本确认打开提示，保存时沿用原设置。
-
-L     修改普通 FX3U 梯形图，检查转换后程序与修改后的源码一致。
-S2    打开双块 SFC，检查全部程序块、保存和独立重开，核对原有编译结果。
-S6    打开六块 SFC，检查全部程序块、保存和独立重开，核对原有编译结果。
-S6B   在测试副本中替换第六块的动作及转移条件，核对新生成的编译结果与独立基准是否一致，再关闭和重开。六块含五个图形块和一个扫描块。
-
-三、只看环境或单项复测
-双击 gxworks2-diagnose.exe 只生成环境诊断 GXWorks2-report-数字.json，不会启动 GX Works2。此工具与完整测试程序分开使用。
-如果需要从命令行运行，可在解压目录使用下列命令。
-.\gxworks2-compat.exe --offline
-.\gxworks2-compat.exe --case S6B
-.\gxworks2-compat.exe --root "D:\MELSOFT"
-最后一条仅在有多套已登记安装时使用，替换成真实安装根目录，目录下应有 GPPW2、DNaviZero 和 Easysocket。
-
-四、结果
-summary.fullSuitePassed 为 true 表示四项编辑器测试通过。summary.editorBackendVerified 为 true 表示已将本次安装指纹写至当前用户的 %LOCALAPPDATA%\GXWorks2-MCP\editor-v1 目录。换机、升级或修改语言资源后需要重新完整测试。旧版 JSON 仅用于反馈。
-gx_in_use 表示已有编辑器打开。simulator_in_use 表示检测到仿真器。请保存工作并退出这些程序后再运行完整自检。通过后，MCP 编译副本时可保留正在查看的编辑器窗口。
-offline_pass 表示只完成了离线读回或预览，不能证明本机编译。
-editor_not_eligible 或 menu_unverified 表示安装组合或菜单尚未核实，未启动后台编辑器。
-exitWarning 28379 表示退出时出现 MELSOFT 提示。它会与工程测试结果分开记录。
-如其他版本的界面、编译格式或提示不同，先把 JSON 发回，无需修改系统设置。不要将测试工程下载到实体设备。
-
-本包为未签名预览版。报告记录编辑器、原生组件、FXSimRun2、SimManager 和已登记 MX Component 的版本与哈希，缺少组件时标明状态。仿真器只采集文件信息。报告不含安装目录、用户名和程序正文。
+--offline 仅验证离线读取和预览。--case L、S2、S6 或 S6B 只复测单项。多安装时可加 --root "D:\MELSOFT" 指定登记的安装根目录。单项或离线测试不签发凭据。

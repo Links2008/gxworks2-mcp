@@ -1,5 +1,7 @@
 //! Local-only GXW authoring and verified 32-bit compiler handoff.
 mod backend;
+#[cfg(windows)]
+pub mod compat;
 mod diagnostics;
 #[cfg(windows)]
 pub mod editor;

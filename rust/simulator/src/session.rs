@@ -7,7 +7,7 @@ pub enum Session {
     Mx(Mx),
 }
 impl Session {
-    fn use_mx() -> Result<bool> {
+    pub(crate) fn use_mx() -> Result<bool> {
         match std::env::var("GXWORKS2_SIMULATOR_BACKEND").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("builtin") => Ok(false),
             Ok("mx") => Ok(true),
@@ -21,9 +21,14 @@ impl Session {
         Ok(())
     }
     pub fn connect(engine: Engine, writable: bool) -> Result<Self> {
+        if engine.mx != Self::use_mx()? {
+            return Err("仿真后端已变更".into());
+        }
         engine.bind_desktop()?;
-        if Self::use_mx()? {
-            Mx::connect(engine).map(Self::Mx)
+        if engine.mx {
+            let mut mx = Mx::connect(engine)?;
+            crate::platform::verify_mx_session(&mut mx)?;
+            Ok(Self::Mx(mx))
         } else {
             Legacy::connect(engine, writable).map(Self::BuiltIn)
         }

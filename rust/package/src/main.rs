@@ -215,7 +215,7 @@ fn run_cargo(
             cmd.arg("--include-ignored");
             if native_cases {
                 // These use a separate, explicitly selected backend and the compatibility kit.
-                cmd.args(["--skip","editor_real_"]);
+                cmd.args(["--skip", "editor_real_"]);
             }
             if native_cases && env::var_os("GXW_MULTIBLOCK_SAMPLE").is_none() {
                 cmd.args(["--skip", "existing_multi_block_"]);
@@ -353,6 +353,25 @@ fn release(repo: &Path, target: &Path) -> Result<()> {
             != 0
     {
         return Err("diagnostic smoke test failed".into());
+    }
+    // Exercise the exact packaged MCP with no adjacent samples or compatibility executable.
+    let compat = std::process::Command::new(unpacked.path().join("gxworks2-mcp.exe"))
+        .args(["compat-test", "--offline"])
+        .current_dir(unpacked.path())
+        .output()?;
+    let report = fs::read_dir(unpacked.path())?
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().starts_with("GX-compat-"))
+        .ok_or("missing embedded compatibility report")?;
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(report.path())?)?;
+    if !compat.status.success()
+        || data["suite"] != "gxw2-compat-4"
+        || data["finished"] != true
+        || data["cases"].as_array().is_none_or(|rows| {
+            rows.len() != 4 || rows.iter().any(|r| r["result"] != "offline_pass")
+        })
+    {
+        return Err("embedded offline self-test failed".into());
     }
     eprintln!("Testing the extracted release executables");
     run_cargo(

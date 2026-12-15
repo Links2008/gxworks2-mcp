@@ -13,7 +13,7 @@ pub(crate) fn choose(status: &Value, requested: &str) -> Result<&'static str> {
             Err(runtime::PROFILE_MISMATCH.into())
         }
         "auto" | "isolated-editor" if status["editorTestEligible"] == true => {
-            Err("请核验菜单并在这套安装上完成 gxworks2-compat.exe 四项编辑器自检".into())
+            Err("请核验菜单并在这套安装上完成 gxworks2-mcp.exe compat-test 四项编辑器自检".into())
         }
         "auto" | "isolated-editor" | "direct-dll" => {
             Err("原生组件未匹配已验证配置，请运行 gxworks2-diagnose".into())

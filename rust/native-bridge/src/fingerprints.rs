@@ -25,12 +25,17 @@ pub(crate) const COMPILER_ADAPTER: VerifiedLibrary = VerifiedLibrary {
 
 // Fixed role order shared by the read-only host and the isolated native process.
 // An unknown tuple is never promoted by a version string or a client override.
+pub(crate) const SIMPLIFIED_RESOURCE: VerifiedLibrary = VerifiedLibrary {
+    path: "GPPW2/GD2_RC_936.dll",
+    sha256: "77875058264f97c08e2c38d99343fa22164f3ef6858d7313facfb61eb53bb64b",
+};
+
 pub(crate) struct NativeProfile {
     pub id: &'static str,
     pub adapter: &'static str,
     pub workspace_version: &'static str,
     pub compiler_version: &'static str,
-    pub libs: [VerifiedLibrary; 4],
+    pub libs: [VerifiedLibrary; 5],
     pub max_blocks: usize,
 }
 pub(crate) const PROFILES: &[NativeProfile] = &[NativeProfile {
@@ -38,7 +43,13 @@ pub(crate) const PROFILES: &[NativeProfile] = &[NativeProfile {
     adapter: "fx-1620-x86",
     workspace_version: GX_WORKS2_VERSION,
     compiler_version: "14.67",
-    libs: [FX_COMPILER, WORKSPACE, PROJECT_OPERATION, COMPILER_ADAPTER],
+    libs: [
+        FX_COMPILER,
+        WORKSPACE,
+        PROJECT_OPERATION,
+        COMPILER_ADAPTER,
+        SIMPLIFIED_RESOURCE,
+    ],
     max_blocks: 6,
 }];
 pub(crate) fn matched(digests: &[&str]) -> Option<&'static NativeProfile> {

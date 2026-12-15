@@ -477,7 +477,7 @@ impl ApprovedCommand {
                             json!({"device":monitor,"value":v[0],"state":if v[0]!=0 {"RUN"} else {"STOP"}})
                         }
                         Ok(v) => {
-                            json!({"sm0":v[0],"state":"unknown","note":"仅返回 SM0 采样。当前端点没有已确认的运行状态映射。"})
+                            json!({"device":monitor,"value":v[0],"sm0":v[0],"state":"unknown","note":"仅返回 SM0 采样。当前端点没有已确认的运行状态映射。"})
                         }
                         Err(e) => json!({"error":e,"state":"unknown"}),
                     };

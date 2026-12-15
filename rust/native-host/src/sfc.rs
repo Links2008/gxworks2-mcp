@@ -138,7 +138,7 @@ fn inspect_existing(p: &mut Project) -> Result<BTreeMap<String, SfcSource>> {
 
 // Derive boundaries from each registered POU, never by searching for a byte sentinel
 // within an operand. Offsets can move when an earlier action changes length.
-fn compiled_blocks(p: &mut Project) -> Result<BTreeMap<String, Vec<u8>>> {
+pub(crate) fn compiled_blocks(p: &mut Project) -> Result<BTreeMap<String, Vec<u8>>> {
     let order = gxw_reader::sfc::task_order(p)?;
     let entry = p
         .entries
@@ -166,10 +166,11 @@ fn compiled_blocks(p: &mut Project) -> Result<BTreeMap<String, Vec<u8>>> {
             .ok_or("缺少登记的 SFC 块")?;
         let mut expected = Vec::new();
         gxw_reader::sfc::append_fx_block(&mut expected, index, &p.payload(&src)?, &p.encoding)?;
-        rest = rest
-            .strip_prefix(expected.as_slice())
+        let length = gxw_reader::tokens::fx_compiled_prefix(&expected, rest)
             .ok_or_else(|| format!("MAIN.res 的第 {} 块与 {name} 源码不一致", index + 1))?;
-        blocks.insert(name, expected);
+        let (actual, next) = rest.split_at(length);
+        blocks.insert(name, actual.to_vec());
+        rest = next;
     }
     if rest != [5, 108, 1, 1, 5, 3, 0x34, 3] {
         return Err("MAIN.res 存在额外块或 SFC 结束标记不匹配".into());
@@ -1162,9 +1163,17 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     };
     let header = gxw_reader::tokens::payload_offset(&res)?;
     let start_code = header + 4;
-    if gxw_reader::project::word(&res, header)? != compiled.len()
-        || res.get(start_code..start_code + compiled.len()) != Some(compiled.as_slice())
-    {
+    let length = gxw_reader::project::word(&res, header)?;
+    let actual = res
+        .get(start_code..)
+        .and_then(|v| v.get(..length))
+        .ok_or("MAIN.res 程序长度越界")?;
+    let matches = if editor {
+        gxw_reader::tokens::fx_compiled_prefix(&compiled, actual) == Some(actual.len())
+    } else {
+        actual == compiled
+    };
+    if !matches {
         return Err("MAIN.res 与独立 SFC 转换不一致".into());
     }
     let bytes = fs::read(&output).map_err(|e| e.to_string())?;

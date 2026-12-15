@@ -25,7 +25,7 @@ fn receipt_path(root: &Path) -> Res<std::path::PathBuf> {
     let root = root.canonicalize().map_err(|_| "installation_root")?;
     let id = gxw_reader::project::sha(root.to_string_lossy().to_lowercase().as_bytes());
     Ok(std::path::PathBuf::from(home)
-        .join("GXWorks2-MCP/editor-v3")
+        .join("GXWorks2-MCP/editor-v4")
         .join(id))
 }
 
@@ -100,19 +100,26 @@ fn valid_cases(cases: &Value) -> bool {
         (
             "S2",
             "fa04d0b4061b171a8e8b2003508c27ed25adeb82015d62de0c036cb8149346fa",
-            "precompiled_resource_preserved",
+            "local_idempotent",
         ),
         (
             "S6",
             "0ee9805faf2d623be678c28436db7daf3d78fbdbd772f6a528430581dbe77f29",
-            "precompiled_resource_preserved",
+            "local_idempotent",
         ),
         (
             "S6B",
             "7e0bc2d06c77c42ee79af50f4e1535329de6b7e76ab263aa5fbd9aeb9eedb6b0",
-            "sfc_source_change_compiled",
+            "local_block5_only",
         ),
     ];
+    let clean = |pass: &Value| {
+        pass["checkNoErrors"] == true
+            && pass["exitCode"] == 0
+            && pass["checkOptions"] == json!([12001, 12002, 12003, 12004, 12005])
+            && pass["checkOptionsRestored"] == true
+            && (pass["warnings"].is_null() || pass["warnings"] == 0)
+    };
     rows.len() == expected.len()
         && rows.iter().zip(expected).all(|(v, (label, hash, proof))| {
             v["sample"] == label
@@ -120,6 +127,20 @@ fn valid_cases(cases: &Value) -> bool {
                 && v["result"] == "editor_roundtrip_pass"
                 && v["compileProof"] == proof
                 && v["readVerified"] == true
+                && v["zeroWarnings"] == true
+                && (!matches!(label, "S2" | "S6")
+                    || (v["idempotent"] == true
+                        && v["repeat"]["saveObserved"] == true
+                        && v["repeat"]["conversionCommand"] == 1185
+                        && clean(&v["repeat"])
+                        && v["repeatResourceSha256"] == v["actualResourceSha256"]
+                        && v["actualResourceSha256"]
+                            .as_str()
+                            .is_some_and(|s| s.len() == 64)))
+                && (label != "S6B"
+                    || (v["changedCompiledBlocks"] == json!(["Block5.Program.pou"])
+                        && v["baselineSha256"] == rows[2]["actualResourceSha256"]
+                        && v["actualResourceSha256"] != v["baselineSha256"]))
                 && v["productionReadback"] == true
                 && v["reopenVerified"] == true
                 && v["first"]["saveObserved"] == true
@@ -129,9 +150,7 @@ fn valid_cases(cases: &Value) -> bool {
                     } else {
                         1183
                     }
-                && ["first", "reopen"]
-                    .iter()
-                    .all(|key| v[*key]["checkNoErrors"] == true && v[*key]["exitCode"] == 0)
+                && ["first", "reopen"].iter().all(|key| clean(&v[*key]))
         })
 }
 pub(crate) fn verified(root: &Path, fingerprint: &str) -> bool {
@@ -149,7 +168,7 @@ pub(crate) fn verified(root: &Path, fingerprint: &str) -> bool {
     else {
         return false;
     };
-    record["version"] == 3
+    record["version"] == 4
         && record["install"] == path.file_name().unwrap().to_string_lossy().as_ref()
         && record["fingerprint"] == fingerprint
         && valid_cases(&record["cases"])
@@ -161,7 +180,7 @@ pub fn record_success(status: &Value, cases: &Value) -> Result<(), String> {
     }
     let path = receipt_path(Path::new(status["root"].as_str().ok_or("安装目录缺失")?))?;
     regular_receipt(&path)?;
-    let data = json!({"version":3,"install":path.file_name().unwrap().to_string_lossy(),"fingerprint":status["editorFingerprint"].as_str().ok_or("缺少安装指纹")?,"cases":cases});
+    let data = json!({"version":4,"install":path.file_name().unwrap().to_string_lossy(),"fingerprint":status["editorFingerprint"].as_str().ok_or("缺少安装指纹")?,"cases":cases});
     let bytes = protect(data.to_string().as_bytes(), true)?;
     let dir = path.parent().ok_or("自检目录缺失")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -245,7 +264,14 @@ fn warning_summary(s: &str) -> Option<u32> {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)^(?:程序检查已完成|program check completed)?[\s,，。.:：]*0\s*(?:个错误|errors?|\(errors\)|error\(s\))[\s,，。.:：]*([0-9]+)\s*(?:个警告|warnings?|warning\(s\))[\s,，。.]*$").unwrap()
     });
-    RE.captures(s.trim())?[1].parse().ok()
+    static LOCALIZED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+        r"^(?:(?:プログラムチェックが完了しました|程式檢查已完成|프로그램\s*체크가\s*완료되었습니다)[。,，.\s]*)?(?:(?:エラー|오류|에러|錯誤)\s*[:：]?\s*0\s*(?:件|個|개)?|0\s*(?:件|個|개)?\s*(?:エラー|오류|에러|錯誤))[\s,，。、.:：]+(?:(?:警告|경고)\s*[:：]?\s*([0-9]+)\s*(?:件|個|개)?|([0-9]+)\s*(?:件|個|개)?\s*(?:警告|경고))[\s,，。.]*$").unwrap()
+    });
+    let c = RE
+        .captures(s.trim())
+        .or_else(|| LOCALIZED.captures(s.trim()))?;
+    c.get(1).or_else(|| c.get(2))?.as_str().parse().ok()
 }
 fn pane_errors(context: bool, summary: Option<&str>) -> Option<u32> {
     if !context {
@@ -486,6 +512,16 @@ impl Desktop {
         let began = Instant::now();
         let require_menu = !verified_menus(root).1.is_empty();
         let mut result = app.inspect(file, sfc, save, rebuild_all, require_menu, log);
+        if result.is_err() && log.get("blockedDialog").is_none() {
+            if let Some(d) = app
+                .dialogs()
+                .into_iter()
+                .find(|d| app.actionable(*d))
+                .or_else(|| app.dialogs().into_iter().next())
+            {
+                app.describe_dialog(d, log);
+            }
+        }
         if let Err(err) = app.close(log) {
             log["cleanup"] = json!(err);
             if result.is_ok() {
@@ -813,10 +849,17 @@ impl App<'_> {
     }
     fn describe_dialog(&self, d: HWND, log: &mut Value) {
         if self.owns(d) {
-            let message = self.message(d);
-            log["blockedDialog"] = json!({"title":text(d).chars().take(120).collect::<String>(),
-                "message":message.chars().take(512).collect::<String>(),
-                "buttonIds":(1..=7).filter(|id|self.button(d,*id).is_ok()).collect::<Vec<_>>()});
+            let children: Vec<_> = self.windows(Some(d)).into_iter().take(48).collect();
+            let controls:Vec<_>=children.iter().enumerate().map(|(i,&child)|{
+                let kind=class(child);
+                let safe_class=match kind.as_str() {"Button"|"Static"|"Edit"|"ComboBox"|"SysListView32"|"SysTreeView32"|"msctls_progress32"=>kind.as_str(),_=>"other"};
+                let parent=unsafe{GetParent(child)};
+                let parent_index=children.iter().position(|&v|v==parent);
+                let caption=matches!(safe_class,"Button"|"Static").then(||crate::compat::safe_text(&text(child)));
+                json!({"index":i,"parent":parent_index,"id":unsafe{GetDlgCtrlID(child)},"class":safe_class,"text":caption})
+            }).collect();
+            log["blockedDialog"] = json!({"title":crate::compat::safe_text(&text(d)),
+                "message":crate::compat::safe_text(&self.message(d)),"controls":controls});
         }
     }
     fn wait_dialog_gone(&self, d: HWND) -> Res<()> {
@@ -846,19 +889,40 @@ impl App<'_> {
         }
         Ok(())
     }
-    fn run_check(&self, h: HWND, dialog: HWND, log: &mut Value) -> Res<()> {
-        let mut checks = vec![];
-        for id in [12001, 12002, 12003, 12004, 12005] {
-            if let Ok(box_) = self.button(dialog, id) {
-                if checked(box_)? {
-                    checks.push(id);
+    fn set_check(&self, dialog: HWND, id: i32, want: bool) -> Res<()> {
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut clicked = false;
+        while Instant::now() < end {
+            if self.dialogs().as_slice() == [dialog] && self.responsive(dialog) {
+                let button = self.button(dialog, id)?;
+                if checked(button)? == want {
+                    return Ok(());
+                }
+                if !clicked && self.responsive(button) {
+                    self.click(dialog, id)?;
+                    clicked = true;
                 }
             }
+            pause(70);
         }
-        if !checks.contains(&12001) {
-            return Err("instruction_check_not_selected");
+        Err("check_option_not_confirmed")
+    }
+    fn run_check(&self, h: HWND, dialog: HWND, log: &mut Value, restore: &mut Vec<i32>) -> Res<()> {
+        for id in 12001..=12005 {
+            if !checked(self.button(dialog, id)?)? {
+                restore.push(id);
+                self.set_check(dialog, id, true)?;
+            }
+        }
+        let mut checks = Vec::new();
+        for id in 12001..=12005 {
+            if !checked(self.button(dialog, id)?)? {
+                return Err("incomplete_check_options");
+            }
+            checks.push(id);
         }
         log["checkOptions"] = json!(checks);
+        log["temporarilyEnabled"] = json!(restore);
         let run = self.button(dialog, 12013)?;
         let capt = norm(&text(run));
         if !["执行", "execute", "実行", "執行", "실행"]
@@ -908,14 +972,18 @@ impl App<'_> {
                     log["warnings"] = json!(count);
                     log["checkSummary"] = json!(s.chars().take(512).collect::<String>());
                 }
+                let warning_text = ["warning", "警告", "경고"].iter().any(|w| s.contains(w));
                 if warnings.is_some()
-                    || s.contains("程序检查已完成") && s.contains("无错误")
-                    || s.contains("プログラムチェックが完了しました")
-                        && s.contains("エラーはありませんでした")
-                    || s.contains("程式檢查已完成") && s.contains("無錯誤")
-                    || s.contains("프로그램 체크가 완료되었습니다")
-                        && s.contains("에러는 없었습니다")
-                    || s.contains("check") && s.contains("complet") && s.contains("no error")
+                    || !warning_text
+                        && (s.contains("程序检查已完成") && s.contains("无错误")
+                            || s.contains("プログラムチェックが完了しました")
+                                && s.contains("エラーはありませんでした")
+                            || s.contains("程式檢查已完成") && s.contains("無錯誤")
+                            || s.contains("프로그램 체크가 완료되었습니다")
+                                && s.contains("에러는 없었습니다")
+                            || s.contains("check")
+                                && s.contains("complet")
+                                && s.contains("no error"))
                 {
                     let id = if self.button(answer, 2).is_ok() { 2 } else { 1 };
                     self.click(answer, id)?;
@@ -934,6 +1002,12 @@ impl App<'_> {
                     "エラーがあり",
                     "個錯誤",
                     "오류가 있",
+                    "エラー",
+                    "警告",
+                    "錯誤",
+                    "경고",
+                    "에러",
+                    "오류",
                 ]
                 .iter()
                 .any(|m| s.contains(m))
@@ -1092,12 +1166,23 @@ impl App<'_> {
             self.select_scope(dialog, 12011, "all_blocks_not_selected")?;
             log["allBlocksSelected"] = json!(true);
         }
-        let result = self.run_check(h, dialog, log);
+        let mut restore = Vec::new();
+        let result = self.run_check(h, dialog, log, &mut restore);
+        let mut restored = true;
+        for id in restore.iter().rev() {
+            if self.set_check(dialog, *id, false).is_err() {
+                restored = false;
+            }
+        }
+        log["checkOptionsRestored"] = json!(restored);
         let cleanup = self.finish_check(dialog, restore_single, log);
         if let Err(e) = cleanup {
             log["checkCleanup"] = json!(e);
         }
         result?;
+        if !restored {
+            return Err("check_option_restore_failed");
+        }
         cleanup?;
         log["checkNoErrors"] = json!(true);
         self.wait_idle(h)?;
@@ -1358,5 +1443,13 @@ fn summary_requires_unambiguous_zero_errors() {
     assert_eq!(warning_summary("0 error(s), 3 warning(s)"), Some(3));
     assert_eq!(warning_summary("10 个错误，2 个警告"), None);
     assert_eq!(warning_summary("2 个警告"), None);
+    for text in [
+        "エラー 0 件、警告 2 件",
+        "0 個錯誤，2 個警告",
+        "오류 0개, 경고 2개",
+    ] {
+        assert_eq!(warning_summary(text), Some(2), "{text}");
+        assert_eq!(warning_summary(&text.replace('0', "10")), None);
+    }
     assert_eq!(norm("转换（&C）"), "转换(c)");
 }

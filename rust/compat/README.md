@@ -1,31 +1,33 @@
-# GX Works2 跨版本编辑器测试
-
-GX Works2 1.635 和 1.615 是目标环境，1.620 是基准环境。测试程序只接受已安装、注册路径一致、文件版本及菜单匹配的编辑器。编辑器验证和直接 DLL 编译分开报告。用户操作见同目录的《使用说明.txt》。
+# GX Works2 跨版本编辑器自检
 
 ## 从自检到编译
 
-beta.2 使用第 3 版自检记录。旧版记录保留，升级后需要使用配套工具重测。完整通过 L、S2、S6、S6B 后，在本机当前用户目录保存与安装根目录、编辑器、组件和语言资源关联的指纹。离线诊断、单项测试和旧报告只供排查。重新连接 MCP 后用 `gx_workspace_status` 查看 `nativeCompile.compileBackend`、`editorReady` 和 `directDllReady`。报告可自行检查后附在 [GitHub Issue](https://github.com/Links2008/gxworks2-mcp/issues/new)。
+main 的 0.2.0-beta.3-dev 内置第 4 版自检与四个固定样本。已发布的 beta.2 使用原来的第 3 版独立自检包，凭据不可互换。已验证环境为 GX Works2 1.620.0.1 简体中文版。其他版本和界面语言需在各自的 Windows 环境验证。
 
-当 `GXWORKS2_COMPILE_BACKEND=auto` 或省略该配置时，服务优先选择已验证的 `direct-dll`，其余通过自检的安装可使用 `isolated-editor`。也可显式指定其中一种。编辑器后端只处理临时副本，转换并检查后再由独立进程重开，最后核对程序流与编译结果。失败时保留失败阶段。编辑器运行时可与现有 GD2 窗口共存，检测到仿真器时拒绝启动。
+保存并关闭 GX Works2 与 GX Simulator2，在可写的主包目录运行以下命令。
 
-自检识别简中、英文、日文、繁中和韩文菜单。已实测 1.620.0.1 简中界面，对于 1.xxx 增量安装，若登记目录、x86 架构、菜单和版本格式均合格，保留的同系列较早 DLL 可参加固定样本自检。报告分别给出组件版本是否一致和编辑器自检资格。直接 DLL 路径仍要求原有完整哈希匹配。每次换补丁都会重新核对指纹。每项均执行生产级读回校验，报告的 `productionReadback`、`changedStreams` 或 `verificationError` 可用于定位拒绝原因。编辑器另存要求可编辑并且 `Project.gd2` 为空的模板。L、S2 和 S6 均可用作测试副本的来源。
+```powershell
+.\gxworks2-mcp.exe compat-test
+```
+
+多套安装可加 `--root "D:\MELSOFT"`，指定包含 GPPW2、DNaviZero 和 Easysocket 的已登记根目录。`--offline` 只检查样本解析和预览。`--case L`、`--case S2`、`--case S6`、`--case S6B` 用于单项复测。单测 S6B 时会先生成本机 S6 基准。单项或离线测试不能签发凭据。
+
+| 样本 | 通过条件 |
+|---|---|
+| L | 替换梯形图源码，确认转换后编译流变化、解码等于预期、独立重开一致 |
+| S2、S6 | 由不同编辑器进程先后编译并保存，检查源码、拓扑、注册与允许变化的数据流，核对两次编译程序段一致，独立重开 |
+| S6B | 用本机 S6 编译流构造测试副本，替换指定 Block5 源码。新结果必须符合源图形与动作、转移条件，并且只有 Block5 的编译片段变化 |
+
+固定样本的输入 SHA-256 始终核对。MAIN.res 的两段变长文本及其后 42 字节头不参与程序段哈希。源码与编译片段的比较允许可解码、同类型且等值的操作数长度差异，指令、步数、图形标记与常量类型不能改变。无法识别的格式仍拒绝。实际编译字节单独用于检查非目标块。检查时临时补齐五个检查选项，读回确认后执行，再恢复原选择。自检要求零错误、零警告和独立重开。
+
+完整通过后在 `%LOCALAPPDATA%\GXWorks2-MCP\editor-v4` 写入绑定当前 Windows 用户和安装指纹的本地记录。请通过 `summary.editorBackendVerified` 核实凭据写入成功。`fullSuitePassed` 仅说明四项工程检查完成。重新连接 MCP 后查看 `gx_workspace_status` 的 `nativeCompile.compileBackend`。修改组件、语言、用户或安装路径后需重测。
+
+默认 `auto` 优先选择完整匹配的简中 `direct-dll`，否则在验证通过时使用 `isolated-editor`。也可用 `GXWORKS2_COMPILE_BACKEND` 显式选用其一。自检不能授权不匹配的 DLL 调用。编译锁使用 Windows 实际本地应用数据目录，不受不同 TEMP 影响。
+
+## 反馈
+
+报告生成在主程序旁。失败时可检查阶段、控件层级与 ID、过滤后的提示词、代码页、MAIN.res 固定头差异及程序块摘要。无法读取头或未生成输出时可能没有差异数据。不要分享 DPAPI 凭据、个人工程或授权资料。请先人工检查 JSON，再用 `feedbackUrl` 打开预填 Issue 并自行决定是否附上报告。程序不自动发送或上传。
 
 ## 构建
 
-在仓库根目录使用 Windows x64 Rust 工具链。下列环境变量只为当前构建进程设置。
-
-```powershell
-$env:RUSTFLAGS='-C target-feature=+crt-static'
-cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path rust/native-host/Cargo.toml --bins
-```
-
-测试包需要 gxworks2-compat.exe、gxworks2-diagnose.exe、使用说明、许可证与独立测试包中的 samples 目录。源码中固定了四个样本的 SHA-256。样本为新建的 FX3U 离线回归工程，清理了复合文件的未分配空间。原始样本随测试 ZIP 分发，不要用生产工程替换。若另行生成样本，需在测试分支核对 ID、历史记录、编译标记、程序流以及预期动作和条件，并重新运行解压包验收。
-
-## 试验设计
-
-- 每个用例使用独立临时目录、非输入桌面、受控作业对象及两个独立编辑器进程。所有命令按进程和桌面归属限制，不使用全局键盘和鼠标。若检测到已有 GD2 或模拟器则不启动测试。出现不识别的对话框时停止相应用例。
-- L 从固定梯形图样本生成修改后的源码。要求保存后 MAIN.res 变化，指令精确回读并独立重开。
-- S2、S6 是预编译对照工程。比较全部程序块、拓扑、任务顺序、编译资源及重开检查，不把请求重新编译视为已证明重新生成。
-- S6B 在经核对的 S6 临时副本中只替换 Block5 的动作和条件源码及对应历史记录，保留旧编译结果，标记该块待转换。先证明编译资源与预期不同，执行目标编辑器转换，在执行全块检查及保存后验证源码、任务顺序和编译资源。最后将保存结果复制给另一进程重新打开并复查。该路径只接受内置固定样本，不提供任意文件写入入口。
-- 各版本编译资源可能存在差异。若报告 compiled_resource_changed，需要对比该版本原生生成的独立基准，不能直接判为运行错误，也不能自动放行。任何测试报告均不能变更内置原生桥指纹配置。
-- 报告只包含受控字段。没有完整项目路径、源码、用户文件和安装根目录。安装组件散列用于区分语言包和补丁。退出警告 28379 独立记录。
+主程序与独立入口共用 `rust/native-host/src/compat.rs`。`rust/compat/samples` 下四份合成 GXW 来自已发布的 beta.2 自检包，编译时嵌入。可运行 `cargo run --locked --manifest-path rust/server/Cargo.toml -- compat-test --offline`。正式打包会用解压后的主程序验证内置离线样本。需要独立入口时构建 `rust/native-host/Cargo.toml` 的 `gxworks2-compat` 二进制即可，无需外置样本。

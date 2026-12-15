@@ -106,6 +106,10 @@ impl ServerHandler for Server {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("compat-test")) {
+        return gx_native_host::compat::run(std::env::args().skip(2));
+    }
     let transport = std::env::var("GXWORKS2_MCP_TRANSPORT").unwrap_or_else(|_| "stdio".into());
     match transport.as_str() {
         "stdio" => Server::new()?

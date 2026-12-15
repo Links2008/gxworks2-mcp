@@ -205,10 +205,29 @@ fn disappeared(path: &Path) -> bool {
         }
     }
 }
+fn native_timeout() -> Result<u64> {
+    let seconds = match env::var("GXWORKS2_NATIVE_TIMEOUT_SECS") {
+        Ok(v) => v
+            .parse::<u64>()
+            .ok()
+            .filter(|s| (5..=300).contains(s))
+            .ok_or("GXWORKS2_NATIVE_TIMEOUT_SECS 应为 5 至 300 秒")?,
+        Err(env::VarError::NotPresent) => 60,
+        Err(_) => return Err("原生编译超时配置编码无效".into()),
+    };
+    Ok(seconds)
+}
+
 pub(crate) fn compiler_lock() -> Result<fs::File> {
+    #[cfg(windows)]
+    let home = shell_folder(0x1c).ok_or("无法确认当前用户的编译锁目录")?;
+    #[cfg(not(windows))]
+    let home = env::temp_dir();
+    let dir = home.join("GXWorks2-MCP");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建编译锁目录失败 {e}"))?;
     acquire_lock(
-        &env::temp_dir().join("gxworks2-mcp-native1620.lock"),
-        Duration::from_secs(20),
+        &dir.join("native-compile.lock"),
+        Duration::from_secs(native_timeout()?),
     )
 }
 fn acquire_lock(lock_path: &Path, timeout: Duration) -> Result<fs::File> {
@@ -266,15 +285,7 @@ fn child_job(child: &std::process::Child) -> Result<std::os::windows::io::OwnedH
     }
 }
 pub fn call(root: &Path, request: &Value) -> Result<Value> {
-    let seconds = match env::var("GXWORKS2_NATIVE_TIMEOUT_SECS") {
-        Ok(v) => v
-            .parse::<u64>()
-            .ok()
-            .filter(|s| (5..=300).contains(s))
-            .ok_or("GXWORKS2_NATIVE_TIMEOUT_SECS 应为 5 至 300 秒")?,
-        Err(env::VarError::NotPresent) => 60,
-        Err(_) => return Err("原生编译超时配置编码无效".into()),
-    };
+    let seconds = native_timeout()?;
     let status = preflight(root.to_str().ok_or("安装路径无效")?);
     if status["profileDirectoryMatches"] == false {
         return Err(PROFILE_MISMATCH.into());

@@ -238,6 +238,28 @@ fn incremental_editor_candidates_exclude_newer_and_unknown_dependencies() {
     assert!(!patch_component(Some("1.635"), &json!("0.620.0.1")));
     assert!(!patch_component(None, &Value::Null));
 }
+#[cfg(windows)]
+fn language_settings() -> (Option<u32>, Option<u32>, Option<u32>) {
+    let app = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\MITSUBISHI\SWnDN-GPPW2\App")
+        .ok();
+    let read = |key: &str| app.as_ref().and_then(|k| k.get_value::<u32, _>(key).ok());
+    (read("CodePage"), read("ProjectCodePage"), read("LocaleID"))
+}
+#[cfg(not(windows))]
+fn language_settings() -> (Option<u32>, Option<u32>, Option<u32>) {
+    (None, None, None)
+}
+fn direct_language(ui: Option<u32>, project: Option<u32>, locale: Option<u32>) -> bool {
+    (ui, project, locale) == (Some(936), Some(936), Some(2052))
+}
+#[test]
+fn direct_compiler_rejects_unknown_or_foreign_language() {
+    assert!(direct_language(Some(936), Some(936), Some(2052)));
+    assert!(!direct_language(Some(932), Some(936), Some(2052)));
+    assert!(!direct_language(Some(936), Some(950), Some(2052)));
+    assert!(!direct_language(Some(936), Some(936), None));
+}
 fn scan(root: &Path) -> Value {
     let reference = &PROFILES[0];
     let mut libraries:Vec<_>=reference.libs.iter().map(|library|{
@@ -258,13 +280,19 @@ fn scan(root: &Path) -> Value {
         .iter()
         .map(|l| l["actualSha256"].as_str().unwrap_or(""))
         .collect();
-    let profile = matched(&hashes);
+    // Multi-language installations often carry all five resource DLLs.
+    let (ui_page, project_page, locale) = language_settings();
+    let chinese = direct_language(ui_page, project_page, locale);
+    let profile = matched(&hashes).filter(|_| chinese);
     if let Some(profile) = profile {
         for (row, lib) in libraries.iter_mut().zip(profile.libs) {
             row["expectedSha256"] = json!(lib.sha256);
             row["status"] = json!("match");
         }
     }
+    // The 936 resource is mandatory only for direct DLL calls. The editor
+    // has independent per-language menu verification.
+    let components = &libraries[..4];
     let observed = libraries[1]["fileVersion"].as_str();
     let family = observed.and_then(family_of).unwrap_or("unknown");
     let editor = root.join("GPPW2/GD2.exe");
@@ -276,8 +304,8 @@ fn scan(root: &Path) -> Value {
     let consistent = observed.is_some()
         && editor_hash.is_some()
         && editor_version.as_deref().and_then(family_of) == Some(family)
-        && libraries.iter().all(|v| v["architecture"] == "x86")
-        && libraries
+        && components.iter().all(|v| v["architecture"] == "x86")
+        && components
             .iter()
             .skip(1)
             .all(|v| v["fileVersion"].as_str().and_then(family_of) == Some(family));
@@ -292,8 +320,8 @@ fn scan(root: &Path) -> Value {
     // Only the fixed editor self-test may run on incremental installations.
     // The direct compiler remains gated by the exact library hashes.
     let compatible_patch = editor_hash.is_some()
-        && libraries.iter().all(|v| v["architecture"] == "x86")
-        && libraries
+        && components.iter().all(|v| v["architecture"] == "x86")
+        && components
             .iter()
             .skip(1)
             .all(|v| patch_component(editor_family, &v["fileVersion"]));
@@ -337,7 +365,10 @@ fn scan(root: &Path) -> Value {
     let fingerprints: Vec<_> = libraries.iter().map(|row| &row["actualSha256"]).collect();
     let fingerprint = gxw_reader::project::sha(
         json!([
-            "editor-v3",
+            "editor-v4",
+            ui_page,
+            project_page,
+            locale,
             editor_hash,
             editor_version,
             fingerprints,
@@ -362,7 +393,7 @@ fn scan(root: &Path) -> Value {
     };
     json!({"root":root,"verifiedProfile":profile.unwrap_or(reference).workspace_version,"detectedVersion":observed,
         "family":family,"matchedProfile":profile.map(|p|p.id),
-        "editorVersion":editor_version,"editorSha256":editor_hash,"registered":registered,"editorProfile":probe,
+        "uiCodePage":ui_page,"projectCodePage":project_page,"localeId":locale,"directLanguageMatched":chinese,"editorVersion":editor_version,"editorSha256":editor_hash,"registered":registered,"editorProfile":probe,
         "componentsConsistent":consistent,"editorFamily":editor_family,"incrementalEditorCandidate":!consistent && compatible_patch,"editorTestEligible":eligible,"mode":mode,
         "editorFingerprint":fingerprint,"verifiedMenuCodePages":menus,"menuVerified":!menus.is_empty(),
         "unverifiedMenuCodePages":skipped,"editorReady":editor_ready,"directDllReady":ready,"profileDirectoryMatches":profile_dir_matches,
@@ -519,7 +550,10 @@ mod tests {
     fn rejects_mixed_or_incomplete_fingerprints() {
         let mut hashes = PROFILES[0].libs.map(|l| l.sha256);
         assert!(matched(&hashes).is_some());
-        assert!(matched(&hashes[..3]).is_none());
+        assert!(matched(&hashes[..4]).is_none());
+        let mut foreign = hashes;
+        foreign[4] = "different-resource";
+        assert!(matched(&foreign).is_none());
         hashes.swap(1, 2);
         assert!(matched(&hashes).is_none());
         assert!(architecture(b"MZ").is_none());

@@ -2,11 +2,32 @@
 
 在 Codex 等 MCP 客户端里读取和修改三菱 GXW 工程。Rust Windows 便携版支持梯形图原生编译、已有 SFC 定向修改、Q 系列 ST 读回和 GX Simulator2 验收。
 
-**[下载 Rust 0.2.0-beta.2 预览版 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-MCP-Rust-0.2.0-beta.2-Windows-x64.zip)** · [升级点与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.2) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [从源码构建](rust/README.md#从源码测试与打包)
+## 先选版本
 
-**[下载 beta.2 配套兼容性自检包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip)** · [测试方法与报告说明](rust/compat/README.md)
+**[下载已发布的 beta.2 便携包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-MCP-Rust-0.2.0-beta.2-Windows-x64.zip)** · [beta.2 配套自检包](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.2/GXWorks2-Compatibility-Test-0.2.0-beta.2-Windows-x64.zip) · [发布说明与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.2) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4)
 
-**已验证环境为 GX Works2 1.620.0.1 简体中文版。** beta.2 支持 2–6 块存量 SFC 的定向维护与分块校验，支持内置模拟器特殊 D 寄存器读回和实时诊断。真实 Windows 锁屏、1.615、1.635、MX 和实体 PLC 仍待验证。隔离编辑器需重新完成第 3 版四项自检，测试通过不会启用未验证的直接 DLL 接口。
+**main 正在开发 beta.3，尚未发布。** 上面的 beta.2 仍使用单独的第 3 版自检包。下面的内置命令适用于[从 main 构建](rust/README.md#从源码测试与打包)的 0.2.0-beta.3-dev。两版的自检凭据分开保存。
+
+## beta.3 开发版如何接入
+
+| 需要做什么 | 使用路径 | 核验方式 |
+|---|---|---|
+| 离线读取、分析和预览 | 无需启动 GX Works2 | 只处理能识别的 CPU、程序格式和图形。可读不代表可写 |
+| 编译与另存 | 已匹配简中组件使用 `direct-dll`。其他合格安装通过本机四项自检后使用 `isolated-editor` | `gx_workspace_status` 中的 `nativeCompile.compileBackend` 显示实际路径 |
+| 仿真验证 | 默认 `builtin` 仅限已核验的 1.620 引擎。已安装 32 位 MX Component 可显式设置 `GXWORKS2_SIMULATOR_BACKEND=mx` | 核对注册安装、仿真窗口与开关，再用 `M8000` 读回确认。不会自动切换后端 |
+| 暂时不能编译 | `gx_build_ladder` 显式传 `compile_native=false`，另存待转换的 FX3U 单 MAIN 源码副本 | 在目标 GX Works2 中转换、检查和保存。此方式不覆盖任意 SFC 编辑 |
+
+### 在用户电脑上自检
+
+先保存并关闭 GX Works2 与模拟器，在解压目录打开 PowerShell。固定的四个测试样本已经嵌入程序。
+
+```powershell
+.\gxworks2-mcp.exe compat-test
+```
+
+看到 `summary.editorBackendVerified=true` 后，使用同一个 Windows 用户重启 MCP。只想验证离线解析可加 `--offline`。如有失败，请先检查本地生成的 `GX-compat-*.json`，再使用其中的 `feedbackUrl` 打开预填 Issue。工具不会上传报告或工程。[自检原理、参数与反馈](rust/compat/README.md)
+
+本机实测环境为 **GX Works2 1.620.0.1 简体中文版**。1.615、1.635M、其他界面语言、真实 MX 会话、锁屏及实体 PLC 仍需分别验证。安装版本号本身不能证明兼容。
 
 **升级提醒**　alpha.4 和早期本地候选包生成的单 MAIN 工程可能出现 32 位常量截断。即使编译成功，也请在 GX Works2 中与原始 IL 逐项核对。beta.1 修复了常量和扩展 M 触点编码，支持单 MAIN 步进梯形图、并行汇合与设备注释。[查看用法与限制](rust/README.md)
 

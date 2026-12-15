@@ -605,6 +605,8 @@ fn check_loopback_status(fx: bool) {
         assert_eq!(result["verified"]["state"], "STOP");
     } else {
         assert_eq!(result["verified"]["sm0"], 0, "{result}");
+        assert_eq!(result["verified"]["device"], "SM0");
+        assert_eq!(result["verified"]["value"], 0);
         assert_eq!(result["verified"]["state"], "unknown");
     }
     assert!(!file.exists());

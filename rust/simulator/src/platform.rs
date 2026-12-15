@@ -30,8 +30,10 @@ const MANAGER: &str = "40cc359b6f6d7fdd05ddf89a2d31534244350fea8c882742feeebf012
 struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
-        unsafe {
-            CloseHandle(self.0);
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                CloseHandle(self.0);
+            }
         }
     }
 }
@@ -83,7 +85,21 @@ fn verified(path: &Path, expected: &str) -> Result<()> {
     }
     Ok(())
 }
+fn component(path: &Path, expected: &str, mx: bool) -> Result<()> {
+    if !mx {
+        return verified(path, expected);
+    }
+    // Only the official COM path may use another build. The caller also
+    // checks the registered directory and the live process/window owners.
+    use std::os::windows::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() == 0 || meta.file_attributes() & 0x400 != 0 {
+        return Err("模拟器组件路径或类型无效".into());
+    }
+    Ok(())
+}
 pub struct Engine {
+    pub(crate) mx: bool,
     pub pid: u32,
     handle: Handle,
     pub path: PathBuf,
@@ -95,7 +111,7 @@ impl Engine {
         if expected != self.path {
             return Err("GX Works2 工程和虚拟 CPU 属于不同安装".into());
         }
-        panel(self)?;
+        switches(&panel(self)?)?;
         Ok(())
     }
     pub fn check(&self) -> Result<()> {
@@ -118,7 +134,8 @@ impl Engine {
         if !registered_engine(&path) {
             return Err("虚拟 CPU 路径不属于已登记的 GX Works2 安装".into());
         }
-        verified(&path, ENGINE)?;
+        let mx = Session::use_mx()?;
+        component(&path, ENGINE, mx)?;
         if !path.ends_with(
             Path::new("GX Simulator2")
                 .join("FXCPU")
@@ -128,6 +145,7 @@ impl Engine {
         }
         Ok(Some(Self {
             pid: ids[0],
+            mx,
             handle: h,
             path,
         }))
@@ -199,12 +217,13 @@ fn registered_engine(actual: &Path) -> bool {
                 continue;
             };
             for dir in [PathBuf::from(&root), PathBuf::from(root).join("GPPW2")] {
-                if dir
-                    .join("GX Simulator2/FXCPU/FXSimRun2.exe")
-                    .canonicalize()
-                    .ok()
-                    .as_ref()
-                    == Some(&actual)
+                if dir.is_absolute()
+                    && dir
+                        .join("GX Simulator2/FXCPU/FXSimRun2.exe")
+                        .canonicalize()
+                        .ok()
+                        .as_ref()
+                        == Some(&actual)
                 {
                     return true;
                 }
@@ -270,7 +289,93 @@ fn message(w: &Window, msg: u32, wp: usize, lp: isize) -> Result<usize> {
     }
     Ok(result)
 }
+fn simulation_label(caption: &str) -> bool {
+    let name = caption
+        .split('\t')
+        .next()
+        .unwrap_or("")
+        .replace(['&', ' ', '　'], "")
+        .to_lowercase();
+    matches!(
+        name.trim_end_matches("(s)"),
+        "start/stopsimulation"
+            | "模拟开始/停止"
+            | "シミュレーション開始/停止"
+            | "시뮬레이션시작/정지"
+            | "開始/停止模擬"
+    )
+}
+fn simulation_menu(frame: &Window) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::FreeLibrary, System::LibraryLoader::*, UI::WindowsAndMessaging::*,
+    };
+    let Ok((_, exe)) = image(frame.pid) else {
+        return false;
+    };
+    let Some(folder) = exe.parent() else {
+        return false;
+    };
+    let lang = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\MITSUBISHI\SWnDN-GPPW2\App")
+        .ok()
+        .and_then(|k| k.get_value::<u32, _>("CodePage").ok());
+    let Some(code @ (936 | 950 | 932 | 949 | 1252)) = lang else {
+        return false;
+    };
+    let path: Vec<u16> = folder
+        .join(format!("GD2_RC_{code}.dll"))
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        // Some GX Works2 frames use an MFC command bar instead of an HMENU.
+        // Inspect only the language resource beside this registered editor.
+        let dll = LoadLibraryExW(
+            path.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        );
+        if dll.is_null() {
+            return false;
+        }
+        let menu = LoadMenuW(dll, 128usize as *const u16);
+        let found = simulation_menu_items(menu);
+        if !menu.is_null() {
+            DestroyMenu(menu);
+        }
+        FreeLibrary(dll);
+        found
+    }
+}
+fn simulation_menu_items(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        if menu.is_null() {
+            return false;
+        }
+        for i in 0..GetMenuItemCount(menu) {
+            let sub = GetSubMenu(menu, i);
+            if sub.is_null() {
+                continue;
+            }
+            for j in 0..GetMenuItemCount(sub) {
+                if GetMenuItemID(sub, j) != 1677 {
+                    continue;
+                }
+                let mut buf = [0u16; 256];
+                GetMenuStringW(sub, j as u32, buf.as_mut_ptr(), 256, MF_BYPOSITION);
+                return simulation_label(&utf16(&buf));
+            }
+        }
+        false
+    }
+}
 fn command(w: &Window, id: usize) -> Result<()> {
+    if id == 1677 && !simulation_menu(w) {
+        return Err("无法核验 GX Works2 当前模拟开始/停止菜单，未发送命令".into());
+    }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(w.h, &mut pid) };
     if pid != w.pid || unsafe { PostMessageW(w.h, 0x111, id, 0) } == 0 {
@@ -292,12 +397,23 @@ fn frame() -> Result<(Window, PathBuf)> {
         return Err("请先打开要仿真的 GXW 工程".into());
     }
     let (_, exe) = image(w.pid)?;
-    verified(&exe, GD2)?;
+    let mx = Session::use_mx()?;
+    component(&exe, GD2, mx)?;
     let engine = exe
         .parent()
         .ok_or("GX 安装路径无效")?
         .join("GX Simulator2/FXCPU/FXSimRun2.exe");
-    verified(&engine, ENGINE)?;
+    if !registered_engine(&engine) {
+        return Err("编辑器和仿真器不属于已登记安装".into());
+    }
+    component(&engine, ENGINE, mx)?;
+    component(
+        &exe.parent()
+            .unwrap()
+            .join("GX Simulator2/Common/SimManager.exe"),
+        MANAGER,
+        mx,
+    )?;
     Ok((w, engine))
 }
 fn panel(engine: &Engine) -> Result<Window> {
@@ -314,7 +430,7 @@ fn panel(engine: &Engine) -> Result<Window> {
     {
         if let Ok((_, p)) = image(w.pid) {
             if p == manager {
-                verified(&p, MANAGER)?;
+                component(&p, MANAGER, engine.mx)?;
                 views.push(w)
             }
         }
@@ -355,6 +471,22 @@ fn switch(mode: &(Window, Window)) -> Result<&'static str> {
         _ => "unknown",
     })
 }
+pub(crate) fn verify_mx_session(mx: &mut crate::mx::Mx) -> Result<()> {
+    mx.ensure_instance()?;
+    let state = switch(&switches(&panel(mx.engine())?)?)?;
+    if !agrees(state, mx.read("M8000")?) {
+        return Err("GX Simulator2 面板开关与 MX 的 M8000 读回不一致".into());
+    }
+    mx.ensure_instance()
+}
+fn agrees(state: &str, raw: i32) -> bool {
+    matches!((state, raw), ("run", 1) | ("stop", 0))
+}
+#[test]
+fn mx_must_confirm_the_simulated_switch() {
+    assert!(agrees("run", 1) && agrees("stop", 0));
+    assert!(!agrees("unknown", 0) && !agrees("run", 0) && !agrees("stop", 1) && !agrees("run", 2));
+}
 fn status_mx(mx: &mut Session) -> Result<Value> {
     mx.ensure_instance()?;
     let p = panel(mx.engine())?;
@@ -365,7 +497,7 @@ fn status_mx(mx: &mut Session) -> Result<Value> {
     }
     mx.ensure_instance()?;
     Ok(
-        json!({"ok":true,"active":true,"pid":mx.pid(),"engine":mx.engine().path,"cpuSwitch":mode,"runState":if raw==1{"run"}else{"stop"},"engineSha256":ENGINE,"physicalPlc":false}),
+        json!({"ok":true,"active":true,"pid":mx.pid(),"engine":mx.engine().path,"cpuSwitch":mode,"runState":if raw==1{"run"}else{"stop"},"engineSha256":if mx.engine().mx{None}else{Some(ENGINE)},"backend":if mx.engine().mx{"mx"}else{"builtin"},"physicalPlc":false}),
     )
 }
 
@@ -381,29 +513,36 @@ pub(crate) fn installation_status(root: Option<&str>) -> Value {
     let backend = std::env::var("GXWORKS2_SIMULATOR_BACKEND").unwrap_or_else(|_| "builtin".into());
     let files = (|| {
         let root = PathBuf::from(root.ok_or("未发现 GX Works2 安装根目录")?);
+        if !root.is_absolute() {
+            return Err("安装根目录须为绝对路径".into());
+        }
         let folder = if root.join("GD2.exe").is_file() {
             root
         } else {
             root.join("GPPW2")
         };
+        let mx = Session::use_mx()?;
+        if !registered_engine(&folder.join("GX Simulator2/FXCPU/FXSimRun2.exe")) {
+            return Err("安装目录未登记".into());
+        }
         for (relative, hash) in [
             ("GD2.exe", GD2),
             ("GX Simulator2/FXCPU/FXSimRun2.exe", ENGINE),
             ("GX Simulator2/Common/SimManager.exe", MANAGER),
         ] {
-            verified(&folder.join(relative), hash)?;
+            component(&folder.join(relative), hash, mx)?;
         }
         Ok::<_, String>(())
     })();
     let suggestion = match (files.is_ok(), backend.as_str(), mx_registered) {
         (false, _, _) => "当前可使用离线读取和预览。仿真需要已验收的 GX Works2 引擎。",
         (true, "mx", false) => {
-            "可切换 GXWORKS2_SIMULATOR_BACKEND=builtin，或安装 32 位 MX Component。"
+            "MX 后端需要已登记的 32 位 MX Component。内置后端仅支持已核验的引擎版本。"
         }
         (true, "mx" | "builtin", _) => "启动虚拟 CPU 后通过 gx_simulator_status 核对会话。",
         _ => "将 GXWORKS2_SIMULATOR_BACKEND 设置为 builtin 或 mx。",
     };
-    json!({"backend":backend,"engineVerified":files.is_ok(),"engineError":files.err(),
+    json!({"backend":backend,"engineVerified":files.is_ok() && backend=="builtin","registeredComponents":files.is_ok(),"mxSessionVerified":false,"engineError":files.err(),
         "mxRegistered32Bit":mx_registered,"suggestion":suggestion})
 }
 
@@ -447,6 +586,19 @@ fn dialogs(owner: u32) -> Vec<Window> {
         .filter(|w| w.visible && w.pid == owner && w.kind == "#32770")
         .collect()
 }
+fn transfer_title(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().replace([' ', '　'], "").as_str(),
+        "plc写入"
+            | "plc寫入"
+            | "plc書込"
+            | "plc書込み"
+            | "plc書き込み"
+            | "plc쓰기"
+            | "writetoplc"
+            | "plcwrite"
+    )
+}
 fn transfer_complete(log: &str) -> Result<bool> {
     let mut finished = false;
     let mut completed = false;
@@ -456,18 +608,43 @@ fn transfer_complete(log: &str) -> Result<bool> {
         };
         let name = name.trim().to_lowercase();
         let status = status.trim().to_lowercase();
-        if ["错误", "失败", "error", "failed", "failure"]
-            .iter()
-            .any(|s| status.starts_with(s))
+        if [
+            "错误",
+            "失败",
+            "error",
+            "failed",
+            "failure",
+            "エラー",
+            "失敗",
+            "錯誤",
+            "오류",
+            "실패",
+            "에러",
+            "异常",
+            "異常",
+            "중단",
+        ]
+        .iter()
+        .any(|s| status.starts_with(s))
         {
             return Err(format!("仿真传输失败：{row}"));
         }
         completed |= matches!(
             status.as_str(),
-            "完成" | "completed" | "complete" | "successfully completed"
+            "完成"
+                | "完了"
+                | "正常終了"
+                | "완료"
+                | "정상 완료"
+                | "completed"
+                | "complete"
+                | "successfully completed"
         );
-        finished |= matches!(name.as_str(), "plc写入" | "write to plc" | "plc write")
-            && matches!(status.as_str(), "结束" | "end" | "finished" | "completed");
+        finished |= transfer_title(&name)
+            && matches!(
+                status.as_str(),
+                "结束" | "結束" | "終了" | "종료" | "end" | "finished" | "completed"
+            );
     }
     Ok(completed && finished)
 }
@@ -492,6 +669,8 @@ fn monitoring(frame: &Window) -> bool {
                     mode.starts_with("监视")
                         || mode.starts_with("monitor")
                         || mode.starts_with("監視")
+                        || mode.starts_with("モニタ")
+                        || mode.starts_with("모니터")
                 })
         })
 }
@@ -520,11 +699,18 @@ pub fn start() -> Result<Value> {
             // final virtual transfer report. Observe only and wait for it to close.
             if matches!(
                 dlg.title.as_str(),
-                "进度状态" | "Progress Status" | "Progress"
+                "进度状态"
+                    | "進度狀態"
+                    | "進捗状況"
+                    | "進捗状態"
+                    | "진행 상태"
+                    | "진행상태"
+                    | "Progress Status"
+                    | "Progress"
             ) {
                 continue;
             }
-            if !matches!(dlg.title.as_str(), "PLC写入" | "Write to PLC" | "PLC Write") {
+            if !transfer_title(&dlg.title) {
                 return Err(format!("仿真启动出现未知对话框：{}", dlg.title));
             }
             if acknowledged == Some(dlg.h) {
@@ -578,7 +764,14 @@ pub fn stop() -> Result<Value> {
     if e.path != expected || !dialogs(w.pid).is_empty() {
         return Err("保留当前工程/对话框，无法确认仿真停止目标".into());
     }
-    panel(&e)?;
+    switches(&panel(&e)?)?;
+    if e.mx {
+        let mut mx = Session::connect(Engine::require()?, false)?;
+        if mx.pid() != e.pid {
+            return Err("虚拟 CPU 实例已改变".into());
+        }
+        status_mx(&mut mx)?;
+    }
     if !monitoring(&w) {
         return Err("工程未处于仿真监视".into());
     }
@@ -591,4 +784,39 @@ pub fn stop() -> Result<Value> {
         return Err("模拟器实例已改变".into());
     }
     Ok(json!({"ok":true,"active":false,"physicalPlc":false}))
+}
+
+#[test]
+fn localized_transfer_requires_both_rows_and_denies_errors() {
+    for (done, end, err) in [
+        ("程式: 完成", "PLC寫入: 結束", "錯誤"),
+        ("プログラム: 完了", "PLC書込: 終了", "エラー"),
+        ("프로그램: 완료", "PLC 쓰기: 종료", "실패"),
+    ] {
+        assert!(transfer_complete(&format!("{done}\n{end}")).unwrap());
+        assert!(!transfer_complete(end).unwrap());
+        assert!(transfer_complete(&format!("{done}\nx: {err}\n{end}")).is_err());
+    }
+}
+#[test]
+fn only_com_permits_different_component_digest() {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f.path(), b"test version").unwrap();
+    assert!(component(f.path(), ENGINE, false).is_err());
+    assert!(component(f.path(), ENGINE, true).is_ok());
+    assert!(!registered_engine(f.path()));
+}
+
+#[test]
+fn simulator_menu_must_be_the_offline_toggle() {
+    for label in [
+        "&Start/Stop Simulation",
+        "模拟开始/停止(&S)",
+        "シミュレーション開始/停止(&S)",
+        "시뮬레이션 시작/정지(&S)",
+        "開始/停止模擬(&S)",
+    ] {
+        assert!(simulation_label(label));
+    }
+    assert!(!simulation_label("Write to PLC"));
 }
