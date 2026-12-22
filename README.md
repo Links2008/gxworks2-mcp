@@ -37,7 +37,7 @@ irm https://raw.githubusercontent.com/Links2008/gxworks2-mcp/main/install.ps1 -O
 
 ### 方式三：手动下载便携 ZIP / 网页配置生成器
 
-- **[下载 Rust 0.2.0-beta.3 便携包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/download/rust-v0.2.0-beta.3/GXWorks2-MCP-Rust-0.2.0-beta.3-Windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.2.0-beta.3) · [稳定版 0.1.4](https://github.com/Links2008/gxworks2-mcp/releases/tag/rust-v0.1.4) · [离线安装向导页](docs/site/index.html)
+- **[下载 v1.0 便携包 · Windows x64](https://github.com/Links2008/gxworks2-mcp/releases/tag/v1.0)** · [发布说明与历史版本](https://github.com/Links2008/gxworks2-mcp/releases) · [离线安装向导页](docs/site/index.html)
 - 将 ZIP 完整解压到新目录并保留全部 4 个 `.exe` 程序，运行 `.\gxworks2-mcp.exe --version` 或 `.\gxworks2-mcp.exe compat-test --offline` 验证。
 
 > 💡 如果这个开源项目对你的工控开发有所帮助，欢迎顺手点击页面右上角给原作者点一颗 ⭐ Star，你的支持是持续迭代与适配更多 GX Works2 版本的动力！

@@ -1,5 +1,25 @@
 # 更新记录
 
+## v1.0（2026-12-22）
+
+首个正式生产级大版本，完成 32 位与实体连接缺陷加固、生产安全门禁三件套、HTML 验收报告与零门槛安装闭环。
+
+### 生产级新功能
+- **生产静态安全门禁（`gx_safety_audit`）**：基于逻辑条件 AST 检测双字/位组隐式写重叠、正反转/升降互斥输出常闭互锁（防并联旁路绕过）、急停全路径串联覆盖、孤儿 `SET` 锁存与 STL 死步、未注释物理 I/O。
+- **电气 I/O 点表核验（`gx_io_table_check`）**：支持中英文表头及 UTF-8 BOM CSV，与 GXW 工程及注释表双向核对漏登物理 X/Y、方向冲突、注释不一致与超过 32 半角/16 全角显示宽度告警，生成 `suggestedDeviceComments`。
+- **防篡改基线比对（`gx_baseline_drift`）**：对比受控基线与现场回读 GXW，分级告警新增 `M8000` 旁路、删减常闭互锁、新增物理输出与私改定时/计数器预设值。
+- **可打印 HTML 调试验收报告**：`gx_handover_export` 新增零依赖独立 `验收交付报告.html`（含安全门禁、I/O 清单、置复位表与 SAT 签字栏），`gx_handover_verify` 同时向后兼容旧版 10 文件与新版 11 文件交接包。
+
+### 缺陷修复与安全加固
+- **远程 RUN 默认防清零**：修复 MC 3E 帧远程 RUN（`0x1001`）默认 `Clear Mode = 1` 导致清零普通软元件的风险，改为默认 `0`（不清除）并支持经一次性人工授权绑定的显式 `clear_mode`（`none` / `non_latch` / `all`）。
+- **32 位指令与常量完善**：补齐 `fx.rs` 中 `DDRVIP` / `DDRVAP` / `DPLSYP` / `DPLSRP` / `DPLSVP` / `DZRNP` / `DHSCSP` 等 32 位脉冲后缀指令识别；修正 `tokens.rs` 对 `0xe9` 紧凑编码的有符号解析；修正 `serial.rs` 参数校验提示文案。
+- **MX Component 32 位仿真加固**：`CoCreateInstance` 放宽为 `CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER` 兼容进程外注册；覆写 `Backend::read_pair` 采用 `high -> low -> high` 一致性重读防跨进程 32 位双字进位撕裂。
+
+### 安装体验与工程化
+- 新增 CLI `--version` / `--help`，防止误运行进入 stdio 阻塞。
+- 新增 AI 自动安装指南（`docs/install.md`）、PowerShell 一键安装脚本（`install.ps1`）、静态交互式配置向导页（`docs/site/index.html`）、Windows 离线 Rust CI 与跨版本兼容打卡 Issue 模板。
+- 在 AI 安装、一键脚本、首次 4/4 自检通过与首次状态连接中接入一次性的中英文自适应 Star 引导（本地 `.star-prompted` 原子防重，绝不污染 MCP `stdio` 协议）。
+
 ## Rust 0.2.0-beta.3（2026-12-15，预发布）
 
 已验证环境为 GX Works2 1.620.0.1 简体中文版。其他版本和界面语言、MX 实际连接、真实锁屏与实体 PLC 仍待验证。
