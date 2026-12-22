@@ -1,0 +1,35 @@
+name: GX Works2 跨版本兼容实测打卡 / 反馈
+description: 提交 compat-test 自检通过打卡或跨版本（1.615 / 1.635M / 多语言 / MX）失败反馈
+title: "[兼容实测] GX Works2 "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢协助完善 GX Works2 多版本兼容矩阵！
+        **隐私提醒**：请仅提交脱敏后的 `GX-compat-*.json`，不要上传个人/客户 `.gxw` 工程、授权信息或 DPAPI 凭据。
+  - type: input
+    id: gx_version
+    attributes:
+      label: GX Works2 版本号与界面语言
+      placeholder: 例如：1.635M 简体中文 / 1.615 English / 1.620.0.1 繁体中文
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: compat-test 实测结果
+      options:
+        - "4/4 全部通过（打卡报平安）"
+        - "部分通过 / 某项失败"
+        - "离线通过，编辑器未识别"
+        - "MX Component 仿真后端实测"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: 脱敏报告摘要或现象描述
+      description: 可粘贴 GX-compat-*.json 的关键字段（如 summary、cases、feedbackUrl）或直接拖入 JSON 文件。
+    validations:
+      required: true

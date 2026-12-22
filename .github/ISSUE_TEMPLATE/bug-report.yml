@@ -1,0 +1,19 @@
+name: Bug 报告
+description: 反馈程序缺陷、编码/解码异常或安全门禁误报
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 版本与环境
+      placeholder: 例如：Rust 0.2.0-beta.3 / Windows 11 x64 / GX Works2 1.620.0.1
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤与预期/实际结果
+      description: 请勿上传包含商业机密的客户工程，建议提供最小合成 IL 或脱敏日志。
+    validations:
+      required: true

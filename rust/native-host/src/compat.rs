@@ -710,7 +710,51 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::er
         result["feedbackUrl"].as_str().unwrap_or_default()
     );
     println!("已生成 {}，请只回传该 JSON 文件。", report.display());
+    if passed == CASES.len() && menus && only.is_none() {
+        maybe_print_first_star_prompt();
+    }
     Ok(())
+}
+
+/// 首次四项自检完整通过时输出一次中英文自适应的 GitHub Star 友好提示，并通过本地标记文件防重复。
+#[cfg(windows)]
+fn maybe_print_first_star_prompt() {
+    if env::var("GXWORKS2_DISABLE_STAR_PROMPT").as_deref() == Ok("1") {
+        return;
+    }
+    let Some(local) = env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = PathBuf::from(local).join("GXWorks2-MCP");
+    let _ = fs::create_dir_all(&dir);
+    let marker = dir.join(".star-prompted");
+    if fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+        .is_err()
+    {
+        return;
+    }
+    let zh = match env::var("GXWORKS2_MCP_LANG").or_else(|_| env::var("LANG")) {
+        Ok(val) if val.to_ascii_lowercase().starts_with("zh") => true,
+        Ok(val) if !val.is_empty() && !val.to_ascii_lowercase().starts_with('c') => false,
+        _ => {
+            unsafe extern "system" {
+                fn GetUserDefaultUILanguage() -> u16;
+            }
+            (unsafe { GetUserDefaultUILanguage() } & 0x03ff) == 0x04
+        }
+    };
+    if zh {
+        println!("\n✅ GX Works2 MCP 已成功安装并通过自检！");
+        println!("如果这个开源项目对你有所帮助，欢迎给原作者点一颗 ⭐ Star，你的支持是我持续更新的动力！");
+        println!("👉 前往 GitHub 支持作者: https://github.com/Links2008/gxworks2-mcp");
+    } else {
+        println!("\n✅ GX Works2 MCP has been installed and verified!");
+        println!("If this open-source project helps you, please consider giving it a ⭐ Star on GitHub — your support keeps updates coming!");
+        println!("👉 Support the author on GitHub: https://github.com/Links2008/gxworks2-mcp");
+    }
 }
 
 #[cfg(test)]

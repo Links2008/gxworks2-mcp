@@ -106,9 +106,31 @@ impl ServerHandler for Server {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(windows)]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("compat-test")) {
-        return gx_native_host::compat::run(std::env::args().skip(2));
+    if let Some(arg) = std::env::args().nth(1) {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                println!("gxworks2-mcp {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--help" | "-h" => {
+                println!(
+                    "GX Works2 MCP Server ({})\n\
+                     用法:\n\
+                     \x20 gxworks2-mcp.exe                       以 MCP stdio 模式启动（供 AI 客户端调用）\n\
+                     \x20 gxworks2-mcp.exe compat-test [选项]    运行本机四项兼容性自检\n\
+                     \x20 gxworks2-mcp.exe --version             输出版本号\n\
+                     \x20 gxworks2-mcp.exe --help                输出帮助\n\n\
+                     项目主页: https://github.com/Links2008/gxworks2-mcp",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(());
+            }
+            #[cfg(windows)]
+            "compat-test" => {
+                return gx_native_host::compat::run(std::env::args().skip(2));
+            }
+            _ => {}
+        }
     }
     let transport = std::env::var("GXWORKS2_MCP_TRANSPORT").unwrap_or_else(|_| "stdio".into());
     match transport.as_str() {

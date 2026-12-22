@@ -94,6 +94,35 @@ pub fn impact(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     Ok(result)
 }
 
+pub fn safety_audit(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
+    let source = selected(args, "path")?;
+    let mut ws = scratch(evidence);
+    let hash = source.sha256.clone();
+    let block = source.block.clone();
+    let warnings = source.literal_warnings.clone();
+    stage(&mut ws, "source", text(args, "path")?, source)?;
+    let mut request = json!({"name":"source"});
+    for key in [
+        "mutex_pairs",
+        "estop_devices",
+        "critical_outputs",
+        "estop_active_low",
+    ] {
+        if let Some(val) = args.get(key) {
+            request[key] = val.clone();
+        }
+    }
+    let mut result = author(&ws, "gx_safety_audit", &request)?;
+    result["sourceSha256"] = json!(hash);
+    result["program"] = json!(block);
+    if !warnings.is_null() {
+        result["literalWarnings"] = warnings;
+        result["passed"] = json!(false);
+        result["riskLevel"] = json!("high");
+    }
+    Ok(result)
+}
+
 pub fn export(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let path = text(args, "path")?;
     let output = text(args, "output_path")?;

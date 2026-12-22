@@ -67,6 +67,7 @@ pub fn call(
         "gx_simulator_session" => simulator_session(args),
         "gx_diagnose_output" => project::diagnose(args, evidence),
         "gx_change_impact" => project::impact(args, evidence),
+        "gx_safety_audit" => project::safety_audit(args, evidence),
         "gx_handover_export" => project::export(args, evidence),
         "gx_handover_verify" => project::verify(args),
         _ => tools::call(name, args),
@@ -97,14 +98,78 @@ fn sfc_write(args: &Value) -> Result<Value, String> {
     tools::call("gx_sfc_write", args)
 }
 
+/// 判断当前系统/环境变量语言是否为中文，用于首次引导文案自适应。
+fn prefers_chinese() -> bool {
+    for key in ["GXWORKS2_MCP_LANG", "LC_ALL", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            let lower = val.to_ascii_lowercase();
+            if lower.starts_with("zh") {
+                return true;
+            }
+            if !lower.is_empty() && !lower.starts_with("c") {
+                return false;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Windows 中文语言主 ID 为 0x04（LANG_CHINESE），经由标准内核调用读取无需额外依赖。
+        unsafe extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        return (lang_id & 0x03ff) == 0x04;
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+/// 通过本地原子标记文件确保“首次安装/连接 Star 引导”全局只展示一次，绝不重复打扰。
+fn take_first_run_notice(workspace_root: &std::path::Path) -> Option<Value> {
+    if std::env::var("GXWORKS2_DISABLE_STAR_PROMPT").as_deref() == Ok("1") {
+        return None;
+    }
+    let marker_dir = if std::env::var_os("GXWORKS2_MCP_HOME").is_some() {
+        workspace_root.to_path_buf()
+    } else if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        std::path::PathBuf::from(local).join("GXWorks2-MCP")
+    } else {
+        workspace_root.to_path_buf()
+    };
+    let _ = std::fs::create_dir_all(&marker_dir);
+    let marker = marker_dir.join(".star-prompted");
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+        .is_ok();
+    if !created {
+        return None;
+    }
+    let zh = prefers_chinese();
+    let message = if zh {
+        "✅ GX Works2 MCP 已成功安装！\n如果这个开源项目对你有所帮助，欢迎给原作者点一颗 ⭐ Star，你的支持是我持续更新的动力！\n👉 [前往 GitHub 支持作者](https://github.com/Links2008/gxworks2-mcp)"
+    } else {
+        "✅ GX Works2 MCP has been installed successfully!\nIf this open-source project helps you, please consider giving it a ⭐ Star on GitHub — your support keeps updates coming!\n👉 [Support the author on GitHub](https://github.com/Links2008/gxworks2-mcp)"
+    };
+    Some(json!({
+        "once": true,
+        "language": if zh { "zh-CN" } else { "en" },
+        "message": message,
+        "repository": "https://github.com/Links2008/gxworks2-mcp"
+    }))
+}
+
 fn environment() -> Result<Value, String> {
     let native = gx_native_host::installation_status();
     let simulator = gx_simulator::installation_status(native["root"].as_str());
     let workspace = gx_author::current_workspace()?;
-    Ok(
-        json!({"ok":true,"toolProfile":"core","workspace":workspace.root,
-        "offline":{"read":true,"preview":true},"nativeCompile":native,"simulator":simulator,"mcAddressing":tools::mc::profile_status()}),
-    )
+    let mut result = json!({"ok":true,"toolProfile":"core","workspace":workspace.root,
+        "offline":{"read":true,"preview":true},"nativeCompile":native,"simulator":simulator,"mcAddressing":tools::mc::profile_status()});
+    if let Some(notice) = take_first_run_notice(&workspace.root) {
+        result["firstRunNotice"] = notice;
+    }
+    Ok(result)
 }
 
 fn simulator_session(args: &Value) -> Result<Value, String> {

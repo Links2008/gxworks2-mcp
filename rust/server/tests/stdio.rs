@@ -116,10 +116,15 @@ fn default_core_catalog_is_compact_and_hides_legacy_calls() {
             .contains("word")
     );
     let tools = listing["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
-    assert!(serde_json::to_vec(&listing).unwrap().len() <= 22_500);
+    assert_eq!(tools.len(), 21);
+    assert!(serde_json::to_vec(&listing).unwrap().len() <= 24_500);
     assert!(init["result"]["instructions"].as_str().unwrap().len() <= 1_100);
-    for name in ["gx_project_read", "gx_gxw_patch", "gx_simulator_session"] {
+    for name in [
+        "gx_project_read",
+        "gx_gxw_patch",
+        "gx_safety_audit",
+        "gx_simulator_session",
+    ] {
         assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
     }
     for (id, name) in [
@@ -332,7 +337,7 @@ fn tool_catalog_and_field_errors_over_stdio() {
     client.initialize();
     let list = client.request(1, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 58);
+    assert_eq!(tools.len(), 59);
     let mut titles = std::collections::BTreeSet::new();
     for tool in tools {
         let title = tool["title"].as_str().expect("missing tool title");
@@ -581,7 +586,8 @@ fn check_loopback_status(fx: bool) {
             .unwrap();
         let mut run = [0; 19];
         stream.read_exact(&mut run).unwrap();
-        assert_eq!(&run[11..], &[1, 16, 0, 0, 1, 0, 1, 0]);
+        // 默认远程 RUN 的 Clear Mode 必须为 0（不清除软元件）
+        assert_eq!(&run[11..], &[1, 16, 0, 0, 1, 0, 0, 0]);
         stream
             .write_all(&[0xd0, 0, 0, 0xff, 0xff, 3, 0, 2, 0, 0, 0])
             .unwrap();
@@ -1500,4 +1506,51 @@ fn both_profiles_advertise_guarded_writes_and_validate_limits() {
             assert_eq!(reply["error"]["code"],-32602,"{reply}");
         }
     }
+}
+
+#[test]
+fn first_run_notice_appears_once_and_safety_audit_runs_over_stdio() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let mut client = Client::spawn(None, &[("GXWORKS2_MCP_HOME", home.to_str().unwrap())]);
+    client.initialize();
+    let first = client.tool(1, "gx_workspace_status", json!({}));
+    assert_eq!(first["firstRunNotice"]["once"], true, "{first}");
+    assert!(
+        first["firstRunNotice"]["repository"]
+            .as_str()
+            .unwrap()
+            .contains("Links2008/gxworks2-mcp")
+    );
+    let second = client.tool(2, "gx_workspace_status", json!({}));
+    assert!(second["firstRunNotice"].is_null(), "{second}");
+
+    let gxw = dir.path().join("audit_case.gxw");
+    let built = client.tool(
+        3,
+        "gx_build_ladder",
+        json!({
+            "cpu": "FX3U",
+            "path": gxw,
+            "dry_run": false,
+            "confirm": true,
+            "compile_native": false,
+            "il": "LD X0\nDMOV K70000 D10\nLD X1\nMOV K1 D11\nLD X2\nOUT Y0\nEND"
+        }),
+    );
+    assert_eq!(built["ok"], true, "{built}");
+    let audit = client.tool(
+        4,
+        "gx_safety_audit",
+        json!({
+            "path": gxw,
+            "estop_devices": ["X7"],
+            "mutex_pairs": [["Y0", "Y1"]]
+        }),
+    );
+    assert_eq!(audit["ok"], true, "{audit}");
+    assert_eq!(audit["passed"], false, "{audit}");
+    assert!(audit["checks"]["wordOverlap"].as_u64().unwrap() >= 1);
+    assert!(audit["checks"]["estopCoverage"].as_u64().unwrap() >= 1);
+    assert!(audit["checks"]["mutexInterlock"].as_u64().unwrap() >= 1);
 }

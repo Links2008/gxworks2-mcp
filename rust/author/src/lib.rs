@@ -6,6 +6,7 @@ pub mod fx;
 mod handover;
 mod il;
 mod logic;
+mod safety;
 mod sfc;
 mod validate;
 pub mod workspace;
@@ -133,6 +134,7 @@ pub const TOOLS: &[&str] = &[
     "gx_where_used",
     "gx_trace_device",
     "gx_lint_program",
+    "gx_safety_audit",
     "gx_diagnose_output",
     "gx_change_impact",
     "gx_handover_export",
@@ -266,7 +268,9 @@ impl Workspace {
                 "gx_program_patch"=>json!({"applied":false,"error":e}),
                 "gx_handover_verify"=>json!({"ok":false,"error":e,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false}),
                 "gx_handover_export"=>json!({"ok":false,"error":e,"programModified":false,"physicalPlc":false}),
-                "gx_diagnose_output"|"gx_change_impact"=>json!({"ok":false,"error":e,"readOnly":true,"physicalPlc":false}),
+                "gx_diagnose_output" | "gx_change_impact" | "gx_safety_audit" => {
+                    json!({"ok":false,"error":e,"readOnly":true,"physicalPlc":false})
+                }
                 _=>json!({"error":e}),
             }
         })))
@@ -286,7 +290,9 @@ impl Workspace {
                 .unwrap_or_else(|e| json!({"valid":false,"runnable":false,"error":e})));
         }
         let name = text(a, "name", "")?;
-        if self.snapshots.contains_key(name) && tool != "gx_diagnose_output" {
+        if self.snapshots.contains_key(name)
+            && !matches!(tool, "gx_diagnose_output" | "gx_safety_audit")
+        {
             return Err("只读工程快照仅用于分析".into());
         }
         let root = self.project(name)?;
@@ -484,6 +490,12 @@ impl Workspace {
         let sites = usage(&p, tool == "gx_device_usage", &cpu)?;
         if tool == "gx_lint_program" {
             return Ok(analysis::lint(name, &p, &sites));
+        }
+        if tool == "gx_safety_audit" {
+            let result = safety::audit(name, &cpu, &p, &rungs, &sites, &self.comments(name)?, a)?;
+            let version = handover::digest(il::render(&p).as_bytes());
+            handover::remember(self, name, &cpu, &version, "safety_audit", "current", &result);
+            return Ok(result);
         }
         if tool == "gx_trace_device" {
             return analysis::trace(name, &p, &rungs, &sites, a);

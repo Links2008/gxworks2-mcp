@@ -143,6 +143,8 @@ fn operand(stream: &[u8], cpu: &str) -> Option<(String, usize)> {
                 "K{}",
                 if n == 7 {
                     num as i32 as i64
+                } else if n == 5 {
+                    num as i16 as i64
                 } else {
                     num as i64
                 }
@@ -637,6 +639,7 @@ fn classic_fx_extended_operands_are_read_only() {
     ] {
         for (raw, expected) in [
             (&[7, 0xe9, 0x70, 0x11, 1, 0, 7][..], "K70000"),
+            (&[5, 0xe9, 0xfe, 0xff, 5][..], "K-2"),
             (&[7, 0xeb, 0x45, 0x23, 1, 0, 7], "H12345"),
             (&[4, 0xf1, 4, 4, 4, 0x90, 0, 4], "K4M0"),
             (&[4, 0xf0, 0, 4, 4, 0xa8, 10, 4], "D10Z0"),

@@ -5,8 +5,8 @@ use windows::{
     Win32::System::{
         Com::{
             CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch,
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD,
-            DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS,
+            CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, DISPATCH_FLAGS,
+            DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS,
         },
         Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BYREF, VT_I4},
     },
@@ -39,8 +39,11 @@ impl Dispatch {
         let wide = HSTRING::from(id);
         let cls = unsafe { CLSIDFromProgID(PCWSTR(wide.as_ptr())) }
             .map_err(|e| format!("MX Component 组件 {id} 未注册 ({e})"))?;
-        let dispatch: IDispatch = unsafe { CoCreateInstance(&cls, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| format!("无法启动 {id}: {e}"))?;
+        // 同时允许进程内 DLL 与进程外 LocalServer 注册，兼容不同版本 MX Component 控件。
+        let dispatch: IDispatch = unsafe {
+            CoCreateInstance(&cls, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER)
+        }
+        .map_err(|e| format!("无法启动 {id}: {e}"))?;
         Ok(Self(dispatch))
     }
     fn invoke(&self, name: &str, kind: DISPATCH_FLAGS, args: &mut [VARIANT]) -> Result<VARIANT> {
@@ -184,6 +187,9 @@ impl Backend for Mx {
             .method("GetDevice", &mut [byref, VARIANT::from(d)])?;
         Ok(val)
     }
+    fn read_pair(&mut self, low: &str, high: &str) -> Result<i32> {
+        read_pair_consistent(|dev| self.read(dev), low, high)
+    }
     fn input(&mut self, d: &str, value: i32) -> Result<()> {
         if d.strip_prefix('X').is_none_or(|s| {
             s.is_empty()
@@ -204,6 +210,44 @@ impl Drop for Mx {
             let _ = self.dispatch.method("Close", &mut []);
         }
     }
+}
+
+/// 通过 high -> low -> high 一致性重读避免跨进程 COM 读取 32 位双字时高低字进位撕裂。
+fn read_pair_consistent(
+    mut read_word: impl FnMut(&str) -> Result<i32>,
+    low: &str,
+    high: &str,
+) -> Result<i32> {
+    for _ in 0..5 {
+        let hi1 = read_word(high)? & 0xffff;
+        let lo = read_word(low)? & 0xffff;
+        let hi2 = read_word(high)? & 0xffff;
+        if hi1 == hi2 {
+            return Ok(lo | (hi1 << 16));
+        }
+    }
+    Err(format!("MX 双字 {low}/{high} 在采样期间持续进位变化，已拒绝返回撕裂数值"))
+}
+
+#[test]
+fn read_pair_consistent_retries_torn_carry_and_fails_closed() {
+    // 第 1 轮模拟低字进位期间高字由 0 跳变为 1，第 2 轮稳定后返回正确双字 0x0001_0002。
+    let mut seq = [0, 0xffff, 1, 1, 2, 1].into_iter();
+    let value = read_pair_consistent(|_| Ok(seq.next().unwrap()), "D8340", "D8341").unwrap();
+    assert_eq!(value, 0x0001_0002);
+
+    // 持续撕裂超过重试上限时 fail-closed 拒绝返回脏值。
+    let mut counter = 0i32;
+    let err = read_pair_consistent(
+        |_| {
+            counter += 1;
+            Ok(counter)
+        },
+        "D8340",
+        "D8341",
+    )
+    .unwrap_err();
+    assert!(err.contains("撕裂"), "{err}");
 }
 
 #[test]

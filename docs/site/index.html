@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PLC MCP 安装与配置向导 · GX Works2 / TIA Portal V16</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --surface: #ffffff;
+    --ink: #0f172a;
+    --muted: #475569;
+    --line: #dbe2ea;
+    --accent: #b91c1c;
+    --accent-soft: #fef2f2;
+    --code-bg: #0f172a;
+    --code-ink: #e2e8f0;
+    --ok: #15803d;
+  }
+  [data-project="tia"] {
+    --accent: #007d79;
+    --accent-soft: #ecfdf5;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 28px 20px 64px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 24px; border-bottom: 1px solid var(--line); padding-bottom: 16px;
+  }
+  .brand h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+  .brand p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+  .top-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .btn {
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+    padding: 8px 14px; border-radius: 6px; font-size: 13px; font-weight: 600;
+    cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+    transition: border-color .15s, background .15s, transform .1s;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { opacity: .92; }
+  .switcher {
+    display: inline-grid; grid-template-columns: 1fr 1fr; background: #e8edf3;
+    padding: 4px; border-radius: 8px; margin-bottom: 20px; width: 100%; max-width: 520px;
+  }
+  .switcher button {
+    border: 0; background: transparent; padding: 10px 14px; border-radius: 6px;
+    font-size: 14px; font-weight: 700; cursor: pointer; color: var(--muted);
+  }
+  .switcher button.active { background: var(--surface); color: var(--accent); box-shadow: 0 1px 3px rgba(15,23,42,.08); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 18px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+    padding: 20px; margin-bottom: 16px;
+  }
+  .card h2 {
+    margin: 0 0 10px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .badge {
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 10px 0 6px; color: var(--muted); }
+  input[type="text"], select {
+    width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 6px;
+    font-size: 13px; font-family: Consolas, Menlo, monospace; background: #fff; color: var(--ink);
+  }
+  .check-row { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; color: var(--ink); }
+  .check-row label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 500; color: var(--ink); cursor: pointer; }
+  .code-wrap { position: relative; margin-top: 10px; }
+  pre {
+    margin: 0; background: var(--code-bg); color: var(--code-ink); padding: 14px 16px;
+    border-radius: 8px; overflow-x: auto; font-size: 12.5px; line-height: 1.55;
+    font-family: Consolas, "Cascadia Code", Menlo, monospace;
+  }
+  .copy-bar { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+  .hint { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
+  .star-banner {
+    display: none; margin-top: 16px; padding: 16px 18px; border-radius: 10px;
+    border: 1px solid #f59e0b; background: #fffbeb; color: #78350f;
+    align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .star-banner.show { display: flex; }
+  .star-banner strong { display: block; font-size: 14px; color: #0f172a; margin-bottom: 2px; }
+  .star-banner p { margin: 0; font-size: 13px; }
+  .close-link { background: transparent; border: 0; color: #64748b; cursor: pointer; font-size: 12px; padding: 4px 8px; }
+  footer { margin-top: 28px; font-size: 12.5px; color: var(--muted); text-align: center; }
+  footer a { color: var(--accent); text-decoration: none; font-weight: 600; }
+</style>
+</head>
+<body data-project="gxworks2">
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1 id="title">PLC MCP 安装与配置向导</h1>
+      <p id="subtitle">三菱 GX Works2 &amp; 西门子 TIA Portal V16 · 零门槛接入主流 AI 客户端</p>
+    </div>
+    <div class="top-actions">
+      <button class="btn" id="langBtn" type="button">English</button>
+      <a class="btn primary" id="repoBtn" href="https://github.com/Links2008/gxworks2-mcp" target="_blank" rel="noopener">⭐ GitHub Star</a>
+    </div>
+  </header>
+
+  <div class="switcher" role="tablist">
+    <button type="button" id="tabGx" class="active" data-switch="gxworks2">三菱 GX Works2 MCP</button>
+    <button type="button" id="tabTia" data-switch="tia">西门子 TIA V16 MCP</button>
+  </div>
+
+  <div class="card">
+    <h2>
+      <span id="aiHeading">方式一：让 AI 自动安装（最省心）</span>
+      <span class="badge" id="aiBadge">推荐</span>
+    </h2>
+    <p class="hint" id="aiDesc">复制下面这句话直接发给 Claude Code、Codex、Cursor、Windsurf 或 Antigravity，AI 会自动下载、核验 SHA-256、解压并帮你写入配置。</p>
+    <div class="code-wrap"><pre id="aiPrompt"></pre></div>
+    <div class="copy-bar">
+      <button class="btn primary" type="button" data-copy="aiPrompt" id="copyAiBtn">复制发给 AI</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>
+      <span id="cfgHeading">方式二：一键脚本 / 手动配置生成器</span>
+      <span class="badge" id="cfgBadge">Windows x64</span>
+    </h2>
+    <div class="grid">
+      <div>
+        <label for="clientSel" id="clientLabel">目标 AI 客户端</label>
+        <select id="clientSel">
+          <option value="codex">Codex (~/.codex/config.toml)</option>
+          <option value="claude-code">Claude Code (~/.claude.json)</option>
+          <option value="cursor">Cursor (~/.cursor/mcp.json)</option>
+          <option value="antigravity">Antigravity (mcp_config.json)</option>
+          <option value="claude-desktop">Claude Desktop (claude_desktop_config.json)</option>
+        </select>
+      </div>
+      <div>
+        <label for="dirInput" id="dirLabel">安装目录（Windows 绝对路径）</label>
+        <input id="dirInput" type="text" value="C:/Apps/GXWorks2-MCP" />
+      </div>
+    </div>
+    <div class="check-row" id="extraOptions"></div>
+
+    <label id="psLabel">PowerShell 一键下载并配置命令</label>
+    <div class="code-wrap"><pre id="psCmd"></pre></div>
+    <div class="copy-bar">
+      <button class="btn" type="button" data-copy="psCmd" id="copyPsBtn">复制 PowerShell 命令</button>
+    </div>
+
+    <label id="snippetLabel">手动粘贴到客户端的配置片段</label>
+    <div class="code-wrap"><pre id="cfgSnippet"></pre></div>
+    <div class="copy-bar">
+      <a class="btn" id="releaseLink" href="https://github.com/Links2008/gxworks2-mcp/releases" target="_blank" rel="noopener">下载 Release ZIP</a>
+      <button class="btn primary" type="button" data-copy="cfgSnippet" id="copyCfgBtn">复制配置片段</button>
+    </div>
+  </div>
+
+  <div class="star-banner" id="starBanner" role="status">
+    <div>
+      <strong id="starTitle">✅ 已复制！准备就绪</strong>
+      <p id="starText">如果这个开源项目对你的工控开发有帮助，欢迎给原作者点一颗 ⭐ Star，你的支持是我持续更新的动力！</p>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <a class="btn primary" id="starLink" href="https://github.com/Links2008/gxworks2-mcp" target="_blank" rel="noopener">👉 前往 GitHub 支持作者</a>
+      <button class="close-link" id="dismissStar" type="button">关闭</button>
+    </div>
+  </div>
+
+  <footer>
+    <span id="footerNote">独立第三方开源工具（MIT License），不收集工程或授权数据。姐妹项目：</span>
+    <a href="https://github.com/Links2008/gxworks2-mcp" target="_blank" rel="noopener">GX Works2 MCP</a> ·
+    <a href="https://github.com/Links2008/tia-v16-mcp" target="_blank" rel="noopener">TIA Portal V16 MCP</a>
+  </footer>
+</div>
+
+<script>
+(function () {
+  const DEFAULT_PROJECT = "gxworks2";
+  const PROJECTS = {
+    gxworks2: {
+      repo: "Links2008/gxworks2-mcp",
+      nameZh: "GX Works2 MCP",
+      nameEn: "GX Works2 MCP",
+      defaultDir: "C:/Apps/GXWorks2-MCP",
+      exeRel: "gxworks2-mcp.exe",
+      serverKey: "gxworks2"
+    },
+    tia: {
+      repo: "Links2008/tia-v16-mcp",
+      nameZh: "TIA Portal V16 MCP",
+      nameEn: "TIA Portal V16 MCP",
+      defaultDir: "C:/TIA-MCP",
+      exeRel: "server/SiemensMCPServer.Mcp.exe",
+      serverKey: "tia-v16"
+    }
+  };
+
+  let project = DEFAULT_PROJECT;
+  let lang = (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
+  let starDismissed = false;
+  let starShownOnce = false;
+
+  const $ = (id) => document.getElementById(id);
+
+  function renderOptions() {
+    const box = $("extraOptions");
+    if (project === "gxworks2") {
+      box.innerHTML =
+        `<label><input type="checkbox" id="optLegacy" /> ${lang === "zh" ? "启用 legacy 兼容档位（59 工具）" : "Enable legacy profile (59 tools)"}</label>` +
+        `<label><input type="checkbox" id="optMx" /> ${lang === "zh" ? "仿真使用 32 位 MX Component 后端" : "Use 32-bit MX Component simulator backend"}</label>`;
+    } else {
+      box.innerHTML =
+        `<label><input type="checkbox" id="optNative" /> ${lang === "zh" ? "连接本机博途 V16 原生模式 (--tia-version=V16)" : "Connect local TIA Portal V16 (--tia-version=V16)"}</label>` +
+        `<label><input type="checkbox" id="optWrites" /> ${lang === "zh" ? "允许原生写入工程副本 (--allow-writes，请先备份)" : "Allow native writes (--allow-writes, backup first)"}</label>`;
+    }
+    box.querySelectorAll("input").forEach((el) => el.addEventListener("change", renderCode));
+  }
+
+  function renderText() {
+    const p = PROJECTS[project];
+    const repoUrl = `https://github.com/${p.repo}`;
+    document.body.setAttribute("data-project", project);
+    $("tabGx").classList.toggle("active", project === "gxworks2");
+    $("tabTia").classList.toggle("active", project === "tia");
+    $("repoBtn").href = repoUrl;
+    $("releaseLink").href = `${repoUrl}/releases`;
+    $("starLink").href = repoUrl;
+
+    if (lang === "zh") {
+      $("langBtn").textContent = "English";
+      $("title").textContent = "PLC MCP 安装与配置向导";
+      $("subtitle").textContent = "三菱 GX Works2 & 西门子 TIA Portal V16 · 零门槛接入主流 AI 客户端";
+      $("aiHeading").textContent = "方式一：让 AI 自动安装（最省心）";
+      $("aiBadge").textContent = "推荐";
+      $("aiDesc").textContent = "复制下面这句话直接发给 Claude Code、Codex、Cursor、Windsurf 或 Antigravity，AI 会自动下载、核验 SHA-256、解压并帮你写入配置。";
+      $("copyAiBtn").textContent = "复制发给 AI";
+      $("cfgHeading").textContent = "方式二：一键脚本 / 手动配置生成器";
+      $("clientLabel").textContent = "目标 AI 客户端";
+      $("dirLabel").textContent = "安装目录（Windows 绝对路径）";
+      $("psLabel").textContent = "PowerShell 一键下载并配置命令";
+      $("copyPsBtn").textContent = "复制 PowerShell 命令";
+      $("snippetLabel").textContent = "手动粘贴到客户端的配置片段";
+      $("releaseLink").textContent = "下载 Release ZIP";
+      $("copyCfgBtn").textContent = "复制配置片段";
+      $("starTitle").textContent = `✅ ${p.nameZh} 安装内容已复制！`;
+      $("starText").textContent = "如果这个开源项目对你有所帮助，欢迎给原作者点一颗 ⭐ Star，你的支持是我持续更新的动力！";
+      $("starLink").textContent = "👉 前往 GitHub 支持作者";
+      $("dismissStar").textContent = "关闭";
+      $("footerNote").textContent = "独立第三方开源工具（MIT License），不收集工程或授权数据。姐妹项目：";
+    } else {
+      $("langBtn").textContent = "简体中文";
+      $("title").textContent = "PLC MCP Setup & Config Generator";
+      $("subtitle").textContent = "Mitsubishi GX Works2 & Siemens TIA Portal V16 · Ready for AI MCP clients";
+      $("aiHeading").textContent = "Option 1: Let your AI install it automatically";
+      $("aiBadge").textContent = "Recommended";
+      $("aiDesc").textContent = "Paste this single prompt into Claude Code, Codex, Cursor, Windsurf, or Antigravity to download, verify SHA-256, unpack, and configure MCP.";
+      $("copyAiBtn").textContent = "Copy AI Prompt";
+      $("cfgHeading").textContent = "Option 2: One-line Installer & Manual Config";
+      $("clientLabel").textContent = "Target AI Client";
+      $("dirLabel").textContent = "Install Directory (Windows absolute path)";
+      $("psLabel").textContent = "PowerShell One-line Installer";
+      $("copyPsBtn").textContent = "Copy PowerShell";
+      $("snippetLabel").textContent = "Manual Client Configuration Snippet";
+      $("releaseLink").textContent = "Download Release ZIP";
+      $("copyCfgBtn").textContent = "Copy Config";
+      $("starTitle").textContent = `✅ Copied for ${p.nameEn}!`;
+      $("starText").textContent = "If this open-source project helps you, please consider giving it a ⭐ Star on GitHub — your support keeps updates coming!";
+      $("starLink").textContent = "👉 Support on GitHub";
+      $("dismissStar").textContent = "Dismiss";
+      $("footerNote").textContent = "Independent open-source tools (MIT License). No telemetry or project uploads. Sister repos: ";
+    }
+  }
+
+  function renderCode() {
+    const p = PROJECTS[project];
+    const dir = ($("dirInput").value.trim() || p.defaultDir).replace(/\\/g, "/").replace(/\/+$/, "");
+    const exe = `${dir}/${p.exeRel}`;
+    const client = $("clientSel").value;
+    const rawBase = `https://raw.githubusercontent.com/${p.repo}/main`;
+
+    $("aiPrompt").textContent = lang === "zh"
+      ? `帮我安装并配置 ${p.nameZh}：${rawBase}/docs/install.md`
+      : `Please install and configure ${p.nameEn} following: ${rawBase}/docs/install.md`;
+
+    if (project === "gxworks2") {
+      const legacy = Boolean($("optLegacy") && $("optLegacy").checked);
+      const mx = Boolean($("optMx") && $("optMx").checked);
+      $("psCmd").textContent =
+        `$s = Join-Path $env:TEMP "install-gxworks2-mcp.ps1"; irm "${rawBase}/install.ps1" -OutFile $s; & $s -InstallDir "${dir}" -Client ${client}`;
+      const envObj = { GXWORKS2_MCP_TRANSPORT: "stdio" };
+      if (legacy) envObj.GXWORKS2_MCP_TOOL_PROFILE = "legacy";
+      if (mx) envObj.GXWORKS2_SIMULATOR_BACKEND = "mx";
+      if (client === "codex") {
+        const envLines = Object.entries(envObj).map(([k, v]) => `${k} = "${v}"`).join("\n");
+        $("cfgSnippet").textContent =
+          `[mcp_servers.gxworks2]\ncommand = "${exe}"\nargs = []\n\n[mcp_servers.gxworks2.env]\n${envLines}`;
+      } else {
+        $("cfgSnippet").textContent = JSON.stringify({
+          mcpServers: { gxworks2: { command: exe, args: [], env: envObj } }
+        }, null, 2);
+      }
+    } else {
+      const native = Boolean($("optNative") && $("optNative").checked);
+      const writes = native && Boolean($("optWrites") && $("optWrites").checked);
+      const args = [];
+      if (native) args.push("--tia-version=V16");
+      if (writes) args.push("--allow-writes");
+      const modeFlag = native ? "-Mode native" : "-Mode offline";
+      const writeFlag = writes ? " -AllowWrites" : "";
+      $("psCmd").textContent =
+        `$s = Join-Path $env:TEMP "install-tia-v16-mcp.ps1"; irm "${rawBase}/install.ps1" -OutFile $s; & $s -InstallDir "${dir}" ${modeFlag}${writeFlag} -Client ${client}`;
+      if (client === "codex") {
+        const argsStr = `[${args.map((a) => `"${a}"`).join(", ")}]`;
+        $("cfgSnippet").textContent =
+          `[mcp_servers.tia-v16]\ncommand = "${exe}"\nargs = ${argsStr}`;
+      } else {
+        $("cfgSnippet").textContent = JSON.stringify({
+          mcpServers: { "tia-v16": { command: exe, args } }
+        }, null, 2);
+      }
+    }
+  }
+
+  function showStarOnce() {
+    if (starDismissed || starShownOnce) return;
+    starShownOnce = true;
+    $("starBanner").classList.add("show");
+  }
+
+  document.querySelectorAll("[data-switch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      project = btn.getAttribute("data-switch");
+      $("dirInput").value = PROJECTS[project].defaultDir;
+      renderText();
+      renderOptions();
+      renderCode();
+    });
+  });
+
+  $("langBtn").addEventListener("click", () => {
+    lang = lang === "zh" ? "en" : "zh";
+    renderText();
+    renderOptions();
+    renderCode();
+  });
+
+  $("clientSel").addEventListener("change", renderCode);
+  $("dirInput").addEventListener("input", renderCode);
+
+  document.querySelectorAll("[data-copy]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const target = $(btn.getAttribute("data-copy"));
+      try {
+        await navigator.clipboard.writeText(target.textContent);
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = target.textContent;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      const old = btn.textContent;
+      btn.textContent = lang === "zh" ? "✓ 已复制" : "✓ Copied";
+      setTimeout(() => { btn.textContent = old; }, 1400);
+      showStarOnce();
+    });
+  });
+
+  $("dismissStar").addEventListener("click", () => {
+    starDismissed = true;
+    $("starBanner").classList.remove("show");
+  });
+
+  renderText();
+  renderOptions();
+  renderCode();
+})();
+</script>
+</body>
+</html>

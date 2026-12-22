@@ -1,0 +1,50 @@
+name: Rust Offline CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows-offline:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (x64 + x86)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+
+      - name: Run offline Rust tests (x64)
+        shell: pwsh
+        env:
+          GXWORKS2_DISABLE_STAR_PROMPT: "1"
+        run: |
+          foreach ($crate in @("gxw", "author", "native-host", "desktop", "simulator", "server", "package")) {
+            Write-Host "=== Testing $crate ==="
+            cargo test --locked --manifest-path "rust/$crate/Cargo.toml" -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run offline Rust tests (x86 bridge & simulator)
+        shell: pwsh
+        env:
+          GXWORKS2_DISABLE_STAR_PROMPT: "1"
+        run: |
+          cargo test --locked --manifest-path rust/native-bridge/Cargo.toml --target i686-pc-windows-msvc -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path rust/simulator/Cargo.toml --target i686-pc-windows-msvc -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test embedded compat-test --offline and --version
+        shell: pwsh
+        env:
+          GXWORKS2_DISABLE_STAR_PROMPT: "1"
+        run: |
+          cargo run --locked --manifest-path rust/server/Cargo.toml -- --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --manifest-path rust/server/Cargo.toml -- compat-test --offline --report-dir "$env:RUNNER_TEMP\compat-reports"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

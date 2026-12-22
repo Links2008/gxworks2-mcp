@@ -364,6 +364,7 @@ enum ApprovedCommand {
     },
     Cpu {
         action: String,
+        clear_mode: u8,
     },
 }
 
@@ -378,8 +379,28 @@ impl ApprovedCommand {
             if !matches!(action.as_str(), "run" | "stop" | "pause" | "latch_clear") {
                 return Err("action must be run, stop, pause or latch_clear".into());
             }
+            // 默认 Clear Mode = 0（不清除软元件），防止远程 RUN 误清零现场普通寄存器。
+            let clear_mode = match args.get("clear_mode").and_then(Value::as_str) {
+                None => 0u8,
+                Some(raw) => {
+                    if action != "run" {
+                        return Err("clear_mode 仅适用于 action=run".into());
+                    }
+                    let norm = raw.trim().to_ascii_lowercase();
+                    let code = match norm.as_str() {
+                        "none" => 0u8,
+                        "non_latch" => 1u8,
+                        "all" => 2u8,
+                        _ => return Err("clear_mode 须为 none、non_latch 或 all".into()),
+                    };
+                    if code != 0 {
+                        operation["clear_mode"] = json!(norm);
+                    }
+                    code
+                }
+            };
             operation["action"] = json!(action);
-            return Ok(Self::Cpu { action });
+            return Ok(Self::Cpu { action, clear_mode });
         }
         let device = address(
             args["device"].as_str().ok_or("device must be a string")?,
@@ -459,9 +480,11 @@ impl ApprovedCommand {
                     "kind":if *bits{"bit"}else{"word"},"written":values.len()}),
                 )
             }
-            Self::Cpu { action } => {
+            Self::Cpu { action, clear_mode } => {
+                // MC 3E Remote RUN (0x1001): Mode=0x0001(强制模式), ClearMode(0=不清除/1=清非锁存/2=全清), Fixed=0x00
+                let run_data = [1u8, 0, *clear_mode, 0];
                 let (cmd, data): (u16, &[u8]) = match action.as_str() {
-                    "run" => (0x1001, &[1, 0, 1, 0]),
+                    "run" => (0x1001, &run_data),
                     "stop" => (0x1002, &[1, 0]),
                     "pause" => (0x1003, &[1, 0]),
                     "latch_clear" => (0x1005, &[1, 0]),
@@ -631,5 +654,38 @@ mod tests {
         assert_eq!(result["partial"]["D100.3 3"]["values"], json!([0, 1, 0]));
         assert_eq!(result["partial"]["M0 3"]["values"], json!([1, 0, 1]));
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn remote_run_defaults_to_no_clear_and_validates_clear_mode() {
+        let mut op = json!({});
+        let cmd = ApprovedCommand::parse("plc_remote_control", &json!({"action":"run"}), &mut op)
+            .unwrap();
+        assert!(matches!(cmd, ApprovedCommand::Cpu { clear_mode: 0, .. }));
+        assert!(op.get("clear_mode").is_none());
+
+        let mut op_clear = json!({});
+        let cmd_clear = ApprovedCommand::parse(
+            "plc_remote_control",
+            &json!({"action":"run","clear_mode":"non_latch"}),
+            &mut op_clear,
+        )
+        .unwrap();
+        assert!(matches!(cmd_clear, ApprovedCommand::Cpu { clear_mode: 1, .. }));
+        assert_eq!(op_clear["clear_mode"], "non_latch");
+
+        let mut op_bad = json!({});
+        assert!(ApprovedCommand::parse(
+            "plc_remote_control",
+            &json!({"action":"stop","clear_mode":"non_latch"}),
+            &mut op_bad,
+        )
+        .is_err());
+        assert!(ApprovedCommand::parse(
+            "plc_remote_control",
+            &json!({"action":"run","clear_mode":"wipe"}),
+            &mut op_bad,
+        )
+        .is_err());
     }
 }

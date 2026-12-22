@@ -35,6 +35,17 @@
     "annotations":{"readOnlyHint":true,"openWorldHint":false}
   },
   {
+    "name":"gx_safety_audit","title":"生产安全门禁审查","description":"对 GXW 梯形图或指定 SFC 块执行出厂前静态安全审查：双字/位组写重叠、互斥输出互锁、急停覆盖、孤儿 SET/死步与未注释 I/O。",
+    "inputSchema":{"type":"object","required":["path"],"additionalProperties":false,"properties":{
+      "path":{"type":"string"},"program":{"type":"string"},
+      "mutex_pairs":{"type":"array","maxItems":64,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"string"}}},
+      "estop_devices":{"type":"array","maxItems":16,"items":{"type":"string"}},
+      "critical_outputs":{"type":"array","maxItems":128,"items":{"type":"string"}},
+      "estop_active_low":{"type":"boolean","default":true}
+    }},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
     "name":"gx_diagnose_output","title":"定位 GXW 输出条件","description":"定位梯形图或指定 SFC 块的输出条件。可提供 snapshot，省略时读取当前虚拟 CPU 的采样。",
     "inputSchema":{"type":"object","required":["path","device"],"additionalProperties":false,"properties":{
       "path":{"type":"string"},"program":{"type":"string"},"device":{"type":"string"},"snapshot":{"type":"object"},"snapshot_types":{"type":"object","additionalProperties":{"enum":["int16","uint16","int32","uint32"]},"description":"按 D 地址指定快照类型，双字占相邻两个字。"}

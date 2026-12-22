@@ -24,6 +24,22 @@ pub fn base(op: &str) -> &str {
                         | "DLIMIT"
                         | "DABS"
                         | "DSCL"
+                        | "DRVI"
+                        | "DRVA"
+                        | "DDRVI"
+                        | "DDRVA"
+                        | "PLSY"
+                        | "PLSR"
+                        | "PLSV"
+                        | "DPLSY"
+                        | "DPLSR"
+                        | "DPLSV"
+                        | "ZRN"
+                        | "DZRN"
+                        | "DSZR"
+                        | "DHSCS"
+                        | "DHSCR"
+                        | "DHSZ"
                 )
         })
         .unwrap_or(op)
@@ -254,4 +270,32 @@ pub fn check_operand(op: &str, slot: usize, arg: &str) -> Res<Option<Extended>> 
         ));
     }
     Ok(item)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 验证 32 位脉冲后缀指令（P）正确保留宽操作数与顺序指令属性。
+    #[test]
+    fn pulse_suffix_preserves_32bit_operand_widths() {
+        for (op, slot, expected) in [
+            ("DDRVIP", 0, true),
+            ("DDRVIP", 1, true),
+            ("DDRVIP", 2, false),
+            ("DDRVAP", 1, true),
+            ("DPLSYP", 0, true),
+            ("DPLSRP", 1, true),
+            ("DPLSVP", 0, true),
+            ("DPLSVP", 1, false),
+            ("DZRNP", 1, true),
+            ("DHSCSP", 0, true),
+            ("DHSCRP", 0, true),
+            ("DHSZP", 1, true),
+            ("DABSP", 2, true),
+        ] {
+            assert_eq!(wide(op, slot), expected, "{op}[{slot}]");
+            assert!(sequential(op), "{op} 应识别为顺序控制指令");
+        }
+    }
 }

@@ -34,7 +34,7 @@ fn fixture() -> (tempfile::TempDir, Workspace, Members) {
     );
     assert_eq!(result["ok"], true, "{result}");
     let verify = call(&ws, "gx_handover_verify", json!({"path":bundle}));
-    assert_eq!(verify["checkedFiles"], 10, "{verify}");
+    assert_eq!(verify["checkedFiles"], 11, "{verify}");
     assert_eq!(verify["workspaceMatch"], Value::Null);
     let mut zip = ZipArchive::new(fs::File::open(&bundle).unwrap()).unwrap();
     let mut members = BTreeMap::new();

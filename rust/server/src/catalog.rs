@@ -11,6 +11,7 @@ const CORE: &[&str] = &[
     "gx_gxw_patch",
     "gx_sfc_write",
     "gx_change_impact",
+    "gx_safety_audit",
     "gx_diagnose_output",
     "gx_simulator_status",
     "gx_simulator_session",

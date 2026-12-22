@@ -2434,6 +2434,16 @@
           "title": "Allow Write",
           "type": "boolean"
         },
+        "clear_mode": {
+          "description": "仅 action=run 可选：none（默认，不清除软元件）、non_latch（清除非断电保持区）、all（清除全部，含保持区）。",
+          "enum": [
+            "none",
+            "non_latch",
+            "all"
+          ],
+          "title": "Clear Mode",
+          "type": "string"
+        },
         "confirm": {
           "default": false,
           "title": "Confirm",
@@ -2545,6 +2555,69 @@
         "result"
       ],
       "title": "plc_writeOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "生产级静态安全门禁审查",
+    "description": "对工作区程序执行生产级静态安全审查：双字与位组写重叠、互斥输出互锁、急停覆盖、孤儿 SET/死步与未注释 I/O。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},
+    "inputSchema": {
+      "properties": {
+        "critical_outputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Critical Outputs",
+          "type": "array"
+        },
+        "estop_active_low": {
+          "default": true,
+          "title": "Estop Active Low",
+          "type": "boolean"
+        },
+        "estop_devices": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Estop Devices",
+          "type": "array"
+        },
+        "mutex_pairs": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "title": "Mutex Pairs",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "gx_safety_auditArguments",
+      "type": "object"
+    },
+    "name": "gx_safety_audit",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_safety_auditOutput",
       "type": "object"
     }
   }

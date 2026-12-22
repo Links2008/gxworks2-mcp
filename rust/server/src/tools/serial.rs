@@ -214,7 +214,7 @@ fn probe_with(
         Ok(v)
     };
     if backend != "headless" {
-        return failure(out, "invalid_backend", "请选择 headless 或 gxworks2。");
+        return failure(out, "invalid_backend", "当前仅支持 headless 串口探测后端。");
     }
     if !port.strip_prefix("COM").is_some_and(|n| {
         !n.is_empty() && !n.starts_with('0') && n.bytes().all(|c| c.is_ascii_digit())
