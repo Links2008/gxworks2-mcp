@@ -167,3 +167,15 @@ flowchart TD
 - **姐妹项目（西门子博途）**：如果你也在做西门子 S7-1200/1500 与 WinCC 触摸屏工程，欢迎查看 **[TIA Portal V16 MCP](https://github.com/Links2008/tia-v16-mcp)**。
 
 本项目采用 [MIT License](LICENSE)，是独立第三方工具。GX Works2 及厂商组件按各自授权安装。
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#Links2008/gxworks2-mcp&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Links2008/gxworks2-mcp&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Links2008/gxworks2-mcp&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Links2008/gxworks2-mcp&type=Date" />
+ </picture>
+</a>
