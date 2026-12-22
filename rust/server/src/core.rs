@@ -68,6 +68,8 @@ pub fn call(
         "gx_diagnose_output" => project::diagnose(args, evidence),
         "gx_change_impact" => project::impact(args, evidence),
         "gx_safety_audit" => project::safety_audit(args, evidence),
+        "gx_io_table_check" => project::io_table_check(args, evidence),
+        "gx_baseline_drift" => project::baseline_drift(args, evidence),
         "gx_handover_export" => project::export(args, evidence),
         "gx_handover_verify" => project::verify(args),
         _ => tools::call(name, args),

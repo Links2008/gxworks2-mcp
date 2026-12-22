@@ -46,6 +46,20 @@
     "annotations":{"readOnlyHint":true,"openWorldHint":false}
   },
   {
+    "name":"gx_io_table_check","title":"电气 I/O 点表核验","description":"将电气图纸 CSV 点表与 GXW 工程双向核验：查漏登物理 I/O、方向冲突、注释不一致与宽度超限，并生成建议 device_comments。",
+    "inputSchema":{"type":"object","required":["path","io_csv"],"additionalProperties":false,"properties":{
+      "path":{"type":"string"},"program":{"type":"string"},"io_csv":{"type":"string"}
+    }},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
+    "name":"gx_baseline_drift","title":"防篡改基线漂移比对","description":"对比受控基线与现场回读 GXW，识别新增 M8000 旁路、删减常闭互锁、新增物理输出与私改定时/计数器预设值。",
+    "inputSchema":{"type":"object","required":["baseline_path","current_path"],"additionalProperties":false,"properties":{
+      "baseline_path":{"type":"string"},"current_path":{"type":"string"},"program":{"type":"string"}
+    }},
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
     "name":"gx_diagnose_output","title":"定位 GXW 输出条件","description":"定位梯形图或指定 SFC 块的输出条件。可提供 snapshot，省略时读取当前虚拟 CPU 的采样。",
     "inputSchema":{"type":"object","required":["path","device"],"additionalProperties":false,"properties":{
       "path":{"type":"string"},"program":{"type":"string"},"device":{"type":"string"},"snapshot":{"type":"object"},"snapshot_types":{"type":"object","additionalProperties":{"enum":["int16","uint16","int32","uint32"]},"description":"按 D 地址指定快照类型，双字占相邻两个字。"}

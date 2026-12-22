@@ -123,6 +123,40 @@ pub fn safety_audit(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     Ok(result)
 }
 
+pub fn io_table_check(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
+    let source = selected(args, "path")?;
+    let mut ws = scratch(evidence);
+    let hash = source.sha256.clone();
+    let block = source.block.clone();
+    stage(&mut ws, "source", text(args, "path")?, source)?;
+    let mut result = author(
+        &ws,
+        "gx_io_table_check",
+        &json!({"name":"source","io_csv":args["io_csv"]}),
+    )?;
+    result["sourceSha256"] = json!(hash);
+    result["program"] = json!(block);
+    Ok(result)
+}
+
+pub fn baseline_drift(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
+    let before = selected(args, "baseline_path")?;
+    let after = selected(args, "current_path")?;
+    let mut ws = scratch(evidence);
+    let before_hash = before.sha256.clone();
+    let after_hash = after.sha256.clone();
+    stage(&mut ws, "before", text(args, "baseline_path")?, before)?;
+    stage(&mut ws, "after", text(args, "current_path")?, after)?;
+    let mut result = author(
+        &ws,
+        "gx_baseline_drift",
+        &json!({"before_name":"before","after_name":"after"}),
+    )?;
+    result["baselineSourceSha256"] = json!(before_hash);
+    result["currentSourceSha256"] = json!(after_hash);
+    Ok(result)
+}
+
 pub fn export(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let path = text(args, "path")?;
     let output = text(args, "output_path")?;

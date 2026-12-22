@@ -6,6 +6,7 @@ pub mod fx;
 mod handover;
 mod il;
 mod logic;
+mod production;
 mod safety;
 mod sfc;
 mod validate;
@@ -135,6 +136,8 @@ pub const TOOLS: &[&str] = &[
     "gx_trace_device",
     "gx_lint_program",
     "gx_safety_audit",
+    "gx_io_table_check",
+    "gx_baseline_drift",
     "gx_diagnose_output",
     "gx_change_impact",
     "gx_handover_export",
@@ -268,7 +271,11 @@ impl Workspace {
                 "gx_program_patch"=>json!({"applied":false,"error":e}),
                 "gx_handover_verify"=>json!({"ok":false,"error":e,"readOnly":true,"programModified":false,"simulatorAccessed":false,"physicalPlc":false}),
                 "gx_handover_export"=>json!({"ok":false,"error":e,"programModified":false,"physicalPlc":false}),
-                "gx_diagnose_output" | "gx_change_impact" | "gx_safety_audit" => {
+                "gx_diagnose_output"
+                | "gx_change_impact"
+                | "gx_safety_audit"
+                | "gx_io_table_check"
+                | "gx_baseline_drift" => {
                     json!({"ok":false,"error":e,"readOnly":true,"physicalPlc":false})
                 }
                 _=>json!({"error":e}),
@@ -285,13 +292,19 @@ impl Workspace {
         if tool == "gx_change_impact" {
             return analysis::impact(self, a);
         }
+        if tool == "gx_baseline_drift" {
+            return production::baseline_drift(self, a);
+        }
         if tool == "gx_sfc_preview" {
             return Ok(sfc::preview(&a["table"])
                 .unwrap_or_else(|e| json!({"valid":false,"runnable":false,"error":e})));
         }
         let name = text(a, "name", "")?;
         if self.snapshots.contains_key(name)
-            && !matches!(tool, "gx_diagnose_output" | "gx_safety_audit")
+            && !matches!(
+                tool,
+                "gx_diagnose_output" | "gx_safety_audit" | "gx_io_table_check"
+            )
         {
             return Err("只读工程快照仅用于分析".into());
         }
@@ -495,6 +508,13 @@ impl Workspace {
             let result = safety::audit(name, &cpu, &p, &rungs, &sites, &self.comments(name)?, a)?;
             let version = handover::digest(il::render(&p).as_bytes());
             handover::remember(self, name, &cpu, &version, "safety_audit", "current", &result);
+            return Ok(result);
+        }
+        if tool == "gx_io_table_check" {
+            let result =
+                production::io_table_check(name, &cpu, &sites, &self.comments(name)?, a)?;
+            let version = handover::digest(il::render(&p).as_bytes());
+            handover::remember(self, name, &cpu, &version, "io_table_check", "current", &result);
             return Ok(result);
         }
         if tool == "gx_trace_device" {

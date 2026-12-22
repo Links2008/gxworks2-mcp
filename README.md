@@ -74,7 +74,7 @@ GXWORKS2_MCP_TRANSPORT = "stdio"
 }
 ```
 
-当前 Rust 服务默认提供 **21 个核心工具**（含新增生产级静态安全门禁 `gx_safety_audit`），以 `.gxw` 路径工作。既有 59 工具工作流可设置 `GXWORKS2_MCP_TOOL_PROFILE = "legacy"`。修改路径或档位后重连 MCP 即可生效。
+当前 Rust 服务默认提供 **23 个核心工具**（含新增生产级静态安全门禁 `gx_safety_audit`、电气 I/O 点表核验 `gx_io_table_check` 与防篡改基线比对 `gx_baseline_drift`），以 `.gxw` 路径工作。既有 61 工具工作流可设置 `GXWORKS2_MCP_TOOL_PROFILE = "legacy"`。修改路径或档位后重连 MCP 即可生效。
 
 ---
 
@@ -114,7 +114,10 @@ GXWORKS2_MCP_TRANSPORT = "stdio"
    ```json
    {"cpu":"FX3U","dry_run":true,"rungs":[{"out":"M20","logic":{"and":["X0","X1"]}}]}
    ```
-2. **生产级静态安全门禁（`gx_safety_audit`）**：在下载或交接前扫描双字/位组隐式写重叠（如 `DMOV D10` 与 `MOV D11` 踩踏）、正反转/升降互斥输出互锁（防并联支路旁路）、急停条件全路径串联覆盖、孤儿 `SET` 锁存与 STL 死步以及未注释物理 I/O：
+2. **生产级静态安全门禁（`gx_safety_audit`）、电气 I/O 点表核验（`gx_io_table_check`）与防篡改基线比对（`gx_baseline_drift`）**：
+   - `gx_safety_audit`：下载前扫描双字/位组隐式写重叠、互斥输出常闭互锁（防并联支路旁路）、急停全路径串联覆盖、孤儿 `SET` 锁存与 STL 死步以及未注释物理 I/O；
+   - `gx_io_table_check`：将电气图纸 CSV 点表与 GXW 工程双向核对，一键查出漏登物理 I/O、方向冲突、注释不一致与宽度超限，并生成可直接导入的 `suggestedDeviceComments`；
+   - `gx_baseline_drift`：对比受控归档基线与现场回读 GXW，自动揪出新增 `M8000` 旁路、删减常闭互锁、新增物理输出与私改定时/计数器预设值。
    ```json
    {"path":"D:/PLC/line1.gxw","mutex_pairs":[["Y0","Y1"]],"estop_devices":["X7"]}
    ```

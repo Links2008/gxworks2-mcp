@@ -116,13 +116,15 @@ fn default_core_catalog_is_compact_and_hides_legacy_calls() {
             .contains("word")
     );
     let tools = listing["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 21);
-    assert!(serde_json::to_vec(&listing).unwrap().len() <= 24_500);
+    assert_eq!(tools.len(), 23);
+    assert!(serde_json::to_vec(&listing).unwrap().len() <= 26_500);
     assert!(init["result"]["instructions"].as_str().unwrap().len() <= 1_100);
     for name in [
         "gx_project_read",
         "gx_gxw_patch",
         "gx_safety_audit",
+        "gx_io_table_check",
+        "gx_baseline_drift",
         "gx_simulator_session",
     ] {
         assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
@@ -337,7 +339,7 @@ fn tool_catalog_and_field_errors_over_stdio() {
     client.initialize();
     let list = client.request(1, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 59);
+    assert_eq!(tools.len(), 61);
     let mut titles = std::collections::BTreeSet::new();
     for tool in tools {
         let title = tool["title"].as_str().expect("missing tool title");
@@ -1512,7 +1514,13 @@ fn both_profiles_advertise_guarded_writes_and_validate_limits() {
 fn first_run_notice_appears_once_and_safety_audit_runs_over_stdio() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    let mut client = Client::spawn(None, &[("GXWORKS2_MCP_HOME", home.to_str().unwrap())]);
+    let mut client = Client::spawn(
+        None,
+        &[
+            ("GXWORKS2_MCP_HOME", home.to_str().unwrap()),
+            ("GXWORKS2_DISABLE_STAR_PROMPT", "0"),
+        ],
+    );
     client.initialize();
     let first = client.tool(1, "gx_workspace_status", json!({}));
     assert_eq!(first["firstRunNotice"]["once"], true, "{first}");
@@ -1553,4 +1561,42 @@ fn first_run_notice_appears_once_and_safety_audit_runs_over_stdio() {
     assert!(audit["checks"]["wordOverlap"].as_u64().unwrap() >= 1);
     assert!(audit["checks"]["estopCoverage"].as_u64().unwrap() >= 1);
     assert!(audit["checks"]["mutexInterlock"].as_u64().unwrap() >= 1);
+
+    // 验证电气 I/O 点表核验与防篡改基线比对
+    let io_check = client.tool(
+        5,
+        "gx_io_table_check",
+        json!({
+            "path": gxw,
+            "io_csv": "软元件,类型,注释\nX0,输出,测试输入\nY0,输出,主轴\n"
+        }),
+    );
+    assert_eq!(io_check["ok"], true, "{io_check}");
+    assert_eq!(io_check["consistent"], false, "{io_check}");
+    assert_eq!(io_check["counts"]["directionConflicts"], 1);
+    assert!(io_check["counts"]["undeclaredInSheet"].as_u64().unwrap() >= 2);
+
+    let gxw_site = dir.path().join("site_tampered.gxw");
+    let built_site = client.tool(
+        6,
+        "gx_build_ladder",
+        json!({
+            "cpu": "FX3U",
+            "path": gxw_site,
+            "dry_run": false,
+            "confirm": true,
+            "compile_native": false,
+            "il": "LD X0\nDMOV K70000 D10\nLD X1\nMOV K1 D11\nLD X2\nOR M8000\nOUT Y0\nLD X3\nOUT Y5\nEND"
+        }),
+    );
+    assert_eq!(built_site["ok"], true, "{built_site}");
+    let drift = client.tool(
+        7,
+        "gx_baseline_drift",
+        json!({"baseline_path": gxw, "current_path": gxw_site}),
+    );
+    assert_eq!(drift["ok"], true, "{drift}");
+    assert_eq!(drift["drifted"], true, "{drift}");
+    assert_eq!(drift["riskLevel"], "high", "{drift}");
+    assert!(drift["riskCounts"]["high"].as_u64().unwrap() >= 2);
 }

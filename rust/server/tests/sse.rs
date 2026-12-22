@@ -99,7 +99,7 @@ fn legacy_sse_negotiates_on_loopback_and_checks_origin() {
     }
     let listed: Value = serde_json::from_str(&event(&mut events)).unwrap();
     assert_eq!(listed["id"], 8);
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 23);
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn streamable_http_initializes_and_lists_the_tools() {
         })
         .unwrap();
     let tools = listing["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 23);
     assert!(tools.iter().any(|tool| tool["name"] == "gx_project_read"));
     assert!(tools.iter().all(|tool| tool["name"] != "gx_import_csv"));
 }

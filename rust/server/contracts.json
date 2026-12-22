@@ -2620,5 +2620,79 @@
       "title": "gx_safety_auditOutput",
       "type": "object"
     }
+  },
+  {
+    "title": "电气 I/O 点表核验",
+    "description": "将电气图纸 CSV 点表与工作区程序和注释表双向核验：检出未登记物理 I/O、方向冲突、注释差异与显示宽度超限。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},
+    "inputSchema": {
+      "properties": {
+        "io_csv": {
+          "title": "Io Csv",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "io_csv"
+      ],
+      "title": "gx_io_table_checkArguments",
+      "type": "object"
+    },
+    "name": "gx_io_table_check",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_io_table_checkOutput",
+      "type": "object"
+    }
+  },
+  {
+    "title": "防篡改基线漂移比对",
+    "description": "对比工作区受控基线与现场回读程序，识别新增 M8000 旁路、删减常闭互锁触点、新增物理输出与私改定时/计数器设定值。",
+    "annotations": {"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},
+    "inputSchema": {
+      "properties": {
+        "after_name": {
+          "title": "After Name",
+          "type": "string"
+        },
+        "before_name": {
+          "title": "Before Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "before_name",
+        "after_name"
+      ],
+      "title": "gx_baseline_driftArguments",
+      "type": "object"
+    },
+    "name": "gx_baseline_drift",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "gx_baseline_driftOutput",
+      "type": "object"
+    }
   }
 ]
