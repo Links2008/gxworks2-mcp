@@ -1,4 +1,6 @@
 use crate::Result;
+#[path = "pulse.rs"]
+mod pulse;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,7 +9,16 @@ use std::{
 };
 
 pub trait Backend {
+    fn batch_inputs(&mut self, _: &[(String, i32)]) -> Result<bool> {
+        Ok(false)
+    }
     fn pid(&self) -> u32;
+    fn q_series(&self) -> bool {
+        false
+    }
+    fn batch(&mut self, _: &[&str]) -> Result<Option<Vec<i32>>> {
+        Ok(None)
+    }
     fn ensure_instance(&self) -> Result<()>;
     fn read(&mut self, device: &str) -> Result<i32>;
     fn read_pair(&mut self, low: &str, high: &str) -> Result<i32> {
@@ -24,7 +35,10 @@ struct Point {
     signed: bool,
 }
 impl Point {
-    fn new(device: &str, kind: Option<&str>) -> Result<Self> {
+    fn new(device: &str, kind: Option<&str>, q: bool) -> Result<Self> {
+        if q {
+            return Self::q_point(device, kind);
+        }
         let s = device.to_ascii_uppercase();
         let split = s
             .find(|c: char| c.is_ascii_digit())
@@ -82,6 +96,25 @@ impl Point {
             signed,
         })
     }
+    fn q_point(device: &str, kind: Option<&str>) -> Result<Self> {
+        let (mut key, lo, hi, high) = gx_author::q_layout(device, kind)?;
+        if key.starts_with(['T', 'C']) && key.as_bytes()[1].is_ascii_digit() {
+            key.insert(1, 'S')
+        }
+        Ok(Self {
+            source: device.into(),
+            key,
+            high,
+            bits: if hi == 1 {
+                1
+            } else if hi > 65535 {
+                32
+            } else {
+                16
+            },
+            signed: lo < 0,
+        })
+    }
     fn limits(&self) -> (i64, i64) {
         if self.signed {
             (-(1i64 << (self.bits - 1)), (1i64 << (self.bits - 1)) - 1)
@@ -90,10 +123,13 @@ impl Point {
         }
     }
     fn fetch(&self, b: &mut dyn Backend) -> Result<i64> {
-        let mut raw = i64::from(match &self.high {
+        let raw = i64::from(match &self.high {
             Some(high) => b.read_pair(&self.key, high)?,
             None => b.read(&self.key)?,
         });
+        self.convert(raw)
+    }
+    fn convert(&self, mut raw: i64) -> Result<i64> {
         if self.bits == 1 && raw != 0 && raw != 1 {
             return Err("模拟器位读数无效".into());
         }
@@ -106,15 +142,18 @@ impl Point {
 }
 type Values = BTreeMap<String, i64>;
 type Inputs = Vec<(Point, i32)>;
-fn inputs(v: &Value) -> Result<Inputs> {
+fn inputs(v: &Value, q: bool) -> Result<Inputs> {
     let obj = v
         .as_object()
         .filter(|o| !o.is_empty() && o.len() <= 256)
         .ok_or("输入数量须为1..256")?;
+    if q && obj.len() > 128 {
+        return Err("Q 复测每步至多 128 输入".into());
+    }
     let mut out = vec![];
     let mut seen = BTreeSet::new();
     for (d, v) in obj {
-        let p = Point::new(d, None)?;
+        let p = Point::new(d, None, q)?;
         let n = v
             .as_i64()
             .filter(|v| *v == 0 || *v == 1)
@@ -126,7 +165,7 @@ fn inputs(v: &Value) -> Result<Inputs> {
     }
     Ok(out)
 }
-fn points(devs: &[String], types: &Value) -> Result<Vec<Point>> {
+fn points(devs: &[String], types: &Value, q: bool) -> Result<Vec<Point>> {
     if devs.is_empty() || devs.len() > 256 {
         return Err("读取数量须为1..256".into());
     }
@@ -145,6 +184,7 @@ fn points(devs: &[String], types: &Value) -> Result<Vec<Point>> {
                     .get(d)
                     .map(|s| s.as_str().ok_or("数据类型必须是字符串"))
                     .transpose()?,
+                q,
             )
         })
         .collect()
@@ -152,8 +192,29 @@ fn points(devs: &[String], types: &Value) -> Result<Vec<Point>> {
 fn read(b: &mut dyn Backend, points: &[Point]) -> Result<Values> {
     b.ensure_instance()?;
     let mut result = Values::new();
-    for p in points {
-        result.insert(p.source.clone(), p.fetch(b)?);
+    if b.q_series() {
+        let keys: Vec<_> = points
+            .iter()
+            .flat_map(|p| std::iter::once(p.key.as_str()).chain(p.high.as_deref()))
+            .collect();
+        let words = b
+            .batch(&keys)?
+            .filter(|v| v.len() == keys.len())
+            .ok_or("Q 批读点数不符")?;
+        let mut it = words.into_iter();
+        for p in points {
+            let lo = it.next().ok_or("缺少 Q 低字")?;
+            let raw = if p.high.is_some() {
+                (lo & 65535) | ((it.next().ok_or("缺少 Q 高字")? & 65535) << 16)
+            } else {
+                lo
+            };
+            result.insert(p.source.clone(), p.convert(i64::from(raw))?);
+        }
+    } else {
+        for p in points {
+            result.insert(p.source.clone(), p.fetch(b)?);
+        }
     }
     b.ensure_instance()?;
     Ok(result)
@@ -161,6 +222,18 @@ fn read(b: &mut dyn Backend, points: &[Point]) -> Result<Values> {
 fn write(b: &mut dyn Backend, inputs: &Inputs) -> Result<Values> {
     b.ensure_instance()?;
     let mut result = Values::new();
+    if b.q_series() && !inputs.is_empty() {
+        let values = inputs
+            .iter()
+            .map(|(p, n)| (p.key.clone(), *n))
+            .collect::<Vec<_>>();
+        if b.batch_inputs(&values)? {
+            return Ok(inputs
+                .iter()
+                .map(|(p, n)| (p.source.clone(), i64::from(*n)))
+                .collect());
+        }
+    }
     for (p, n) in inputs {
         b.ensure_instance()?;
         b.input(&p.key, *n)?;
@@ -183,9 +256,9 @@ fn ms(v: &Value, k: &str, default: u64, min: u64, max: u64) -> Result<u64> {
     }
     Ok(n)
 }
-fn expectations(v: &Value, types: &Value) -> Result<(Values, Vec<Point>)> {
+fn expectations(v: &Value, types: &Value, q: bool) -> Result<(Values, Vec<Point>)> {
     let map = v.as_object().ok_or("每步必须有期望值")?;
-    let pp = points(&map.keys().cloned().collect::<Vec<_>>(), types)?;
+    let pp = points(&map.keys().cloned().collect::<Vec<_>>(), types, q)?;
     let mut expected = Values::new();
     for p in &pp {
         let (lo, hi) = p.limits();
@@ -198,6 +271,7 @@ fn expectations(v: &Value, types: &Value) -> Result<(Values, Vec<Point>)> {
     Ok((expected, pp))
 }
 struct Step {
+    types: Value,
     forbidden: Vec<Values>,
     inputs: Inputs,
     expect: Values,
@@ -223,6 +297,9 @@ impl Request {
         }
     }
     pub fn parse(tool: &str, a: &Value) -> Result<Self> {
+        Self::parse_for(tool, a, false)
+    }
+    pub fn parse_for(tool: &str, a: &Value, q: bool) -> Result<Self> {
         if tool != "gx_simulator_read" && a["confirm"] != true {
             return Err("操作虚拟 CPU 需要 confirm=true".into());
         }
@@ -234,11 +311,11 @@ impl Request {
                     .iter()
                     .map(|x| x.as_str().map(str::to_owned).ok_or("invalid device"))
                     .collect::<std::result::Result<Vec<_>, _>>()?;
-                Kind::Read(points(&devs, &a["types"])?)
+                Kind::Read(points(&devs, &a["types"], q)?)
             }
-            "gx_simulator_inputs" => Kind::Inputs(inputs(&a["values"])?),
+            "gx_simulator_inputs" => Kind::Inputs(inputs(&a["values"], q)?),
             "gx_simulator_press" => {
-                let p = Point::new(a["device"].as_str().ok_or("device is required")?, None)?;
+                let p = Point::new(a["device"].as_str().ok_or("device is required")?, None, q)?;
                 if !p.key.starts_with('X') {
                     return Err("只允许虚拟 X 按钮".into());
                 }
@@ -289,7 +366,7 @@ impl Request {
                     let mut inp = vec![];
                     if let Some(v) = step.get("inputs") {
                         if v.as_object().is_none_or(|o| !o.is_empty()) {
-                            inp = inputs(v)?
+                            inp = inputs(v, q)?
                         }
                     }
                     let types = &step["types"];
@@ -302,7 +379,7 @@ impl Request {
                             addresses.entry(addr.clone()).or_insert_with(|| v.clone());
                         }
                     }
-                    points(&addresses.keys().cloned().collect::<Vec<_>>(), types)?;
+                    points(&addresses.keys().cloned().collect::<Vec<_>>(), types, q)?;
                     let subset = |map: &serde_json::Map<String, Value>| -> Value {
                         Value::Object(
                             map.keys()
@@ -313,11 +390,12 @@ impl Request {
                     let (expect, mut pp) = expectations(
                         &step["expect"],
                         &subset(step["expect"].as_object().unwrap()),
+                        q,
                     )?;
                     let mut forbids = vec![];
                     for rule in &forbidden {
                         let (values, extra) =
-                            expectations(&Value::Object((*rule).clone()), &subset(rule))?;
+                            expectations(&Value::Object((*rule).clone()), &subset(rule), q)?;
                         forbids.push(values);
                         for point in extra {
                             if !pp.iter().any(|q| q.source == point.source) {
@@ -342,6 +420,11 @@ impl Request {
                         .unwrap_or("");
                     budget += timeout + hold;
                     all.push(Step {
+                        types: if types.as_object().is_some_and(|t| !t.is_empty()) {
+                            types.clone()
+                        } else {
+                            Value::Null
+                        },
                         forbidden: forbids,
                         inputs: inp,
                         expect,
@@ -362,6 +445,33 @@ impl Request {
         Ok(Self(op))
     }
 }
+/// Hold the same simulator guard and backend throughout capture, test and cleanup.
+pub(crate) fn verify_restoring(b: &mut dyn Backend, req: Request) -> Result<Value> {
+    let Kind::Verify(steps, _) = &req.0 else {
+        return Err("expected steps".into());
+    };
+    let mut seen = BTreeSet::new();
+    let mut saved = vec![];
+    for (p, _) in steps.iter().flat_map(|s| &s.inputs) {
+        if seen.insert(p.key.clone()) {
+            b.ensure_instance()?;
+            saved.push((p.clone(), p.fetch(b)? as i32));
+        }
+    }
+    let result = execute_with(b, req);
+    let mut errors = vec![];
+    for item in saved {
+        if let Err(e) = write(b, &vec![item.clone()]) {
+            errors.push(format!("{}: {e}", item.0.source));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(format!("虚拟输入未全部还原，请复核模拟器 {errors:?}"));
+    }
+    let mut report = result?;
+    report["inputsRestored"] = json!(true);
+    Ok(report)
+}
 fn elapsed(t: Instant) -> f64 {
     (t.elapsed().as_secs_f64() * 100000.).round() / 100.
 }
@@ -369,7 +479,7 @@ pub fn execute_with(b: &mut dyn Backend, req: Request) -> Result<Value> {
     let pid = b.pid();
     match req.0 {
         Kind::Read(pp) => Ok(
-            json!({"ok":true,"source":"GX Simulator2 / FXSimRun2","pid":pid,"values":read(b,&pp)?,"physicalPlc":false}),
+            json!({"ok":true,"source":if b.q_series(){"GX Simulator2 / QnXSimRun2"}else{"GX Simulator2 / FXSimRun2"},"pid":pid,"values":read(b,&pp)?,"physicalPlc":false}),
         ),
         Kind::Inputs(v) => {
             Ok(json!({"ok":true,"pid":pid,"values":write(b,&v)?,"physicalPlc":false}))
@@ -413,12 +523,14 @@ pub fn execute_with(b: &mut dyn Backend, req: Request) -> Result<Value> {
                         gap = gap.max(time.duration_since(prev).as_secs_f64() * 1000.)
                     }
                     last = Some(time);
-                    if timeline
-                        .back()
-                        .is_none_or(|v: &Value| v["values"] != json!(values))
-                    {
-                        timeline
-                            .push_back(json!({"step":index,"atMs":elapsed(begin),"values":values}));
+                    if timeline.back().is_none_or(|v: &Value| {
+                        v["values"] != json!(values) || v["types"] != step.types
+                    }) {
+                        let mut frame = json!({"step":index,"atMs":elapsed(begin),"values":values});
+                        if !step.types.is_null() {
+                            frame["types"] = step.types.clone();
+                        }
+                        timeline.push_back(frame);
                         if timeline.len() > 256 {
                             timeline.pop_front();
                             truncated = true
@@ -470,3 +582,242 @@ pub fn execute_with(b: &mut dyn Backend, req: Request) -> Result<Value> {
     }
 }
 use std::collections::VecDeque;
+
+fn capture_points(a: &Value, q: bool) -> Result<Vec<Point>> {
+    let names = a["devices"]
+        .as_array()
+        .filter(|n| !n.is_empty() && n.len() <= 64)
+        .ok_or("录波需要 1–64 个地址")?
+        .iter()
+        .map(|d| d.as_str().map(String::from).ok_or("无效地址"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let list = points(&names, &a["types"], q)?;
+    let mut used = BTreeSet::new();
+    for p in &list {
+        if !used.insert(p.key.clone()) || p.high.as_ref().is_some_and(|h| !used.insert(h.clone())) {
+            return Err("录波地址重复或重叠".into());
+        }
+    }
+    let t = &a["trigger"];
+    let p = list
+        .iter()
+        .find(|p| t["device"] == p.source)
+        .ok_or("trigger.device 必须在 devices 中")?;
+    let (l, h) = p.limits();
+    match t["op"].as_str() {
+        Some("rising" | "falling") if p.bits == 1 && t.get("value").is_none() => (),
+        Some("change") if t.get("value").is_none() => (),
+        Some("eq" | "ne" | "lt" | "gt" | "le" | "ge")
+            if t["value"].as_i64().is_some_and(|n| (l..=h).contains(&n)) =>
+        {
+            ()
+        }
+        _ => return Err("边沿仅适用位，比较触发须提供范围内的 value".into()),
+    }
+    let pre = ms(a, "pre_samples", 25, 0, 512)?;
+    let post = ms(a, "post_samples", 25, 0, 512)?;
+    if (pre + post + 1) * list.len() as u64 > 32000 {
+        return Err("采样点与窗口乘积过大".into());
+    }
+    ms(a, "sample_ms", 20, 5, 200)?;
+    ms(a, "timeout_ms", 60000, 100, 3600000)?;
+    Ok(list)
+}
+pub fn check_capture(a: &Value) -> Result<()> {
+    check_capture_for(a, false)
+}
+pub fn check_capture_for(a: &Value, q: bool) -> Result<()> {
+    capture_points(a, q).map(|_| ())
+}
+fn triggered(t: &Value, prev: Option<i64>, v: i64) -> bool {
+    let n = t["value"].as_i64().unwrap_or(0);
+    match t["op"].as_str() {
+        Some("rising") => prev == Some(0) && v == 1,
+        Some("falling") => prev == Some(1) && v == 0,
+        Some("change") => prev.is_some_and(|x| x != v),
+        Some("eq") => v == n,
+        Some("ne") => v != n,
+        Some("lt") => v < n,
+        Some("gt") => v > n,
+        Some("le") => v <= n,
+        Some("ge") => v >= n,
+        _ => false,
+    }
+}
+// The high-resolution request is scoped to one recorder thread's lifetime.
+// GX communication also waits internally. Always balance the WinMM request.
+#[cfg(windows)]
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(ms: u32) -> u32;
+    fn timeEndPeriod(ms: u32) -> u32;
+}
+struct Resolution(bool);
+impl Resolution {
+    fn acquire() -> Self {
+        #[cfg(windows)]
+        {
+            Self(unsafe { timeBeginPeriod(1) } == 0)
+        }
+        #[cfg(not(windows))]
+        {
+            Self(false)
+        }
+    }
+}
+impl Drop for Resolution {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.0 {
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+// Align reads to a monotonic schedule. Missed slots never become synthetic samples.
+fn next_slot(previous: Duration, now: Duration, step: Duration) -> (Duration, u64) {
+    let next = previous + step;
+    let skip = now
+        .saturating_sub(next)
+        .as_nanos()
+        .div_ceil(step.as_nanos());
+    (next + step.saturating_mul(skip as u32), skip as u64)
+}
+pub(crate) fn capture(b: &mut dyn Backend, a: &Value) -> Result<Value> {
+    let mut list = capture_points(a, b.q_series())?;
+    let mut probe = pulse::Probe::prepare(a, &mut list, b.q_series())?;
+    let pid = b.pid();
+    if a["pid"] != pid {
+        return Err("录波目标虚拟 CPU 已改变".into());
+    }
+    let t = &a["trigger"];
+    let key = t["device"].as_str().ok_or("触发点缺失")?;
+    let stop = a["_stop"].as_str().map(std::path::Path::new);
+    let pre = ms(a, "pre_samples", 25, 0, 512)? as usize;
+    let post = ms(a, "post_samples", 25, 0, 512)? as usize;
+    let period = ms(a, "sample_ms", 20, 5, 200)?;
+    let timeout = ms(a, "timeout_ms", 60000, 100, 3600000)?;
+    let mut frames = VecDeque::with_capacity(pre + post + 1);
+    let resolution = Resolution::acquire();
+    let step = Duration::from_millis(period);
+    let mut due = Duration::ZERO;
+    let mut skipped = 0u64;
+    let mut max_read = 0f64;
+    let mut total_read = 0f64;
+    let mut wake_delay = 0f64;
+    let setup = Instant::now();
+    let mut initial = read(b, &list)?;
+    if let Some(probe) = &probe {
+        let first = probe.decode(&mut initial)?[0];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            thread::sleep(Duration::from_millis(15));
+            initial = read(b, &list)?;
+            if probe.decode(&mut initial.clone())?[0] != first {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("仿真副本扫描计数未变化".into());
+            }
+        }
+    }
+    let mut baseline = Some(initial);
+    let setup_ms = elapsed(setup);
+    let mut trigger_reason = Value::Null;
+    let start = Instant::now();
+    let mut previous = None;
+    let mut last = None;
+    let mut trigger = None;
+    let mut samples = 0u64;
+    let mut worst = 0f64;
+    let mut over = 0;
+    let state = loop {
+        if stop.is_some_and(|p| p.exists()) {
+            break "cancelled";
+        }
+        if trigger.is_none() && start.elapsed() >= Duration::from_millis(timeout) {
+            break "timeout";
+        }
+        let begin = Instant::now();
+        wake_delay = wake_delay.max(start.elapsed().saturating_sub(due).as_secs_f64() * 1000.);
+        let mut values = if let Some(first) = baseline.take() {
+            first
+        } else {
+            read(b, &list)?
+        };
+        let read_ms = begin.elapsed().as_secs_f64() * 1000.;
+        max_read = max_read.max(read_ms);
+        total_read += read_ms;
+        let at = elapsed(start);
+        if let Some(prior) = last {
+            let gap: f64 = at - prior;
+            worst = worst.max(gap);
+            if gap > period as f64 * 1.5 {
+                over += 1
+            }
+        }
+        last = Some(at);
+        samples += 1;
+        let now = values[key];
+        let observed = triggered(t, previous, now);
+        let (fire, counts) = if let Some(p) = &mut probe {
+            let counters = p.decode(&mut values)?;
+            p.record(counters, previous, now, at, t["op"].as_str().unwrap_or(""))?
+        } else {
+            (observed, Value::Null)
+        };
+        if trigger.is_none() && fire {
+            trigger = Some(frames.len());
+            trigger_reason = json!(if probe.is_none() {
+                "sample"
+            } else if observed {
+                "scan_counter_and_sample"
+            } else {
+                "scan_counter_only"
+            });
+        }
+        previous = Some(now);
+        let mut frame = json!({"atMs":at,"values":values});
+        if !counts.is_null() {
+            frame["scanEdges"] = counts;
+        }
+        if samples == 1 {
+            if let Some(path) = a["_ready"].as_str() {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if !a["types"].is_null() {
+            frame["types"] = a["types"].clone();
+        }
+        frames.push_back(frame);
+        if let Some(i) = trigger {
+            if frames.len() > i + post {
+                break "triggered";
+            }
+        } else if frames.len() > pre {
+            frames.pop_front();
+        }
+        let (next, missed) = next_slot(due, start.elapsed(), step);
+        skipped += missed;
+        due = next;
+        if let Some(delay) = due.checked_sub(start.elapsed()) {
+            thread::sleep(delay);
+        }
+    };
+    let trigger_at = trigger
+        .and_then(|i| frames.get(i))
+        .map(|f| f["atMs"].clone());
+    Ok(
+        json!({"ok":true,"physicalPlc":false,"pid":pid,"source":if b.q_series(){"GX Simulator2 / QnXSimRun2"}else{"GX Simulator2"},"status":state,
+        "trigger":t,"pulseCoverage":if probe.is_some(){"main_end_counts"}else{"sampled_levels_only"},"triggerEvidence":trigger_reason,"edgeCounts":probe.as_ref().map(|p|p.summary()),"triggerIndex":trigger,"triggerAtMs":trigger_at,"preSamples":trigger.unwrap_or(frames.len()),
+        "postSamples":trigger.map(|i|frames.len()-1-i).unwrap_or(0),"windowComplete":trigger==Some(pre)&&state=="triggered",
+        "samples":samples,"sampleIntervalMs":period,"maxSampleGapMs":(worst*100.).round()/100.,
+        "timing":{"source":if b.q_series(){"GX monitor cache"}else{"direct"},"freshScanPerPollGuaranteed":false,"baselineSetupMs":setup_ms,"highResolutionRequested":resolution.0,"skippedSlots":skipped,"maxReadMs":(max_read*100.).round()/100.,"meanReadMs":(total_read*100./samples.saturating_sub(1).max(1) as f64).round()/100.,"maxStartDelayMs":(wake_delay*100.).round()/100.},"gapsAbove1_5Periods":over,"elapsedMs":elapsed(start),"changeOnly":false,"timelineTruncated":samples>frames.len() as u64,
+        "timeline":frames,"programMatchVerified":false,"continuousCoverageVerified":false}),
+    )
+}

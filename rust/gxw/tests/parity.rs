@@ -66,6 +66,20 @@ fn offline_read_receipts_match_original_tools() {
                 body["coverage"] = json!(0.0);
                 body["stopReason"] = json!("LD operand unreadable at 0x3");
             }
+            // The Python reader treated the year/month of the sample (2017-02)
+            // as part of the ST magic. The Rust reader accepts other dates and
+            // correctly rejects the 2016-12 axis POUs at their non-ST (D0) tag.
+            // Assert the exact difference before checking the legacy receipt.
+            if sample == "MotionControl_JEC_FBs_Q_a" && name == "gx_gxw_st_read" {
+                let rows = result["programs"].as_array_mut().unwrap();
+                assert_eq!(rows.len(), 3);
+                for (row, axis) in rows[1..].iter_mut().zip(["PrgAxis1", "PrgAxis2"]) {
+                    assert_eq!(row["name"], format!("{axis}.Program.pou"));
+                    assert_eq!(row["status"], "unsupported");
+                    assert_eq!(row["reason"], "未识别为已验证的 Q 系列 ST 正文记录");
+                    row["reason"] = json!("未识别为已验证的 Q 系列 ST 源码头");
+                }
+            }
             result.sort_all_objects();
             let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&result).unwrap()));
             assert_eq!(

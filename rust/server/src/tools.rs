@@ -101,6 +101,14 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "plc_find_ports" => mc::find_ports(args),
         "plc_probe_serial" if args["backend"] == "gxworks2" => Ok(gx_desktop::serial_probe(args)),
         "plc_probe_serial" => serial::probe(args),
+        "gx_simulator_start" | "gx_simulator_stop" if args["confirm"] == true => {
+            let _guard =
+                match gx_native_host::simulator_transition_guard(name == "gx_simulator_start") {
+                    Ok(guard) => guard,
+                    Err(e) => return Ok(json!({"ok":false,"error":e,"physicalPlc":false})),
+                };
+            gx_simulator::call(name, args).unwrap()
+        }
         "gx_diagnose_output" if args["snapshot"].is_null() => Ok(gx_simulator::diagnose(args)),
         "gx_sfc_preview" if !args["spec"].is_null() => gx_native_host::call(name, args).unwrap(),
         _ => gx_author::call(name, args)

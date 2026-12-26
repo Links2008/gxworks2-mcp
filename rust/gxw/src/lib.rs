@@ -1,15 +1,24 @@
 mod diff;
 pub mod project;
 pub mod qcd;
+mod review;
 pub mod sfc;
 mod st;
 pub mod tokens;
 mod view;
+pub use review::{comm_diagnose, dataflow, timing_data};
 use serde_json::{json, Value};
 pub use view::program_capabilities;
 
 pub const TOOLS: &[&str] = &[
     "gx_gxw_st_read",
+    "gx_project_scan",
+    "gx_project_xref",
+    "gx_project_explain",
+    "gx_fault_trace",
+    "gx_fault_replay",
+    "gx_project_context",
+    "gx_comm_review",
     "gx_gxw_st_compare",
     "gx_gxw_comments",
     "gx_sfc_read",
@@ -44,7 +53,7 @@ pub(crate) fn index(args: &Value, key: &str, default: usize) -> Result<usize> {
             .ok_or_else(|| format!("{key} must be a nonnegative integer")),
     }
 }
-pub(crate) fn page_settings(args: &Value) -> Result<(usize, usize)> {
+pub fn page_settings(args: &Value) -> Result<(usize, usize)> {
     let invalid = || "start 必须是非负整数，limit 必须是 1..200".to_string();
     let start = index(args, "start", 0).map_err(|_| invalid())?;
     let limit = index(args, "limit", 100).map_err(|_| invalid())?;
@@ -55,6 +64,10 @@ pub(crate) fn page_settings(args: &Value) -> Result<(usize, usize)> {
 }
 pub fn call(name: &str, args: &Value) -> Option<Result<Value>> {
     let output = match name {
+        "gx_comm_review" | "gx_project_context" | "gx_fault_replay" | "gx_fault_trace"
+        | "gx_project_explain" | "gx_project_xref" | "gx_project_scan" => {
+            review::run(name, args).unwrap_or_else(|e| json!({"ok":false,"error":e}))
+        }
         "gx_gxw_st_read" | "gx_gxw_st_compare" => {
             let result = page_settings(args).and_then(|_| {
                 if name == "gx_gxw_st_read" {

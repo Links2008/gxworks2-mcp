@@ -93,6 +93,108 @@ impl Drop for Client {
 }
 
 #[test]
+fn project_review_is_read_only_in_both_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    for profile in ["core", "legacy"] {
+        let mut client = Client::spawn(Some(profile), &[]);
+        client.initialize();
+        let file = dir.path().join(format!("{profile}.gxw"));
+        let built=client.tool(1,"gx_build_ladder",json!({"cpu":"FX3U","path":file,"dry_run":false,"confirm":true,
+            "compile_native":false,"il":"LD X0\nOUT M10\nLD M10\nAND X1\nOUT M20\nLD M20\nOUT Y0\nEND"}));
+        assert!(file.is_file(), "{built}");
+        let before = std::fs::read(&file).unwrap();
+        let scan = client.tool(2, "gx_project_scan", json!({"path":file,"limit":1}));
+        assert_eq!(scan["coverage"]["completeBlocks"], 1, "{scan}");
+        assert_eq!(scan["nextStart"], 1);
+        let xref = client.tool(
+            3,
+            "gx_project_xref",
+            json!({"path":file,"device":"M20","source_sha256":scan["sourceSha256"]}),
+        );
+        assert_eq!(xref["counts"], json!({"R":1,"W":1}), "{xref}");
+        let notes = client.tool(4, "gx_project_explain", json!({"path":file,"device":"Y0"}));
+        assert_eq!(notes["devices"][0]["draftSource"], "logic_only", "{notes}");
+        let trace=client.tool(5,"gx_fault_trace",json!({"path":file,"device":"Y0","snapshot":{"M8000":1,"Y0":0,"M20":0,"M10":0,"X0":0,"X1":1}}));
+        assert_eq!(trace["status"], "blocked", "{trace}");
+        assert_eq!(
+            trace["candidates"][0]["path"],
+            json!(["Y0", "M20", "M10", "X0"])
+        );
+        let missing = client.tool(6, "gx_fault_trace", json!({"path":file,"device":"Y0"}));
+        assert_eq!(missing["status"], "needs_snapshot");
+        assert_eq!(missing["physicalPlc"], false);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+}
+
+#[test]
+fn maintenance_tools_replay_and_restore_across_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let env = [("GXWORKS2_MCP_HOME", home), ("GXWORKS2_EVIDENCE_DIR", home)];
+    let mut client = Client::spawn(Some("core"), &env);
+    client.initialize();
+    let base = dir.path().join("A.gxw");
+    let current = dir.path().join("B.gxw");
+    for (file, il) in [
+        (&base, "LD X0\nANI X1\nOUT Y0\nEND"),
+        (
+            &current,
+            "LD X0\nANI X1\nOR X2\nOUT Y0\nLD M8411\nMOV H1087 D8400\nEND",
+        ),
+    ] {
+        let built=client.tool(1,"gx_build_ladder",json!({"cpu":"FX3U","il":il,"path":file,"dry_run":false,"confirm":true,"compile_native":false}));
+        assert!(file.is_file(), "{built}");
+    }
+    let before = std::fs::read(&current).unwrap();
+    let plan = client.tool(
+        2,
+        "gx_retest_plan",
+        json!({"path":current,"baseline_path":base}),
+    );
+    assert!(
+        plan["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["code"] == "interlock_contact_removed"),
+        "{plan}"
+    );
+    let saved = client.tool(
+        3,
+        "gx_project_context",
+        json!({"action":"save","path":current,"source_sha256":plan["sourceSha256"],
+        "pending":["复核 X2"],"watch":["Y0"],"evidence_ids":plan["currentEvidenceIds"]}),
+    );
+    assert_eq!(saved["status"], "saved", "{saved}");
+    drop(client);
+    let mut client = Client::spawn(Some("legacy"), &env);
+    client.initialize();
+    let recovered = client.tool(1, "gx_project_context", json!({"path":current}));
+    assert_eq!(recovered["status"], "restored", "{recovered}");
+    assert_eq!(recovered["context"]["pending"][0], "复核 X2");
+    assert_eq!(recovered["verifiedEvidence"].as_array().unwrap().len(), 2);
+    let replay = client.tool(
+        2,
+        "gx_fault_replay",
+        json!({"path":current,"device":"Y0","expected":1,
+        "csv":"atMs,Y0,X0,X1,X2,M8000\n0,1,1,0,0,1\n8,0,1,1,0,1\n15,1,1,0,0,1"}),
+    );
+    assert_eq!(replay["firstObservedMismatch"]["frame"], 1, "{replay}");
+    assert_eq!(replay["focus"]["diagnosis"]["status"], "blocked");
+    let review = client.tool(
+        3,
+        "gx_comm_review",
+        json!({"path":current,"serial":{"D8400":{"baud":19200}}}),
+    );
+    assert_eq!(
+        review["entries"][0]["findings"][0]["code"], "serial_mismatch",
+        "{review}"
+    );
+    assert_eq!(std::fs::read(&current).unwrap(), before);
+}
+
+#[test]
 fn default_core_catalog_is_compact_and_hides_legacy_calls() {
     let mut client = Client::spawn(None, &[]);
     let init = client.request(
@@ -116,7 +218,7 @@ fn default_core_catalog_is_compact_and_hides_legacy_calls() {
             .contains("word")
     );
     let tools = listing["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 39);
     assert!(serde_json::to_vec(&listing).unwrap().len() <= 26_500);
     assert!(init["result"]["instructions"].as_str().unwrap().len() <= 1_100);
     for name in [
@@ -339,7 +441,7 @@ fn tool_catalog_and_field_errors_over_stdio() {
     client.initialize();
     let list = client.request(1, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 61);
+    assert_eq!(tools.len(), 77);
     let mut titles = std::collections::BTreeSet::new();
     for tool in tools {
         let title = tool["title"].as_str().expect("missing tool title");
@@ -815,7 +917,8 @@ fn fx_parallel_compile_comment_and_patch() {
     let before = std::fs::read(&path).unwrap();
     let seen = client.tool(2, "gx_project_read", json!({"path":path,"limit":100}));
     assert_eq!(seen["body"]["deviceComments"], comments);
-    assert_eq!(seen["body"]["il"], il);
+    let expected_il = il.replace("\r\n", "\n");
+    assert_eq!(seen["body"]["il"], expected_il);
     let index = client.tool(3, "gx_gxw_patch", json!({"path":path}));
     let cmd = index["instructions"]
         .as_array()
@@ -831,7 +934,7 @@ fn fx_parallel_compile_comment_and_patch() {
     assert_eq!(save["nativeProjectCompile"]["reopenStatus"], "verified");
     let seen = client.tool(6, "gx_project_read", json!({"path":output,"limit":100}));
     assert_eq!(seen["body"]["deviceComments"], comments);
-    assert_eq!(seen["body"]["il"], il.replace("K70000", "K72000"));
+    assert_eq!(seen["body"]["il"], expected_il.replace("K70000", "K72000"));
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
@@ -1599,4 +1702,83 @@ fn first_run_notice_appears_once_and_safety_audit_runs_over_stdio() {
     assert_eq!(drift["drifted"], true, "{drift}");
     assert_eq!(drift["riskLevel"], "high", "{drift}");
     assert!(drift["riskCounts"]["high"].as_u64().unwrap() >= 2);
+}
+
+#[test]
+fn audit_receipt_reconnect_scope_and_explicit_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("evidence");
+    let env = [("GXWORKS2_EVIDENCE_DIR", store.to_str().unwrap())];
+    let file = dir.path().join("audit.gxw");
+    let other = dir.path().join("copy.gxw");
+    let mut c = Client::spawn(None, &env);
+    c.initialize();
+    let st = c.tool(1, "gx_workspace_status", json!({}));
+    assert_eq!(st["serverVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(st["toolCount"], 39);
+    let result = c.tool(
+        2,
+        "gx_build_ladder",
+        json!({"path":file,"cpu":"FX3U","dry_run":false,"confirm":true,
+       "compile_native":false,"il":"LD X0\nOUT Y0\nEND"}),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    std::fs::copy(&file, &other).unwrap();
+    let a = c.tool(
+        3,
+        "gx_safety_audit",
+        json!({"path":file,"estop_devices":["X7"]}),
+    );
+    assert_eq!(a["persisted"], true, "{a}");
+    assert_eq!(a["passed"], false);
+    let b = c.tool(
+        4,
+        "gx_safety_audit",
+        json!({"path":file,"estop_devices":["X0"]}),
+    );
+    assert_eq!(b["passed"], true, "{b}");
+    let ambiguous = c.tool(
+        5,
+        "gx_handover_export",
+        json!({"path":file,"output_path":dir.path().join("ambiguous.zip")}),
+    );
+    assert_eq!(
+        ambiguous["auditSummary"]["status"], "not_evaluated",
+        "{ambiguous}"
+    );
+    let io=c.tool(6,"gx_io_table_check",json!({"path":file,"io_csv":"device,direction\nX0,input\nY0,output\nY1,output","spare_devices":["Y1"]}));
+    assert_eq!(io["consistent"], true, "{io}");
+    drop(c);
+    let mut c = Client::spawn(None, &env);
+    c.initialize();
+    let zip = dir.path().join("receipt.zip");
+    let id = &a["archiveEvidenceId"];
+    let out = c.tool(
+        1,
+        "gx_handover_export",
+        json!({"path":file,"output_path":zip,"evidence_ids":[id]}),
+    );
+    assert_eq!(out["auditSummary"]["status"], "failed", "{out}");
+    let check = c.tool(
+        2,
+        "gx_handover_verify",
+        json!({"path":zip,"source_path":file}),
+    );
+    assert_eq!(check["ok"], true, "{check}");
+    assert_eq!(check["sourceMatch"], true);
+    assert_eq!(check["auditSummary"]["passed"], false);
+    for (i, source) in [&other, &file].iter().enumerate() {
+        if i == 1 {
+            std::fs::write(store.join(format!("{}.json", id.as_str().unwrap())), b"{}").unwrap();
+        }
+        let target = dir.path().join("refused.zip");
+        let r = c.request(
+            3 + i as u32,
+            "tools/call",
+            json!({"name":"gx_handover_export","arguments":{
+           "path":source,"output_path":target,"evidence_ids":[id]}}),
+        );
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        assert!(!target.exists());
+    }
 }

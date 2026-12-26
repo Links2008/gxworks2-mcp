@@ -1,4 +1,5 @@
 mod analysis;
+pub mod context;
 pub mod csvio;
 mod diagnose;
 mod edits;
@@ -11,10 +12,48 @@ mod safety;
 mod sfc;
 mod validate;
 pub mod workspace;
+pub use diagnose::evaluate_transition;
+pub use diagnose::{
+    diagnose as diagnose_snapshot, point as snapshot_point, point_for, q_layout, sample_layout,
+};
 pub use edits::InstructionIndex;
 pub use handover::EvidenceStore;
 pub use il::compile as rung_instructions;
 pub use il::parse as parse_il;
+pub use il::parse_line as parse_instruction;
+pub use logic::{build as build_logic, leaves as logic_contacts, Node as LogicNode, Rung};
+pub use validate::canonical as canonical_device;
+pub fn reference_direction_known(op: &str) -> bool {
+    let op = fx::base(op);
+    is_contact(op)
+        || il::action(op).is_some()
+        || fx::sequential(op)
+        || matches!(
+            op,
+            "STL"
+                | "OUT"
+                | "SET"
+                | "RST"
+                | "PLS"
+                | "PLF"
+                | "INC"
+                | "DEC"
+                | "DINC"
+                | "DDEC"
+                | "FMOV"
+                | "BMOV"
+                | "DFMOV"
+                | "ZRST"
+                | "FROM"
+                | "DFROM"
+                | "TO"
+                | "DTO"
+                | "CMP"
+                | "DCMP"
+                | "ZCP"
+                | "DZCP"
+        )
+}
 pub use il::Ins as Instruction;
 pub fn is_contact(op: &str) -> bool {
     il::contact(op).is_some()
@@ -45,17 +84,128 @@ pub fn checked_ladder(
     Ok(program)
 }
 
+/// Exact project identities returned by GX Works2. No prefix matching for writes.
+pub fn native_ladder_group(cpu: &str) -> Option<&'static str> {
+    match cpu.trim().to_ascii_uppercase().as_str() {
+        "FX3U" | "FX3UC" | "FX3U/FX3UC" => Some("FX3U/FX3UC"),
+        "FX2N" | "FX2NC" | "FX2N/FX2NC" => Some("FX2N/FX2NC"),
+        "FX3G" | "FX3GC" | "FX3GA" | "FX3GE" | "FX3G/FX3GC" => Some("FX3G"),
+        "Q03UDV" => Some("Q03UDV"),
+        "Q04UDV" => Some("Q04UDV"),
+        "Q06UDV" => Some("Q06UDV"),
+        "Q13UDV" => Some("Q13UDV"),
+        "Q26UDV" => Some("Q26UDV"),
+        _ => None,
+    }
+}
+
+pub fn native_fx_group(cpu: &str) -> Option<&'static str> {
+    native_ladder_group(cpu).filter(|g| g.starts_with("FX"))
+}
+
+/// A conservative common subset for the additional model groups.
+/// Applied to creation, existing-source review, and patch operations.
+pub fn check_native_subset(program: &[Instruction], cpu: &str) -> Res<()> {
+    let group = native_ladder_group(cpu).ok_or("未支持的原生梯形图型号")?;
+    if group == "FX3U/FX3UC" {
+        return Ok(());
+    }
+    let q = group.starts_with('Q');
+    for ins in program {
+        if q && ins.note.is_some() {
+            return Err("Q 系列暂不写入行注释".into());
+        }
+        if (q && ins.op == "INV")
+            || !matches!(
+                ins.op.as_str(),
+                "LD" | "LDI"
+                    | "AND"
+                    | "ANI"
+                    | "OR"
+                    | "ORI"
+                    | "OUT"
+                    | "SET"
+                    | "RST"
+                    | "ANB"
+                    | "ORB"
+                    | "MPS"
+                    | "MRD"
+                    | "MPP"
+                    | "INV"
+                    | "MOV"
+                    | "INC"
+                    | "END"
+            )
+        {
+            return Err(format!("{cpu} 尚未验证指令 {}", ins.op));
+        }
+        for (slot, arg) in ins.args.iter().enumerate() {
+            let upper = arg.to_ascii_uppercase();
+            let invalid = || format!("{cpu} 基础梯形图不支持 {} 的操作数 {}", ins.op, arg);
+            if q && upper == "SM400"
+                && slot == 0
+                && matches!(ins.op.as_str(), "LD" | "LDI" | "AND" | "ANI" | "OR" | "ORI")
+            {
+                continue;
+            }
+            let (first, digits) = upper.split_at_checked(1).ok_or_else(invalid)?;
+            let allowed = match (ins.op.as_str(), slot) {
+                ("MOV", 0) => matches!(first, "K" | "D"),
+                ("MOV", 1) | ("INC", 0) => first == "D",
+                ("OUT", 1) => first == "K",
+                ("OUT", 0) if ins.args.len() == 2 => matches!(first, "T" | "C"),
+                ("RST", 0) => matches!(first, "M" | "Y" | "T" | "C"),
+                ("OUT" | "SET", 0) => matches!(first, "M" | "Y"),
+                ("LD" | "LDI" | "AND" | "ANI" | "OR" | "ORI", 0) => {
+                    matches!(first, "X" | "Y" | "M" | "T" | "C")
+                }
+                _ => false,
+            };
+            if !allowed || (q && matches!(first, "T" | "C")) {
+                return Err(invalid());
+            }
+            if q && matches!(first, "X" | "Y") {
+                if u16::from_str_radix(digits, 16).map_err(|_| invalid())? > 0xfff {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            if first == "K" {
+                let n = digits.parse::<i16>().map_err(|_| invalid())?;
+                if ins.op == "OUT" && n <= 0 {
+                    return Err(invalid());
+                }
+            } else {
+                let n = digits.parse::<u16>().map_err(|_| invalid())?;
+                if matches!(first, "X" | "Y") {
+                    let index = u16::from_str_radix(digits, 8).map_err(|_| invalid())?;
+                    if index >= if group == "FX2N/FX2NC" { 184 } else { 128 } {
+                        return Err(invalid());
+                    }
+                }
+                if (first == "M"
+                    && n >= 1536
+                    && !(!q
+                        && n == 8000
+                        && matches!(ins.op.as_str(), "LD" | "LDI" | "AND" | "ANI" | "OR" | "ORI")))
+                    || (first == "D" && n >= 8000)
+                    || (first == "C" && n >= 200)
+                    || (first == "T" && n >= 200)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_ladder_input(
     il: &str,
     rungs: Option<&[Value]>,
     cpu: &str,
 ) -> Res<(Vec<Instruction>, Value)> {
-    if !matches!(
-        cpu.trim().to_ascii_uppercase().as_str(),
-        "FX3U" | "FX3UC" | "FX3U/FX3UC"
-    ) {
-        return Err("原生编译支持 FX3U/FX3UC".into());
-    }
+    native_ladder_group(cpu).ok_or("未支持的原生梯形图型号")?;
     let has_il = !il.trim().is_empty();
     let has_rungs = rungs.is_some_and(|items| !items.is_empty());
     if has_il == has_rungs {
@@ -67,6 +217,9 @@ pub fn validate_ladder_input(
         il::compile(rungs.unwrap())?
     };
     let validation = validate::validate(&p, cpu);
+    if validation["ok"] == true {
+        check_native_subset(&p, cpu)?;
+    }
     Ok((p, validation))
 }
 
@@ -176,7 +329,13 @@ pub fn current_workspace() -> Result<Workspace, String> {
         .ok_or_else(|| "workspace not configured".into())
 }
 impl Workspace {
-    pub fn export_file_handover(&self, name: &str, output: &str, source: &Value) -> Res<Value> {
+    pub fn export_file_handover(
+        &self,
+        name: &str,
+        output: &str,
+        source: &Value,
+        selection: &Value,
+    ) -> Res<Value> {
         let _lock = self.read_lock(name)?;
         let (cpu, program) = self.program(name)?;
         let rungs = logic::build(&program, cpu.to_ascii_uppercase().starts_with("FX"))?;
@@ -190,6 +349,7 @@ impl Workspace {
             &sites,
             output,
             Some(source),
+            selection,
         )
     }
 
@@ -217,16 +377,14 @@ impl Workspace {
                 return Ok(());
             }
         };
-        let id = handover::remember(
-            self,
-            name,
-            cpu,
-            version,
-            "simulator_verify",
-            "current",
-            &json!({"result":result,"workspaceStable":stable,"programMatchVerified":false}),
-        );
-        result["archiveEvidenceId"] = json!(id);
+        let mut entry =
+            json!({"result":result,"workspaceStable":stable,"programMatchVerified":false});
+        handover::attach_receipt(self, name, cpu, version, "simulator_verify", &mut entry);
+        for key in ["persisted", "archiveEvidenceId", "archiveWarning"] {
+            if let Some(v) = entry.get(key) {
+                result[key] = v.clone();
+            }
+        }
         Ok(())
     }
     pub fn diagnose_live(
@@ -260,8 +418,8 @@ impl Workspace {
         sampled["sampledAt"] = chrono::Utc::now().to_rfc3339().into();
         sampled["atomic"] = false.into();
         result["sampling"] = sampled;
-        if let Some(hash) = result["programSha256"].as_str() {
-            handover::remember(self, name, &cpu, hash, "diagnostic", "current", &result);
+        if let Some(hash) = result["programSha256"].as_str().map(str::to_owned) {
+            handover::attach_receipt(self, name, &cpu, &hash, "diagnostic", &mut result);
         }
         Ok(result)
     }
@@ -505,16 +663,21 @@ impl Workspace {
             return Ok(analysis::lint(name, &p, &sites));
         }
         if tool == "gx_safety_audit" {
-            let result = safety::audit(name, &cpu, &p, &rungs, &sites, &self.comments(name)?, a)?;
+            let mut result =
+                safety::audit(name, &cpu, &p, &rungs, &sites, &self.comments(name)?, a)?;
             let version = handover::digest(il::render(&p).as_bytes());
-            handover::remember(self, name, &cpu, &version, "safety_audit", "current", &result);
+            if a["_unverified_literals"] == true {
+                result["archiveWarning"] = json!("旧版常量风险，不能用于交付");
+            } else {
+                handover::attach_receipt(self, name, &cpu, &version, "safety_audit", &mut result);
+            }
             return Ok(result);
         }
         if tool == "gx_io_table_check" {
-            let result =
+            let mut result =
                 production::io_table_check(name, &cpu, &sites, &self.comments(name)?, a)?;
             let version = handover::digest(il::render(&p).as_bytes());
-            handover::remember(self, name, &cpu, &version, "io_table_check", "current", &result);
+            handover::attach_receipt(self, name, &cpu, &version, "io_table_check", &mut result);
             return Ok(result);
         }
         if tool == "gx_trace_device" {
@@ -530,13 +693,14 @@ impl Workspace {
                 &sites,
                 text(a, "path", "")?,
                 None,
+                a,
             );
         }
         if tool == "gx_diagnose_output" {
-            let result =
+            let mut result =
                 diagnose::diagnose(name, &cpu, &p, &rungs, &sites, &self.comments(name)?, a)?;
-            if let Some(version) = result["programSha256"].as_str() {
-                handover::remember(self, name, &cpu, version, "diagnostic", "current", &result);
+            if let Some(version) = result["programSha256"].as_str().map(str::to_owned) {
+                handover::attach_receipt(self, name, &cpu, &version, "diagnostic", &mut result);
             }
             return Ok(result);
         }
@@ -556,20 +720,22 @@ fn action_info(op: &str) -> (&str, Option<(usize, usize, usize)>) {
     let base = fx::base(op);
     (base, il::action(base))
 }
-fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Value>>> {
-    let octal_io = matches!(validate::family(cpu), Some("FX2N" | "FX3G" | "FX3U"));
+pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Value>>> {
+    let family = validate::family(cpu);
+    let octal_io = matches!(family, Some("FX2N" | "FX3G" | "FX3U"));
     let mut budget = 32768usize;
     let mut sites: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (i, item) in p.iter().enumerate() {
         let base = fx::base(&item.op);
-        let mut expanded = |sites: &mut BTreeMap<String, Vec<Value>>,
-                            key: String,
-                            kind: &str,
-                            source: &str,
-                            group: bool,
-                            indexed: bool|
+        let expanded = |budget: &mut usize,
+                        sites: &mut BTreeMap<String, Vec<Value>>,
+                        key: String,
+                        kind: &str,
+                        source: &str,
+                        group: bool,
+                        indexed: bool|
          -> Res<()> {
-            budget = budget
+            *budget = budget
                 .checked_sub(1)
                 .ok_or("区间交叉引用超过 32768 条，请分段分析")?;
             let mut site = if basic {
@@ -593,6 +759,7 @@ fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Valu
                 for offset in 0..=last - first.number {
                     let name = first.at(offset);
                     expanded(
+                        &mut budget,
                         &mut sites,
                         validate::canonical(&name).unwrap_or(name),
                         "W",
@@ -615,7 +782,15 @@ fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Valu
             let repeat = count.unwrap_or(1);
             if let Ok(Some(x)) = fx::extended(op) {
                 if let Some(index) = x.index {
-                    expanded(&mut sites, format!("Z{index}"), "R", op, false, true)?;
+                    expanded(
+                        &mut budget,
+                        &mut sites,
+                        format!("Z{index}"),
+                        "R",
+                        op,
+                        false,
+                        true,
+                    )?;
                 }
                 let size = if x.digits == 0 {
                     if fx::wide(base, j) {
@@ -636,6 +811,7 @@ fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Valu
                 for offset in 0..width {
                     let name = x.at(offset);
                     expanded(
+                        &mut budget,
                         &mut sites,
                         validate::canonical(&name).unwrap_or(name),
                         kind,
@@ -647,10 +823,33 @@ fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Valu
                 continue;
             }
             if let Some(key) = validate::canonical(op) {
+                if family == Some("FX3U") {
+                    if let Some((access, words, head_only)) = fx::local_buffer(item, j) {
+                        budget = budget
+                            .checked_sub(words)
+                            .ok_or("区间交叉引用超过 32768 条，请分段分析")?;
+                        for off in 0..words {
+                            let actual = offset_name(op, off, octal_io).ok_or("无效通信缓冲区")?;
+                            let mut row = if basic {
+                                json!({"index":i,"mnemonic":item.op,"instruction":item.body()})
+                            } else {
+                                json!({"rung":i,"kind":access,"instruction":item.body(),"comment":item.note,
+                                       "bufferScope":if head_only {"head_only"}else{"registers"}})
+                            };
+                            if off != 0 {
+                                row["implicit"] = true.into();
+                                row["baseDevice"] = json!(key);
+                            }
+                            sites.entry(actual).or_default().push(row);
+                        }
+                        continue;
+                    }
+                }
                 if let Some(n) = count {
                     let amount = n * if fx::wide(base, j) { 2 } else { 1 };
                     for off in 0..amount {
                         expanded(
+                            &mut budget,
                             &mut sites,
                             offset_name(op, off, octal_io).ok_or("无效块传送范围")?,
                             kind,

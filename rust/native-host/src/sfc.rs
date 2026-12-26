@@ -986,7 +986,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     failure_report["stage"] = "runtime-selection".into();
     let installed = runtime::installation(arg(a, "installation_root")?)?;
     failure_report["stage"] = "native-compile".into();
-    let mut request = json!({"projectDirectory":dir,"blocks":blocks});
+    let mut request = json!({"blocks":blocks});
     if let Some(edit) = &edited_body {
         request["bodyEdit"] = json!({"block":edit.block.trim_end_matches(".Program.pou"),
             "kind":edit.kind.name(),"number":edit.number,"writeBody":edit.replacement.is_some()});
@@ -1014,7 +1014,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         None
     } else {
         editor_program = Vec::new();
-        let native = runtime::call(&installed, &request)?;
+        let native = runtime::sfc_call(&installed, dir, request)?;
         if native["ok"] != true && native["project"].is_object() {
             let template = failure_report["template"].clone();
             *failure_report = native["project"].clone();
@@ -1194,6 +1194,18 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
         Some(v) => v["project"].clone(),
         None => failure_report.clone(),
     };
+    if let Some(v) = &native {
+        for field in [
+            "externalGxWaitMs",
+            "editorStartupWaitMs",
+            "editorStartupRecovery",
+            "workspaceRecovery",
+        ] {
+            if let Some(info) = v.get(field) {
+                native_report[field] = info.clone();
+            }
+        }
+    }
     native_report["compileStatus"] = json!("accepted");
     let backend = if editor {
         "isolated-editor"
@@ -1224,6 +1236,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
             failure_report["stage"] = "reopen".into();
             let hdb = project::stream(&mut saved.outer, "_hdb")?;
             let reopened = runtime::reopen(&installed, dir, &bytes, &hdb)?;
+            runtime::reopen_evidence(&mut native_report, &reopened);
             native_report["reopenStatus"] = "verified".into();
             native_report["reopenTimingsMs"] = reopened["timingsMs"].clone();
             if let Some(warning) = reopened.get("cleanupError") {
@@ -1275,7 +1288,7 @@ pub fn write(a: &Value, failure_report: &mut Value) -> Result<Value> {
     let mut report = json!({"ok":true,"compileBackend":backend,"isolatedDesktop":editor,"nativeProfile":native["nativeProfile"],"path":target,"sha256":gxw_reader::project::sha(&bytes),"representation":"native-sfc-graph","steps":steps,"blockCount":blocks.len(),"blockSummary":summaries,
         "transitions":transitions,"sourceReadback":true,"compiledReadback":true,"nativeBindingsReadback":true,"nativeProjectCompile":native_report,
         "changedStreams":changed,"unrecognizedStreamsPreserved":true,"requiresProjectCompile":false,"nativeMs":native_ms,"totalMs":start.elapsed().as_secs_f64()*1000.0,
-        "computerUseCalls":0,"maxConcurrentNativeProcesses":1,"nativeProcessCount":if editor || edited_body.is_some(){2}else{1},"physicalPlcVerified":false});
+        "computerUseCalls":0,"maxConcurrentNativeProcesses":1,"nativeProcessCount":(if editor || edited_body.is_some(){2}else{1})+runtime::retries(&native_report),"physicalPlcVerified":false});
     if let Some(layout) = layout.filter(|layout| !layout.notes.is_empty()) {
         report["reviewNotes"] = json!(layout.notes);
     }

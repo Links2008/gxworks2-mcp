@@ -51,7 +51,7 @@ fn reviewed(
     if validation["ok"] != true {
         return Err(format!("补丁后程序校验失败：{validation}"));
     }
-    let encoded = token::encode(&program, &project.encoding)?;
+    let encoded = token::encode_ladder(&program, &project.encoding, &project.cpu)?;
     let decoded = tokens::decode_tokens(&encoded, &project.cpu, &project.encoding);
     let roundtrip = parse_il(
         decoded["il"]
@@ -151,6 +151,8 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
             json!({"ok":true,"readOnly":true,"editorTestFamilies":["1.615","1.620","1.635"],"editorCandidatePattern":"1.xxx","offlineLadderSourceCopy":{"tool":"gx_build_ladder","compile_native":false,"requiresCompile":true},"inventoryTool":"gx_gxw_inventory","profiles":[
                 {"format":"simple-ladder","cpus":["FX3U/FX3UC"],"readTool":"gx_gxw_open",
                     "previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"requiresSingleMain":true,"supportsStlRet":true,"deviceComments":"empty COMMENT.qcd","directDllVersion":GX_VERSION,"editorRequiresSelfTest":true},
+                {"format":"simple-ladder","cpus":["FX2N/FX2NC","FX3G"],"acceptedCpuNames":["FX2N","FX2NC","FX3G","FX3GC","FX3GA","FX3GE"],"projectCpuByGroup":{"FX2N/FX2NC":["FX2N","FX2NC"],"FX3G":["FX3G","FX3GC","FX3GA","FX3GE"]},"xyRadix":8,"simulator":"fx","instructionScope":"basic logic, MOV, INC, T0..199, C0..199","requiresSingleMain":true,"buildTool":"gx_build_ladder","previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"directDllVersion":GX_VERSION},
+                {"format":"simple-ladder","cpus":["Q03UDV","Q04UDV","Q06UDV","Q13UDV","Q26UDV"],"xyRadix":16,"simulator":"q-simulator2","deviceAccess":true,"virtualWrites":["X","M","D"],"simulatorInputsRequirePid":true,"recording":true,"automaticRetest":true,"instructionScope":"basic logic, MOV, SM400 contacts, INC D","requiresSingleMain":true,"buildTool":"gx_build_ladder","previewTool":PREVIEW_TOOL,"saveTool":SAVE_TOOL,"directDllVersion":GX_VERSION},
                 {"format":"native-sfc-graph","cpus":["FX3U/FX3UC"],"readTool":"gx_sfc_read",
                     "generateNewTool":"gx_sfc_write","requiresCompatibleTemplate":true,"directDllVersion":GX_VERSION,"editorRequiresSelfTest":true},
                 {"format":"structured-text","cpus":ST_CPUS,"readTool":"gx_gxw_st_read","compareTool":"gx_gxw_st_compare"}
@@ -165,7 +167,7 @@ pub(crate) fn capabilities(args: &Value) -> Result<Value> {
             match project::reviewable_ladder(&mut source) {
                 Ok(_) => {
                     row["previewTool"] = PREVIEW_TOOL.into();
-                    row["save"] = json!({"tool":SAVE_TOOL,"directDllVersion":GX_VERSION,"editorRequiresSelfTest":true,
+                    row["save"] = json!({"tool":SAVE_TOOL,"directDllVersion":GX_VERSION,"isolatedEditorSupported":source.cpu=="FX3U/FX3UC","editorRequiresSelfTest":source.cpu=="FX3U/FX3UC",
                         "requiresReview":true,"newFile":true});
                 }
                 Err(reason) => row["previewReason"] = reason.into(),

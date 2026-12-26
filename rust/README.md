@@ -1,3 +1,80 @@
+## 让一次扫描的脉冲可复查
+
+普通录波按单调时钟定期取值，超时跳过过期时隙。Q 使用 GX 自带的后台监视缓存，同一批按正反顺序读两份，并检查常开和常闭标志。两份不一致时丢弃该帧，向同一虚拟 CPU 直接重读整批，次数见 `timing.monitorRechecks`。`baselineReady=true` 表示已有首帧，可开始施加测试输入。`timing.baselineSetupMs` 单列启动时间。请同时看 `maxSampleGapMs`、`timing.skippedSlots` 和计数模式的 `edgeCounts.sameScanPolls`。调小 `sample_ms` 不保证每帧来自一次新扫描。
+
+1. **预览仿真副本**。对受支持的简单单 MAIN 使用 `gx_runtime_check`，传 `action=preview`、原始 `path`、新 `artifact_path`、`marker_start=D7300`、`edge_device=M111` 和 `edge_memory=M499`。可选一个规范 X、Y 或 M 位，辅助位限 M0–M499。示例占 D7300–D7310 和 M499。核对 `reserved`，包括外部使用。未使用边沿功能时仍只占 9 个 D。
+2. **按授权另存**。传回同一参数和 `action=build`、`confirm=true`、`source_sha256`、`preview_id`。在隔离的 GX Simulator2 运行生成的副本，核对 CPU、RUN 与 PID。禁止下发到实体设备。
+3. **布置触发**。`gx_fault_capture` 使用原始 `path`、刚生成的 `build_id`、当前 `pid`、`action=arm`、`devices=["M111"]` 和 `trigger={"device":"M111","op":"rising"}`。也可选 `falling` 或 `change`。标记与计数器由工具内部读取，勿将保留 D 区列为采样点。使用同一进程和 `job_id` 查询。
+4. **读证据**。`edgeCounts.rising / falling` 为首帧至最后一帧的计数，含被环形窗口淘汰的早期帧。`timeline[].scanEdges` 是本帧新增量。`triggerEvidence=scan_counter_only` 表示计数有变化，但相邻电平未显示所选边沿。`triggerAtMs` 是观察到变化的时间。每次 MAIN 末尾检查一次，扫描内已消失的变化仍可能漏掉。不能据此还原精确时刻或脉宽。未带计数副本的普通录波只根据采样电平触发。
+
+## 型号支持
+
+[中英文能力矩阵与调用说明](../README.md) 区分请求名、工程类型和运行证据。FX2N/FX2NC 与 FX3G 系列保留原生工程分组。Q03UDV、Q04UDV、Q06UDV、Q13UDV、Q26UDV 分别嵌入本机新建的空白工程，单独编码 Q 操作码及十六进制 X/Y。新增机型仅在已验证的直接编译后端生成编译副本。QnX 的 builtin 后端使用随附的 32 位 EZSocketPc 仿真组件，限定已核验的本机引擎、监听端口、安装及 CPU。核对参数和 MAIN 传送后，用 gx_simulator_status 读回状态。gx_simulator_inputs 需当前 pid 和确认，仅允许 X/M 位及 D 字。复测与录波详见主 README。
+
+## AI 判读规则
+
+1. **程序块和通信去向**　`gx_dataflow` 的 `external_send` 指向外部端点，`external_receive` 从端点指回程序。例如 D240 可追到 TO 指令指定的模块和缓冲区。RS/RS2 只核对收发首址，发送数据不直接决定接收内容。查看 `location.condition` 和 `location.contacts` 区分常开、取反和边沿。检查 `multipleWriters` 中每一处写入条件、块和行号。多处写入可能互斥，不能由列表顺序判断谁最后生效。
+2. **录波缺口**　`gx_fault_replay` 与 `gx_timing_chart` 共用 `quality`。显式 `max_gap_ms` 优先。缺省时用记录的周期，或至少三个正时间间隔的中位数，乘 1.5 得到提示门限。若有至少 7 个正间隔、中位数比请求周期高出 10% 以上，且至少三分之二的间隔在中位数上下 25% 内，则按实测中位数判定局部缺口，另报整体采样偏慢和超过请求周期 1.5 倍的次数。查看 `thresholdSource`、`gapAssessment` 和 `gapWindows`（最多 64 段）。图中可跳至橙色缺口两端。仅记录变化、样本不足或周期不明时不能宣称连续覆盖。不等周期采样建议指定门限。
+3. **通信重试**　`gx_comm_diagnose` 在同一记录内保留超时未决请求。检查 `possibleRetryOf`、`ambiguousResponses` 及 `findings`。站号、功能码和帧内容不足以区分新旧请求时，返回 `ambiguous_response` 并列出候选，不计入正常响应。单条应答最多列 16 个候选。存在歧义的未决请求保留到本段结束，后续同类应答也可能继续标为不确定。
+4. **验收状态变化**　`gx_retest_run` 的 `ok` 仅表示调用成功。`testedVectorsPassed` 是已生成用例的执行结果，`programMatchVerified` 表示运行标记前后匹配。需要核验版本时在预览及执行均传 `build_id`。源文件稳定、请求输出全部覆盖、用例全部通过且前后标记匹配，才返回 `status=simulation_passed` 和 `passed=true`。旧版的成功状态 `passed` 已更名。无标记且用例均通过时返回 `version_unconfirmed` 和 `passed=false`。只覆盖部分输出时返回 `partial`，用例失败返回 `failed`。工艺验收始终单列为 `processAcceptance=not_evaluated`。
+
+## 补注释、看波形、追数据与查通信
+
+这四个工具在 core 和 legacy 均可调用。先读 `gx_workspace_status` 和工具 schema。输入 `path` 指向本地 GXW。跨步骤保留 `sourceSha256`，作为下一次调用的 `source_sha256`。文件变化后重新分析。
+
+| 现场问题 | Agent 的调用方法 | 必须向工程师说明 |
+| --- | --- | --- |
+| 怎样给旧工程补注释？ | `gx_comment_batch` 传新的绝对 `output_path`，按需传 `io_labels` 或 `io_csv`（列名 `device,comment` 或 `地址,注释`）。用 `devices` 分批，每批最多 200 点。查看 `changes`、`unusedDevices` 和 `additions`。 | 只支持完整可读的 FX3U/FX3UC 单 MAIN 梯形图和可无损重建的标准注释表。已有注释保留。逻辑草稿默认只展示，确需加入时设 `include_inferred=true` 重新预览。确认差异后沿用全部参数，增加 `confirm=true`、`preview_id`、`source_sha256`。只新建副本。核对 `readbackVerified`。 |
+| 输出何时偏离预期？ | `gx_timing_chart` 传 `device`、期望值 `expected`，并从 `csv`、`recording`、`recording_id` 中选一个。可指定 `devices` 和 `max_gap_ms`。先读 `quality` 和 `firstObservedMismatch`，再传新 HTML 的绝对 `output_path` 和 `confirm=true` 导出。 | 最多 64 路含目标。双游标可比较数值和时间差。帧号从 0 开始，首次偏差与实际故障起点可能不同。缺采样不补零。HTML 嵌入所选数据与注释，按工程资料保管。 |
+| 哪个块写入 D200？ | `gx_dataflow` 传 `device="D200"`，默认向上游查找，`direction="downstream"` 查去向。看 `edges[].path`、`location`、`kind` 和 `crossBlock`。默认深度 6、最多 120 条边，可设 `depth` 和 `limit`。 | 检查 `truncated`、`coverage` 和 `unresolved`。普通 D 区可传 `indices={"Z0":2}` 假设变址偏移。对每个节点只继续展开第一条路径。通信接收点、活动步、条件和赋值分开标记。静态路径不能证明运行顺序或地址空闲。 |
+| 某站为什么没有响应？ | `gx_comm_diagnose` 传单通道 Modbus RTU 的 `frames` 和正整数 `timeout_ms`。每帧如 `{"at_ms":0,"direction":"tx","hex":"02 03 00 64 00 02 85 E7"}`。应答用 `rx`，时间非递减，包含 CRC。可传 `stations`、`max_poll_ms` 和观测终点 `end_ms`。 | FX3U/FX3UC，支持功能码 01–06、0F、10（十六进制），每次最多 4096 帧。查 `findingCounts`、`transactions`、`polling` 和 `truncated`。末帧未等够门限返回 `incomplete_window`。仅离线分析，未发包。ADPRW 匹配及 D8409/D8429 常量都需运行时复核。 |
+
+协议依据见 [Modbus 应用协议](https://www.modbus.org/file/secure/modbusprotocolspecification.pdf)、[串行线路指南](https://www.modbus.org/file/secure/modbusoverserial.pdf) 和 [三菱 FX 系列 MODBUS 手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d26201/jy997d26201g.pdf)。
+
+## 仿真与调试
+
+当前支持 GX Simulator2 内置 FX 虚拟 CPU。先核对目标窗口、工程版本和操作授权，再从 `gx_simulator_status` 取正在运行的 `pid`。以下四个工具在 core 和 legacy 都可用。只在单独仿真副本上测试，保留原工程。用绝对路径设置 `GXWORKS2_EVIDENCE_DIR` 以保存录波和版本证据。
+
+1. **自动复测**　`gx_retest_run` 传 `path`、`baseline_path`，可指定同名块 `program` 和 `outputs`。默认按基线生成受影响 Y 的稳态真值表。`expect_from=current` 用于检查现版是否符合其自身逻辑，无法证明改动符合工艺。先检查 `steps`、`skipped` 和 `coveredOutputs`，执行时保留预览参数，增加 `preview_id`、`pid` 和 `confirm=true`。只支持可推导的组合逻辑与部分非保持定时器，最多 6 个独立 X、64 组、60 秒等待预算。失败即停，检查 `passed`、`untestedSteps` 和 `simulation.inputsRestored`。异常中断后复核输入。虚拟 CPU 的内部状态可能已改变。
+2. **触发录波**　`gx_fault_capture` 传 `action=arm`、`path`、`pid`、`devices` 和 `trigger`，例如 `{"device":"Y0","op":"falling"}`。比较触发另传 `value`。触发地址须在列表中。可设 `pre_samples`、`post_samples`、`sample_ms` 和 `timeout_ms`，默认等待 60 秒，上限 1 小时。用同一进程的 `action=status` 或 `stop` 配合 `job_id`。每进程一次只保留一项，开始新任务前取回结果。检查 `recording.windowComplete`、`maxSampleGapMs` 和 `persisted`。把 `recording` 或已归档的 `recordingId` 传给 `gx_fault_replay` 的 `recording` 或 `recording_id`。采样无法排除短脉冲。
+3. **SFC 卡步**　`gx_sfc_stall` 传 `path`，可指定 `block`。提供 `snapshot` 离线分析，或提供 `pid` 和 `observe_ms` 观察虚拟 CPU。例行扫描块不作为顺控步。查看活动步、目标步以及 `transitions[].condition.unmet`。同一活动步在观察窗口的各次采样都被阻断时标记 `suspectedStall`，是否超时要核对工艺。拓扑未核验时不推断。
+4. **运行版本**　`gx_runtime_check` 的 `action=preview` 需要原始 `path`、新的绝对 `artifact_path` 和 `marker_start`。仅适用于支持的 FX3U/FX3UC 单 MAIN 梯形图。确认连续 9 个普通 D 字无内部或外部占用后，用相同参数传 `action=build`、`preview_id`、`source_sha256` 和 `confirm=true`。仿真副本在 END 前增加 8 个版本字和 1 个运行计数器，禁止下载到现场设备。把该副本加载至模拟器并 RUN。用原文件 `path`、`action=check`、`build_id` 和 `pid` 核对。复测预览及执行均传 `build_id`，即可在运行前后检查。未传时保留 `programMatchVerified=false`。标记匹配基于构建记录、文件指纹和实读数据，不能排除保留标记的在线修改。`binaryReadbackVerified=false` 表示没有逐字读回 CPU 程序。
+
+## 维护与交接
+
+- 回放会读取每帧的 `types`，也能读取旧归档的 `scenario.steps[step].types`。保留完整记录，核对 `focus.types`、`quality.typeChanges` 和实际采样间隔。相邻帧类型改变时跳过该点的数值差分。CSV 没有双字类型信息。
+- 在 FX3U/FX3UC 上，`gx_project_xref` 从 PLC 本地视角标记读写。ADPRW 功能码 03/04 接收的寄存器标为 W，10H 发送的寄存器标为 R。仅展开长度明确且未越界的普通 D/R 范围。RS/RS2 的 `bufferScope=head_only` 表示只识别了收发首地址，需核对打包模式。[三菱数据通信手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16901/jy997d16901r.pdf)
+
+两个档位均可直接传本地 GXW 的 path。新增工具不修改工程，不向 PLC、串口或模拟器发命令。
+
+- gx_retest_plan 传 baseline_path 和当前 path。多个程序时指定同名 program。可附 io_csv。检查 cases、affectedOutputs、analysisComplete 及 currentEvidenceIds。每项均为 not_run。仅分析选定且完整可读的 FX3U/FX3UC 块。用 baseline_sha256 与 source_sha256 固定前后版本。
+- gx_fault_replay 传 device、expected 和采样 CSV 文本 csv，或将 gx_simulator_verify 的返回对象放到 recording。CSV 首列 atMs 或 time_ms，其余列为地址，单元格留空表示缺值。最多 4096 帧和 256 点。frame 从 0 起。max_gap_ms 是用户指定的最大采样间隔。相同时间戳不能确定先后。仿真 timeline 仅列变化，帧间隔不能用作采样间隔。
+- 需要持久化时序时，另传 archive=true 和当前 source_sha256。使用绝对路径 GXWORKS2_EVIDENCE_DIR，含元数据的单条记录上限 2 MiB。重连后把 recordingId 作为 recording_id 传回。也可读取同一文件和块的已持久化 simulator_verify 归档 ID。导入记录无法证明真实设备当时的程序版本。
+- gx_project_context 默认 load。首次 save 提供 source_sha256、notes、pending、watch 和可选 evidence_ids。更新时一并传入上次的 revision 和全部要保留的内容。记录按规范路径分隔，保存在 MCP 工作区的 project-context-v1 子目录，默认工作区为用户目录下的 .gxworks2-mcp，可用 GXWORKS2_MCP_HOME 指定。文件版本不同时隔离历史备注，复核后再保存。历史内容不授予操作权限。
+- gx_comm_review 只检查 FX3U/FX3UC。stations 是现场站号清单，parameters 对照 D 字地址的 MOV 直接常量，serial 按 D8400 或 D8420 对照 MODBUS 格式候选值。查 entries[].findings、reviewItems 和 coverage，核对指令触发条件、动态地址与外部写入。具体设备和运行时协议另行确认。
+- 规则依据见三菱 [FX3 编程手册](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d16601/jy997d16601r.pdf) 和 [MODBUS 串行通信手册第 6.2、8.3 节](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc_fx/jy997d26201/jy997d26201g.pdf)。
+
+## 离线工程排查
+
+两个档位均可直接传本地工程的绝对路径 path，四项工具均不写工程，不连接 PLC 或模拟器。工程上限 256 MiB。已有 sourceSha256 时传入 source_sha256 以固定文件版本。
+
+1. gx_project_scan 逐块读取。检查 coverage、blocks[].issues 和 lines。可选 block 传完整块名或 ID。line 在当前 section 内从 1 起算。prefixOnly 为 true 时只保留了已识别的前缀。缺失段不参与回路求值，不可拼接、回写或据此生成工程。
+2. gx_project_xref 按 device 查引用。省略地址列全部。R、W、RW、binding、lexical、unknown 分别表示读、写、读写、步状态绑定、ST 词法命中和方向不明。变址、运行中可变的范围、标签和外部写入须另查。
+3. gx_project_explain 返回驱动条件、下游、步序、已有注释与草稿。io_labels 可提供地址名称映射。先核对 nameConflict 和 needsReview。草稿不自动写入。
+4. gx_fault_trace 接受 FX3U/FX3UC 的 Y 或 M 目标 device，snapshot 使用按地址提供的整数采样，位值为 0 或 1。省略快照只列待查条件。max_depth 默认 6，可选 1–12。最多追踪 64 个目标。检查 trace[].writers[].unmet 的 all/any、missingDevices、stops、truncated 与 nextChecks。单次采样不能验证设备状态或程序版本。
+
+前三项支持 start 从 0 起算和 limit 1–200。按 nextStart 继续，值为空结束。优先分析活动 POU，仅在工程无 POU 时分析编译结果。coverage.complete 只描述读取覆盖，hasIndexGaps 另列引用缺口。原生 SFC 的步骤与转移按各自片段分析，topologyVerified=false 时不可据此重建。
+
+## 工具档位与审查结果
+
+- 连接后用 `gx_workspace_status` 查看 serverVersion、toolProfile、toolCount、availableTools 与 executable。core 使用工程路径，legacy 使用工作区名称，切换后重连。
+- `gx_safety_audit` 只检查选中程序，返回审查配置、规则版本和命中行。关键输出、互斥对需能定位到驱动。未配置的规则不参与判定。默认静态检查不构成整机验收。
+- `gx_io_table_check` 的 consistent 表示严格核对，basicConsistent 保留基本核对结果。方向列存在时必须能识别。spare_devices 允许声明已登记、尚未使用的备用地址。
+- `gx_baseline_drift` 会比较各驱动路径的必要条件并列出变化位置。该规则按条件树分析，未证明逻辑等价。
+- 审查后再导出。导出包 auditSummary 与归档证据一致，无匹配记录或多套策略时为 not_evaluated。可通过 evidence_ids 指定证据。ok 仅表示操作成功，现场验收未评定。
+- 默认仅保留会话中最近 32 条记录。设置 `GXWORKS2_EVIDENCE_DIR` 为本地专用绝对目录后，可跨会话按 archiveEvidenceId 恢复同一路径、源文件、块、CPU 和版本的记录。保管好该目录，记录可能包含工程逻辑与注释，按需清理。单条上限 2 MiB，单包展开总量上限 16 MiB。内容摘要不提供独立签名。
+- 核心档 gx_simulator_verify 可传 path 和 program 关联文件与测试场景。关联不证明模拟器已经装入该文件。programMatchVerified 仍为 false。
+
 # GX Works2 MCP for Windows · Rust
 
 ## 0.2.0-beta.3 · 本机兼容性验证（预发布）
@@ -20,7 +97,7 @@
 
 - 自检可加 `--report-dir DIR` 指定报告目录。默认优先写在 EXE 旁，遇到权限不足或只读文件系统时改试当前工作目录。失败报告可包含 `blockDiagnostic`、`projectHeaderDiff` 和流增删数量。偏移从跳过三个变长字符串后的固定区开始计算。未知变更仍阻止交付。
 - 1.xx 到 1.xxxx 的小版本按数字比较，只用于编辑器自检候选筛选。旧版工程未编译提示仅在可保存的隔离副本、已匹配的原厂文案和单一确认按钮条件下处理。只读重开再次出现此提示时拒绝交付。
-- FX2N/FX2NC、FX3G/FX3GC/FX3GA/FX3GE 支持共享操作数的兼容读回。`modelVerified=false` 表示尚未在目标机型核验，不能作为下载或原生写入依据。FX5 未纳入这条解码路径。
+- FX2N/FX2NC、FX3G/FX3GC/FX3GA/FX3GE 支持共享操作数的兼容读回。`modelVerified=false` 表示单条解码结果无法核实硬件，编辑须另查完整工程的 gx_gxw_capabilities。FX5 未纳入这条解码路径。
 - MX 的默认 `simulator2` 配置沿用[三菱参考手册第 10.11 节](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh082395eng/sh082395engh.pdf#page=337)。若仅对本地 FX3U/FX3UC 仿真显式固定 CPU 和协议，可在 `GXWORKS2_SIMULATOR_BACKEND=mx` 下加 `GXWORKS2_MX_PROFILE=fx3u-explicit`。连接前写入并读回 ActCpuType=0x208 和 ActProtocolType=0x06，并复核模拟器路由。未实测 MX，不适用于其他 CPU。
 
 ## 0.2.0-beta.2 · 存量 SFC 维护（已发布预览版）
@@ -97,7 +174,7 @@
 ### 读回、诊断与验收
 
 - 多块混合工程按返回的清单指定完整的 `program`。对完整解码的 FX3U SFC 块，诊断只解释活动步和本块动作。影响分析另报 `transitionChanges`，跨块行为需人工复核。交接包的 `程序.il` 只用于阅读，原图步骤与转移在 `程序信息.json` 的 `sourceGxw.sfc` 中。
-- 诊断可传有符号 D 字。双字示例为 `{"snapshot":{"D0":-70000,"M20":0},"snapshot_types":{"D0":"int32"}}`，按低字在前拆分。证据只保留当前会话最近 32 条，导出时按源指纹与程序块筛选。`evictedRecords` 统计本会话累计淘汰量，重连前请导出。
+- 诊断可传有符号 D 字。双字示例为 `{"snapshot":{"D0":-70000,"M20":0},"snapshot_types":{"D0":"int32"}}`，按低字在前拆分。默认在内存保留当前会话最近 32 条，导出时按源指纹与程序块筛选。`evictedRecords` 统计本会话累计淘汰量，未配置持久化时请在重连前导出。
 - Core 响应通过 `content[0].text` 返回一份 JSON，legacy 保留原有响应契约。HTTP POST 上限为 16 MiB。
 - 可从 `gx_workspace_status.mcAddressing` 检查配置。端点配置格式错误时拒绝按地址读写。仅在确认端点型号后设置 `GXWORKS2_MC_FX3U_ENDPOINTS`，值为逗号分隔的完整 URI，例如 `tcp://127.0.0.1:5556`。匹配的端点按 FX 八进制解释 X/Y，运行状态回读 M8000，授权内容也需包含 `"cpu":"FX3U"`。此设置不授予写权限。未匹配时仅报告 SM0 原值，状态为 `unknown`。
 
@@ -138,7 +215,7 @@
 
 默认传输为 stdio。旧版 SSE 客户端可设置 `GXWORKS2_MCP_TRANSPORT=sse`，连接 `http://127.0.0.1:8931/sse`。Streamable HTTP 使用 `GXWORKS2_MCP_TRANSPORT=streamable-http` 和 `http://127.0.0.1:8000/mcp`。两种 HTTP 模式均限本机，端口可通过 `GXWORKS2_MCP_PORT` 配置。
 
-当前开发包默认加载 `core` 档位的 20 个工具。用 `gx_workspace_status` 查看本机原生编译及模拟器能力，工程维护使用 `gx_project_read`、`gx_gxw_patch` 和 `gx_sfc_write`。兼容档位通过 `GXWORKS2_MCP_TOOL_PROFILE=legacy` 启用，提供 0.1.4 的 58 个工具，包括下文的工作区、独立预览、CSV 与界面入口。改档位后需重连 MCP。
+当前开发包默认加载 `core` 档位的 35 个工具。用 `gx_workspace_status` 查看本机原生编译及模拟器能力，工程维护使用 `gx_project_read`、`gx_gxw_patch` 和 `gx_sfc_write`。兼容档位通过 `GXWORKS2_MCP_TOOL_PROFILE=legacy` 启用，提供 73 个工具，包括下文的工作区、独立预览、CSV 与界面入口。改档位后需重连 MCP。
 
 ## 核心档位的工程维护
 
@@ -146,7 +223,7 @@
 
 修改梯形图用 `gx_gxw_patch`，修改已有 SFC 用 `gx_sfc_write` 的 `action_edit` 或 `transition_edit`。先预览，再将 `sourceSha256` 和 `previewId` 传为 `source_sha256` 和 `preview_id`。正式保存使用同一操作、`dry_run=false` 和 `confirm=true`，指定新的梯形图 `output_path` 或 SFC `path`。
 
-同一会话中，`gx_handover_export` 可收录当前工程版本的诊断和影响分析。记录最多保留 32 条，单条结果上限 128 KiB。导出后用 `gx_handover_verify` 同时指定交接包 `path` 和源文件 `source_path`。
+同一会话中，`gx_handover_export` 可收录当前工程版本的诊断和影响分析。单次最多选择 32 条，每条序列化记录上限 2 MiB。导出后用 `gx_handover_verify` 同时指定交接包 `path` 和源文件 `source_path`。
 
 ## 兼容档位的工程与通信
 

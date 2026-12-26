@@ -8,6 +8,8 @@ use std::{
 };
 
 #[cfg(all(windows, target_arch = "x86"))]
+mod activity;
+#[cfg(all(windows, target_arch = "x86"))]
 mod fingerprints;
 #[cfg(all(windows, target_arch = "x86"))]
 mod sfc;
@@ -109,6 +111,12 @@ fn run() -> Result<Value> {
         return Err("超出当前配置已核验的块数".into());
     }
     let scratch = request_directory(&request)?;
+    let mut check = json!({});
+    if let Err(error) = workspace::external_check(&request["expectedGxEditors"], &mut check) {
+        check["ok"] = false.into();
+        check["error"] = error.into();
+        return Ok(check);
+    }
     if let Some(mode) = request.get("ladderMode") {
         let reopen = match mode.as_str() {
             Some("compile") => false,
@@ -122,6 +130,7 @@ fn run() -> Result<Value> {
             None,
             reopen,
             &mut receipt,
+            &request["expectedGxEditors"],
         ) {
             Ok(()) => receipt["ok"] = true.into(),
             Err(e) => receipt["error"] = e.into(),

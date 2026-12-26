@@ -12,7 +12,11 @@
 
 ### 第 1 步：下载并解压最新 Windows x64 便携包
 
-优先运行仓库提供的一键安装脚本（可自动获取最新便携 ZIP 并解压到 `%LOCALAPPDATA%\GXWorks2-MCP`）：
+升级前核对目标版本。脚本安装到 `%LOCALAPPDATA%\GXWorks2-MCP` 下的独立版本目录，用资产摘要或精确匹配文件名的 SHA256SUMS 校验，在临时目录运行离线自检。安装成功后使用脚本打印的实际路径，保留原目录和配置备份。
+
+本地 ZIP 可用 `.\install.ps1 -Archive <ZIP> -Sha256 <已核对的摘要> -Client codex`。已有的直接启动条目仅替换程序路径，保留环境变量。自定义启动器或有歧义的配置请手动核对。回退时仅恢复原命令和原工具档位，保留此后新增的其他配置。
+
+获取 GitHub 发布包：
 
 ```powershell
 irm https://raw.githubusercontent.com/Links2008/gxworks2-mcp/main/install.ps1 | iex

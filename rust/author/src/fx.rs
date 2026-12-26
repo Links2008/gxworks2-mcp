@@ -208,6 +208,45 @@ pub fn range(a: &str, b: &str) -> Option<(Extended, usize)> {
     (start.prefix == end.prefix && start.number <= end.number && start.limit() == end.limit())
         .then_some((start, end.number))
 }
+/// PLC-side direction and bounded span for plain FX3U communication buffers.
+/// MODBUS JY997D26201 §8.3 and non-protocol mode JY997D16901.
+/// RS byte packing depends on the runtime mode. Only index the buffer head.
+pub(crate) fn local_buffer(i: &il::Ins, j: usize) -> Option<(&'static str, usize, bool)> {
+    let a = &i.args;
+    let literal = |s: &str| -> Option<usize> {
+        if let Some(h) = s.strip_prefix('H') {
+            usize::from_str_radix(h, 16).ok()
+        } else {
+            s.strip_prefix('K')?.parse().ok()
+        }
+    };
+    let (kind, count, head_only) = match (i.op.as_str(), a.len(), j) {
+        ("ADPRW", 5, 4) => {
+            let (kind, max) = match literal(&a[1])? {
+                3 | 4 => ("W", 125),
+                16 => ("R", 123),
+                _ => return None,
+            };
+            let count = literal(&a[3])?;
+            if !(1..=max).contains(&count) {
+                return None;
+            }
+            (kind, count, false)
+        }
+        ("RS", 4, 0 | 2) | ("RS2", 5, 0 | 2) if literal(&a[j + 1])? > 0 => {
+            (if j == 0 { "R" } else { "W" }, 1, true)
+        }
+        _ => return None,
+    };
+    let (prefix, n, bit) = crate::device_address(&a[j])?;
+    let limit = match prefix.as_str() {
+        "D" => 8000,
+        "R" => 32768,
+        _ => return None,
+    };
+    (bit.is_none() && n.checked_add(count as u64)? <= limit).then_some((kind, count, head_only))
+}
+
 pub fn block_count(i: &il::Ins) -> Option<usize> {
     let (slot, max) = match base(&i.op) {
         "BMOV" | "FMOV" | "DFMOV" => (2, 8192),

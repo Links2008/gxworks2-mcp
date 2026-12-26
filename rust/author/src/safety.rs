@@ -9,6 +9,8 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) const RULES_VERSION: &str = "1.0.1";
+
 /// 判断给定逻辑条件树是否在所有导通路径上都必须满足目标触点（防并联旁路绕过）。
 /// `required_negated = true` 表示必须串联常闭触点（如互锁 LDI Y1），`false` 表示常开触点（如常闭急停按钮接法 LD X0）。
 fn must_hold(node: Option<&Node>, target: &str, required_negated: bool) -> bool {
@@ -40,7 +42,11 @@ fn must_hold(node: Option<&Node>, target: &str, required_negated: bool) -> bool 
 fn write_word_width(ins: &Ins) -> usize {
     let base = fx::base(&ins.op);
     if let Some((_, bits, words)) = il::action(base) {
-        return if bits == 32 { words.max(2) } else { words.max(1) };
+        return if bits == 32 {
+            words.max(2)
+        } else {
+            words.max(1)
+        };
     }
     match base {
         "DFMOV" | "DFROM" | "DTO" | "DLIMIT" | "DBAND" | "DZONE" | "DSCL" | "DABS" => 2,
@@ -137,6 +143,65 @@ pub fn audit(
     let mut blockers: Vec<Value> = Vec::new();
     let mut warnings: Vec<Value> = Vec::new();
 
+    // Only direct OUT/SET writers have a condition tree that these rules can prove.
+    let policy = json!({"mutex_pairs":mutex_pairs,"estop_devices":estop_devices,
+        "critical_outputs":explicit_critical,"estop_active_low":estop_active_low});
+    let mut requested: BTreeSet<String> = explicit_critical.iter().cloned().collect();
+    for (a, b) in &mutex_pairs {
+        requested.extend([a.clone(), b.clone()]);
+    }
+    let mut protected: BTreeSet<String> = explicit_critical.iter().cloned().collect();
+    if !estop_devices.is_empty() && protected.is_empty() {
+        protected.extend(
+            sites
+                .iter()
+                .filter(|(d, list)| {
+                    d.starts_with('Y')
+                        && list
+                            .iter()
+                            .any(|e| e["kind"].as_str().unwrap_or("").contains('W'))
+                })
+                .map(|(d, _)| d.clone()),
+        );
+    }
+    requested.extend(protected.iter().cloned());
+    let mut matched = BTreeMap::new();
+    let mut unresolved = Vec::new();
+    if !estop_devices.is_empty() && protected.is_empty() {
+        blockers.push(json!({"code":"no_protected_outputs","severity":"blocker",
+            "message":"已指定急停条件，但本程序未找到受控输出，无法评估"}));
+    }
+    if !explicit_critical.is_empty() && estop_devices.is_empty() {
+        blockers.push(json!({"code":"missing_estop_policy","severity":"blocker",
+            "message":"指定了关键输出但没有提供急停条件，覆盖未评估"}));
+    }
+    for dev in &requested {
+        let drivers: BTreeSet<_> = rungs
+            .iter()
+            .filter(|r| rung_drives_device(r, dev))
+            .map(|r| r.steps.1 + 1)
+            .collect();
+        let unsupported: Vec<_> = sites
+            .get(dev)
+            .into_iter()
+            .flatten()
+            .filter(|s| s["kind"].as_str().unwrap_or("").contains('W'))
+            .filter_map(|s| s["rung"].as_u64().map(|n| n as usize))
+            .filter(|i| {
+                !drivers.contains(&(i + 1)) && !matches!(program[*i].op.as_str(), "RST" | "ZRST")
+            })
+            .map(|i| i + 1)
+            .collect();
+        if drivers.is_empty() || !unsupported.is_empty() {
+            unresolved.push(dev);
+            blockers.push(json!({"code":"target_not_fully_evaluated","severity":"blocker",
+                "device":dev,"unsupportedLines":unsupported,
+                "message":format!("{dev} 在所选程序中找不到直接驱动，或存在未覆盖的写入，请核对地址和程序块")}));
+        }
+        if !drivers.is_empty() {
+            matched.insert(dev, drivers);
+        }
+    }
     // 1. 双字寄存器宽度混写/踩踏与物理输出位组重叠写入检查
     let mut word_overlap_issues = Vec::new();
     for (dev, entries) in sites {
@@ -149,21 +214,23 @@ pub fn audit(
         }
         if dev.starts_with('D') {
             let mut widths = BTreeSet::new();
+            let mut starts = BTreeSet::new();
             let mut lines = Vec::new();
             for w in &writers {
                 if let Some(idx) = w["rung"].as_u64().map(|n| n as usize) {
                     if let Some(ins) = program.get(idx) {
                         widths.insert(write_word_width(ins));
+                        starts.insert(w["baseDevice"].as_str().unwrap_or(dev));
                         lines.push(json!({"line": idx + 1, "instruction": ins.body()}));
                     }
                 }
             }
-            if widths.len() > 1 {
+            if widths.len() > 1 || starts.len() > 1 {
                 let issue = json!({
                     "code": "word_width_overlap",
                     "severity": "blocker",
                     "device": dev,
-                    "message": format!("寄存器 {dev} 同时被不同位宽指令写入（如 32 位双字高字踩踏 16 位单字），存在数值损坏风险"),
+                    "message": format!("寄存器 {dev} 存在写入范围交叠，请核对写入地址、条件和执行顺序"),
                     "writers": lines
                 });
                 word_overlap_issues.push(issue.clone());
@@ -224,20 +291,7 @@ pub fn audit(
     // 3. 急停/安全回路串联覆盖审计
     let mut estop_issues = Vec::new();
     if !estop_devices.is_empty() {
-        let targets: BTreeSet<String> = if explicit_critical.is_empty() {
-            sites
-                .iter()
-                .filter(|(d, list)| {
-                    d.starts_with('Y')
-                        && list
-                            .iter()
-                            .any(|e| e["kind"].as_str().unwrap_or("").contains('W'))
-                })
-                .map(|(d, _)| d.clone())
-                .collect()
-        } else {
-            explicit_critical.into_iter().collect()
-        };
+        let targets = protected;
         // 常闭急停按钮（active_low=true）正常运行时为 1，回路须串联常开触点 LD X0（negated=false）；
         // 常开急停按钮（active_low=false）正常运行时为 0，回路须串联常闭触点 LDI X0（negated=true）。
         let required_negated = !estop_active_low;
@@ -398,6 +452,12 @@ pub fn audit(
         "project": name,
         "cpu": cpu,
         "passed": passed,
+        "analysisScope":"selected_program",
+        "policy":policy, "rulesVersion":RULES_VERSION,
+        "policySha256":crate::handover::digest(policy.to_string().as_bytes()),
+        "commentsSha256":crate::handover::digest(serde_json::to_string(comments).unwrap().as_bytes()),
+        "coverage":{"requested":requested,"matchedLines":matched,"unresolved":unresolved,
+          "mutexConfigured":!mutex_pairs.is_empty(),"estopConfigured":!estop_devices.is_empty()},
         "riskLevel": risk_level,
         "blockerCount": blockers.len(),
         "warningCount": warnings.len(),
@@ -512,7 +572,12 @@ OUT Y0
 END";
         let report = run_audit(
             src,
-            &[("X0", "启动"), ("X1", "旁路"), ("X7", "急停"), ("Y0", "主轴")],
+            &[
+                ("X0", "启动"),
+                ("X1", "旁路"),
+                ("X7", "急停"),
+                ("Y0", "主轴"),
+            ],
             json!({"estop_devices": ["X7"]}),
         );
         assert_eq!(report["passed"], false, "{report}");

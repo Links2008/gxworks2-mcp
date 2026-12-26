@@ -8,7 +8,67 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn point(s: &str) -> Res<(String, bool, i64, i64)> {
+/// Canonical QnUDV addresses and register widths used by the simulator and replay.
+pub fn q_layout(device: &str, kind: Option<&str>) -> Res<(String, i64, i64, Option<String>)> {
+    let s = device.to_ascii_uppercase();
+    let f = [
+        "SM", "SD", "TS", "TN", "CS", "CN", "X", "Y", "M", "D", "B", "W", "L", "T", "C",
+    ]
+    .into_iter()
+    .find(|p| s.starts_with(p))
+    .ok_or("未知 Q 软元件")?;
+    let hex = matches!(f, "X" | "Y" | "B" | "W");
+    let digits = &s[f.len()..];
+    if digits.is_empty() || !digits.bytes().all(|v| v.is_ascii_hexdigit()) {
+        return Err("无效 Q 软元件地址".into());
+    }
+    let n = u32::from_str_radix(digits, if hex { 16 } else { 10 }).map_err(|_| "无效 Q 地址")?;
+    let limit = match f {
+        "X" | "Y" => 4096,
+        "D" => 12288,
+        "SM" | "SD" => 2048,
+        "TS" | "TN" | "CS" | "CN" | "T" | "C" => 1024,
+        _ => 8192,
+    };
+    if n >= limit {
+        return Err("超出 Q 仿真访问范围".into());
+    }
+    let word = matches!(f, "D" | "W" | "SD" | "CN" | "TN");
+    let fmt = kind.unwrap_or(if word { "uint16" } else { "bit" });
+    let bits = match fmt {
+        "bit" if !word => 1,
+        "int16" | "uint16" if word => 16,
+        "int32" | "uint32" if matches!(f, "D" | "W") && n + 1 < limit => 32,
+        _ => return Err("Q 数据类型与地址不符或双字越界".into()),
+    };
+    let family = match f {
+        "TS" => "T",
+        "CS" => "C",
+        _ => f,
+    };
+    let label = |i: u32| {
+        if hex {
+            format!("{family}{i:X}")
+        } else {
+            format!("{family}{i}")
+        }
+    };
+
+    let (lo, hi) = if fmt.starts_with("int") {
+        (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
+    } else {
+        (0, (1i64 << bits) - 1)
+    };
+    Ok((label(n), lo, hi, (bits == 32).then(|| label(n + 1))))
+}
+pub fn point_for(name: &str, q: bool) -> Res<(String, bool, i64, i64)> {
+    if !q {
+        return point(name);
+    }
+    let (k, lo, hi, _) = q_layout(name, None)?;
+    Ok((k, hi == 1, lo, hi))
+}
+pub fn point(s: &str) -> Res<(String, bool, i64, i64)> {
     let s = s.to_ascii_uppercase();
     let split = s
         .find(|c: char| c.is_ascii_digit())
@@ -46,6 +106,31 @@ fn high_word(index: u32) -> Res<String> {
         return Err("D 双字不可跨普通区和特殊区，也不能超过 D8511".into());
     }
     Ok(format!("D{}", index + 1))
+}
+/// Interpret one simulator value without inferring a type from its magnitude.
+/// D double words occupy a second register. CN200..CN255 are a single counter.
+pub fn sample_layout(name: &str, kind: Option<&str>) -> Res<(String, i64, i64, Option<String>)> {
+    let (key, bit, lo, hi) = point(name)?;
+    let wide_counter = key.starts_with("CN") && hi == i32::MAX as i64;
+    let mut high = None;
+    let (min, max) = match kind {
+        None => (lo, hi),
+        Some("bit") if bit => (0, 1),
+        Some("int16") if !bit && !wide_counter => (i16::MIN as i64, i16::MAX as i64),
+        Some("uint16") if !bit && !wide_counter => (0, u16::MAX as i64),
+        Some("int32" | "uint32") if key.starts_with('D') || wide_counter => {
+            if let Some(d) = key.strip_prefix('D') {
+                high = Some(high_word(d.parse().map_err(|_| "无效 D 地址")?)?);
+            }
+            if kind == Some("int32") {
+                (i32::MIN as i64, i32::MAX as i64)
+            } else {
+                (0, u32::MAX as i64)
+            }
+        }
+        _ => return Err(format!("{name} 采样类型无效")),
+    };
+    Ok((key, min, max, high))
 }
 struct Eval<'a> {
     v: BTreeMap<String, i64>,
@@ -230,11 +315,8 @@ pub fn diagnose(
     comments: &BTreeMap<String, String>,
     a: &Value,
 ) -> Res<Value> {
-    if !matches!(
-        cpu.to_ascii_uppercase().as_str(),
-        "FX3U" | "FX3UC" | "FX3U/FX3UC"
-    ) {
-        return Err("不动作诊断当前仅验证FX3U/FX3UC".into());
+    if crate::native_fx_group(cpu).is_none() {
+        return Err("不动作诊断需要受支持的 FX 梯形图".into());
     }
     let (target, bit, _, _) = point(crate::text(a, "device", "")?)?;
     if !bit || !(target.starts_with('Y') || target.starts_with('M')) {
@@ -254,44 +336,7 @@ pub fn diagnose(
         comments,
         visited: 0,
     };
-    if !a["snapshot_types"].is_null()
-        && a["snapshot_types"].as_object().is_none_or(|types| {
-            types
-                .iter()
-                .any(|(key, typ)| !snap.contains_key(key) || !typ.is_string())
-        })
-    {
-        return Err("snapshot_types 只能为已提供的地址指定类型".into());
-    }
-    for (s, v) in snap {
-        let (k, _, lo, hi) = point(s)?;
-        let direct = a["snapshot_types"].get(s).and_then(Value::as_str);
-        let i = v.as_i64().ok_or("采样值无效")?;
-        let i = match direct {
-            Some("int32" | "uint32") if k.starts_with('D') => {
-                let valid = if direct == Some("int32") {
-                    i32::try_from(i).is_ok()
-                } else {
-                    u32::try_from(i).is_ok()
-                };
-                if !valid {
-                    return Err("双字采样值超界".into());
-                }
-                let next = high_word(k[1..].parse::<u32>().map_err(|_| "无效 D 地址")?)?;
-                if eval.v.insert(next, (i >> 16) & 65535).is_some() {
-                    return Err("双字快照地址重叠".into());
-                }
-                i & 65535
-            }
-            None if (lo..=hi).contains(&i) => i,
-            Some("int16") if k.starts_with('D') && i16::try_from(i).is_ok() => i,
-            Some("uint16") if k.starts_with('D') && u16::try_from(i).is_ok() => i,
-            _ => return Err("采样类型或数值无效".into()),
-        };
-        if eval.v.insert(k, i).is_some() {
-            return Err("重复采样地址".into());
-        }
-    }
+    load_samples(&mut eval, a, snap)?;
     let writers: BTreeSet<_> = sites
         .get(&target)
         .into_iter()
@@ -398,5 +443,75 @@ pub fn diagnose(
         .collect();
     Ok(
         json!({"ok":true,"readOnly":true,"physicalPlc":false,"project":name,"programSha256":format!("{:x}",Sha256::digest(il::render(p))),"device":target,"actual":actual,"status":status,"summary":msg,"writers":rows,"requiredDevices":eval.points,"missingDevices":missing,"groupedOperands":grouped,"unsupportedInstructions":unsupported,"programMatchVerified":false,"sampling":{"source":"provided snapshot","sampledAt":null,"atomic":false},"limitations":["单次非原子采样，不能排除采样间瞬变。","未自动核对所选程序与模拟器实际程序版本。","不从逻辑快照认定硬件或机械故障。"]}),
+    )
+}
+
+fn load_samples(eval: &mut Eval<'_>, a: &Value, snap: &serde_json::Map<String, Value>) -> Res<()> {
+    if !a["snapshot_types"].is_null()
+        && a["snapshot_types"].as_object().is_none_or(|types| {
+            types
+                .iter()
+                .any(|(key, typ)| !snap.contains_key(key) || !typ.is_string())
+        })
+    {
+        return Err("snapshot_types 只能为已提供的地址指定类型".into());
+    }
+    for (s, v) in snap {
+        let direct = a["snapshot_types"].get(s).and_then(Value::as_str);
+        let (k, lo, hi, high) = sample_layout(s, direct)?;
+        let mut i = v
+            .as_i64()
+            .filter(|v| (lo..=hi).contains(v))
+            .ok_or("采样类型或数值无效")?;
+        if let Some(next) = high {
+            if eval.v.insert(next, (i >> 16) & 65535).is_some() {
+                return Err("双字快照地址重叠".into());
+            }
+            i &= 65535;
+        }
+        if eval.v.insert(k, i).is_some() {
+            return Err("重复采样地址".into());
+        }
+    }
+
+    Ok(())
+}
+/// Evaluate only the contact tree of one GX transition. Never execute an action.
+pub fn evaluate_transition(il_text: &str, snapshot: &Value) -> Res<Value> {
+    let snap = snapshot
+        .as_object()
+        .filter(|o| o.len() <= 256)
+        .ok_or("最多 256 个采样值")?;
+    let mut p = crate::parse_il(il_text)?;
+    if p.is_empty()
+        || p.len() > 512
+        || p.iter().any(|i| {
+            il::contact(&i.op).is_none() && !matches!(i.op.as_str(), "ANB" | "ORB" | "INV")
+        })
+    {
+        return Err("转移包含空条件或未支持的逻辑".into());
+    }
+    // A temporary terminator lets the ladder parser finish this Boolean expression.
+    p.push(Ins::new("OUT", vec!["M0".into()]));
+    let rs = crate::build_logic(&p, true)?;
+    let [rung] = rs.as_slice() else {
+        return Err("转移条件未能还原为单个表达式".into());
+    };
+    let comments = BTreeMap::new();
+    let mut eval = Eval {
+        v: BTreeMap::new(),
+        points: BTreeSet::new(),
+        comments: &comments,
+        visited: 0,
+    };
+    load_samples(&mut eval, &Value::Null, snap)?;
+    let tree = eval.eval(Some(rung.node.as_ref().ok_or("缺少转移条件")?), 0)?;
+    let missing: Vec<_> = eval
+        .points
+        .iter()
+        .filter(|d| !eval.v.contains_key(*d))
+        .collect();
+    Ok(
+        json!({"value":tree["value"],"evidence":tree,"unmet":unmet(&tree,true),"requiredDevices":eval.points,"missingDevices":missing}),
     )
 }

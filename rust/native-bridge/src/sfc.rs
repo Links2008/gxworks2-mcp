@@ -475,7 +475,14 @@ pub fn run(
     let mut response = json!({"ok":true,"blocks":outputs,"program":STANDARD.encode(program),"compileKind":"native-sfc-common-program"});
     if let Some(dir) = scratch {
         let mut report = json!({});
-        if let Err(error) = workspace::run(root, dir, Some(&edits), false, &mut report) {
+        if let Err(error) = workspace::run(
+            root,
+            dir,
+            Some(&edits),
+            false,
+            &mut report,
+            &request["expectedGxEditors"],
+        ) {
             return Ok(json!({"ok":false,"error":error,"project":report}));
         }
         response["project"] = report;

@@ -170,3 +170,74 @@ fn capabilities_respect_read_and_edit_permissions() {
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
+
+#[test]
+fn model_templates_validate_actual_cpu_radix_and_source() {
+    for (model, project_cpu, contact) in [
+        ("FX2N", "FX2N/FX2NC", "X10"),
+        ("FX2NC", "FX2N/FX2NC", "X10"),
+        ("FX3G", "FX3G", "X10"),
+        ("FX3GC", "FX3G", "X10"),
+        ("FX3GA", "FX3G", "X10"),
+        ("FX3GE", "FX3G", "X10"),
+        ("Q03UDV", "Q03UDV", "X1A"),
+        ("Q04UDV", "Q04UDV", "X1A"),
+        ("Q06UDV", "Q06UDV", "X1A"),
+        ("Q13UDV", "Q13UDV", "X1A"),
+        ("Q26UDV", "Q26UDV", "X1A"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let template = dir.path().join("template.gxw");
+        let output = dir.path().join("new.gxw");
+        let original = crate::ladder_template(model).unwrap();
+        fs::write(&template, original).unwrap();
+        assert_eq!(open(&template).unwrap().cpu, project_cpu);
+        let il =
+            format!("LD {contact}\nOUT M10\nLD M10\nANI X1\nOUT Y0\nLD X0\nMOV K314 D100\nEND");
+        let (p, validation) = gx_author::validate_ladder_input(&il, None, model).unwrap();
+        assert_eq!(validation["ok"], true, "{model} {validation}");
+        candidate(&template, &output, &p, model, "").unwrap();
+        let mut project = open(&output).unwrap();
+        assert_eq!(project.cpu, project_cpu);
+        assert_eq!(reviewable_ladder(&mut project).unwrap().trim(), il);
+        assert_eq!(fs::read(&template).unwrap(), original);
+        let bytes = token::encode_ladder(&p, "gb18030", project_cpu).unwrap();
+        assert_eq!(
+            &bytes[3..7],
+            &[4, 0x9c, if model.starts_with('Q') { 26 } else { 8 }, 4]
+        );
+    }
+}
+#[test]
+fn reject_cpu_mismatch_and_incompatible_instructions_before_writing() {
+    for (requested, actual) in [
+        ("FX2NC", "FX3G"),
+        ("FX3GA", "FX3U"),
+        ("Q03UDV", "Q06UDV"),
+        ("Q06UDV", "FX3U"),
+    ] {
+        let raw = crate::ladder_template(actual).unwrap().to_vec();
+        let p = gx_author::parse_il("LD X0\nOUT M10\nEND").unwrap();
+        assert!(ladder_preflight("test.gxw", raw, &p, requested)
+            .unwrap_err()
+            .contains("不匹配"));
+    }
+    for model in ["Q", "Q06UDH", "FX2N-X", "FX3G/FAKE", "FX5U", ""] {
+        assert!(crate::ladder_template(model).is_err());
+    }
+    for (model, il) in [
+        ("FX2NC", "LD X8\nOUT Y0\nEND"),
+        ("FX3GE", "LD X200\nOUT Y0\nEND"),
+        ("FX3GC", "LD X0\nMOV K1 D8400\nEND"),
+        ("FX2N", "LD X0\nOUT T256 K1\nEND"),
+        ("FX3GA", "LD X0\nOUT M8000\nEND"),
+        ("Q03UDV", "LD X0\nOUT T0 K1\nEND"),
+        ("Q06UDV", "LD M8000\nOUT Y0\nEND"),
+        ("Q03UDV", "LD X1000\nOUT Y0\nEND"),
+    ] {
+        assert!(
+            !gx_author::validate_ladder_input(il, None, model).is_ok_and(|(_, v)| v["ok"] == true),
+            "{model} {il}"
+        );
+    }
+}

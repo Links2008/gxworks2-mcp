@@ -82,6 +82,27 @@ fn tool(n: &str, args: Value) -> Value {
     call(n, &args).unwrap().unwrap()
 }
 #[test]
+fn review_respects_permissions_and_st_lexical_boundaries() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("mixed.gxw");
+    write_sample(
+        &file,
+        "D10 := X0; // D10\n(* X0 *) Msg := 'D10';\nY0 := D10;",
+        true,
+    );
+    let v = tool("gx_project_xref", json!({"path":file,"device":"D10"}));
+    assert_eq!(v["counts"], json!({"lexical":2}), "{v}");
+    assert_eq!(v["references"][1]["line"], 3);
+    assert_eq!(v["coverage"]["hasIndexGaps"], true);
+    let s = tool("gx_project_scan", json!({"path":file}));
+    assert_eq!(s["blocks"][1]["status"], "restricted");
+    assert!(!s.to_string().contains("Secret"));
+    write_sample(&file, "D10 := D10;", false);
+    let v = tool("gx_project_xref", json!({"path":file}));
+    assert_eq!(v["total"], 0);
+    assert_eq!(v["coverage"]["completeBlocks"], 0);
+}
+#[test]
 fn positions_and_continuation_are_bound_to_original_contents() {
     let tmp = tempdir().unwrap();
     let file = tmp.path().join("中文.gxw");

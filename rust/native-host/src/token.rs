@@ -182,6 +182,61 @@ pub(crate) fn m_contact(ins: &Instruction) -> Option<(u8, u8)> {
     Some((code, steps))
 }
 
+pub fn encode_ladder(program: &[Instruction], encoding: &str, cpu: &str) -> Result<Vec<u8>> {
+    gx_author::check_native_subset(program, cpu)?;
+    if !cpu.starts_with('Q') {
+        return encode(program, encoding);
+    }
+    // QnUDV uses hexadecimal X/Y, its own opcode table, and a two-step END.
+    static Q_OPS: LazyLock<BTreeMap<(String, usize), Vec<u8>>> = LazyLock::new(|| {
+        let catalog: BTreeMap<String, (String, usize)> =
+            serde_json::from_str(include_str!("../../gxw/src/q_opcodes.json")).unwrap();
+        catalog
+            .into_iter()
+            .filter(|(hex, _)| hex != "033403")
+            .map(|(hex, key)| {
+                let bytes = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect();
+                (key, bytes)
+            })
+            .collect()
+    });
+    let mut raw = Vec::new();
+    for ins in program {
+        if ins.label.is_some() {
+            return Err("Q 系列暂不写入标签".into());
+        }
+        raw.extend_from_slice(
+            Q_OPS
+                .get(&(ins.op.clone(), ins.args.len()))
+                .ok_or_else(|| format!("缺少 Q 指令编码 {}", ins.op))?,
+        );
+        for arg in &ins.args {
+            let value = arg.to_ascii_uppercase();
+            let (code, bytes) = if value.starts_with(['X', 'Y']) {
+                let n = u16::from_str_radix(&value[1..], 16).map_err(|_| "无效 Q 地址")?;
+                (
+                    if value.starts_with('X') { 0x9c } else { 0x9d },
+                    if n < 256 {
+                        vec![n as u8]
+                    } else {
+                        n.to_le_bytes().to_vec()
+                    },
+                )
+            } else {
+                operand(&value, false)?
+            };
+            let n = (bytes.len() + 3) as u8;
+            raw.extend_from_slice(&[n, code]);
+            raw.extend_from_slice(&bytes);
+            raw.push(n);
+        }
+    }
+    Ok(raw)
+}
+
 pub fn encode(program: &[Instruction], encoding: &str) -> Result<Vec<u8>> {
     let mut raw = Vec::new();
     for ins in program {

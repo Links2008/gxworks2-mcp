@@ -1,5 +1,5 @@
-//! FX3U device comments. Only populate the verified empty COMMENT.qcd stream.
-//! Existing comment tables and bit-level extensions are never rebuilt.
+//! FX3U device comments. New projects use populate. Existing ordinary tables
+//! may be extended only after a byte-identical round trip of all existing rows.
 use crate::{
     project::{text_field, word, Project},
     Result,
@@ -143,6 +143,29 @@ pub fn populate(empty: &[u8], values: &Value) -> Result<Vec<u8>> {
         return Err("软元件注释往返不一致".into());
     }
     Ok(out)
+}
+pub fn append_verified(original: &[u8], additions: &Value) -> Result<Vec<u8>> {
+    let mut rows = decode(original)?;
+    let mut empty = original[..60].to_vec();
+    empty[50..54].copy_from_slice(&10u32.to_le_bytes());
+    empty[58..60].fill(0);
+    let prior = if rows.is_empty() {
+        empty.clone()
+    } else {
+        populate(&empty, &serde_json::json!(rows))?
+    };
+    if prior != original {
+        return Err("原表含扩展、特殊分组或非标准数据，无法无损重建，已拒绝写回".into());
+    }
+    for (raw, label) in additions.as_object().ok_or("缺少注释表")? {
+        let (code, n) = key(raw)?;
+        let addr = address(code, n).ok_or("无效地址")?;
+        if addr.starts_with(['Z', 'V']) || rows.contains_key(&addr) {
+            return Err(format!("{addr} 不可写或已有注释"));
+        }
+        rows.insert(addr, label.as_str().ok_or("注释必须是文本")?.to_string());
+    }
+    populate(&empty, &serde_json::json!(rows))
 }
 pub fn read(p: &mut Project) -> Result<BTreeMap<String, String>> {
     if p.cpu != "FX3U/FX3UC" {

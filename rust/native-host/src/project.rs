@@ -145,8 +145,14 @@ fn prepare_ladder(
     cpu: &str,
     block: &str,
 ) -> Result<LadderSource> {
-    if p.cpu != "FX3U/FX3UC" || p.entries.iter().any(|v| v.kind() == "password" && !v.scrap) {
-        return Err("需要未受保护的 FX3U/FX3UC 源码模板".into());
+    if gx_author::native_ladder_group(cpu) != Some(p.cpu.as_str()) {
+        return Err(format!("模板型号 {} 与请求 {} 不匹配", p.cpu, cpu));
+    }
+    if p.cpu != "FX3U/FX3UC" {
+        single_main(p)?;
+    }
+    if p.entries.iter().any(|v| v.kind() == "password" && !v.scrap) {
+        return Err("需要未受保护的源码模板".into());
     }
     let options: Vec<_> = p
         .entries
@@ -167,7 +173,7 @@ fn prepare_ladder(
     let frame = tokens::simple_frame(&old)?;
     let offset = frame.start - 25;
     let mut new = old[..frame.start].to_vec();
-    new.extend(token::encode(program, &p.encoding)?);
+    new.extend(token::encode_ladder(program, &p.encoding, &p.cpu)?);
     new.extend_from_slice(&old[old.len() - 24..]);
     let len = u32::try_from(new.len() - offset - 29)
         .map_err(|_| "源码过大")?
@@ -211,6 +217,13 @@ fn prepare_ladder(
 }
 
 pub(crate) fn with_comments(template: Vec<u8>, comments: &serde_json::Value) -> Result<Vec<u8>> {
+    rewrite_comments(template, comments, false)
+}
+pub(crate) fn rewrite_comments(
+    template: Vec<u8>,
+    comments: &serde_json::Value,
+    append: bool,
+) -> Result<Vec<u8>> {
     if comments.is_null() {
         return Ok(template);
     }
@@ -228,7 +241,11 @@ pub(crate) fn with_comments(template: Vec<u8>, comments: &serde_json::Value) -> 
         return Err("注释表不唯一或写入权限未确认".into());
     }
     let old = p.payload(&entry)?;
-    let new = gxw_reader::qcd::populate(&old, comments)?;
+    let new = if append {
+        gxw_reader::qcd::append_verified(&old, comments)?
+    } else {
+        gxw_reader::qcd::populate(&old, comments)?
+    };
     let log = history(&stream(&mut p.outer, "history.xml")?, &entry.id, &old, &new)?;
     let mut inside = streams(&mut p.inner)?;
     let mut outside = streams(&mut p.outer)?;
@@ -308,8 +325,10 @@ fn single_main(p: &Project) -> Result<()> {
         .map(|e| e.name.as_str())
         .collect();
     names.sort();
-    if p.cpu != "FX3U/FX3UC" || names != ["MAIN.Program.pou", "MAIN.res"] {
-        return Err("需要 FX3U/FX3UC 单 MAIN 工程".into());
+    if gx_author::native_ladder_group(&p.cpu) != Some(p.cpu.as_str())
+        || names != ["MAIN.Program.pou", "MAIN.res"]
+    {
+        return Err("需要受支持的单 MAIN 梯形图工程".into());
     }
     Ok(())
 }
@@ -350,7 +369,9 @@ pub(crate) fn reviewable_ladder(project: &mut Project) -> Result<String> {
     }
     let il = decoded["il"].as_str().ok_or("缺少 MAIN 指令正文")?;
     let program = gx_author::parse_il(il)?;
-    if token::encode(&program, &project.encoding)? != raw[tokens::simple_frame(&raw)?] {
+    if token::encode_ladder(&program, &project.encoding, &project.cpu)?
+        != raw[tokens::simple_frame(&raw)?]
+    {
         return Err("MAIN 源码超出梯形图的无损编码范围".into());
     }
     history(
@@ -440,6 +461,9 @@ pub fn verify_saved_mode(
     let mut b = open(saved)?;
     single_main(&a)?;
     single_main(&b)?;
+    if a.cpu != b.cpu {
+        return Err("保存后 CPU 型号发生变化".into());
+    }
     let ids = |p: &Project| -> BTreeMap<String, String> {
         p.entries
             .iter()

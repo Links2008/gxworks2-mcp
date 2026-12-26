@@ -48,6 +48,7 @@
   {
     "name":"gx_io_table_check","title":"电气 I/O 点表核验","description":"将电气图纸 CSV 点表与 GXW 工程双向核验：查漏登物理 I/O、方向冲突、注释不一致与宽度超限，并生成建议 device_comments。",
     "inputSchema":{"type":"object","required":["path","io_csv"],"additionalProperties":false,"properties":{
+      "spare_devices":{"type":"array","items":{"type":"string"},"description":"点表中未使用的备用点"},
       "path":{"type":"string"},"program":{"type":"string"},"io_csv":{"type":"string"}
     }},
     "annotations":{"readOnlyHint":true,"openWorldHint":false}
@@ -76,6 +77,7 @@
   {
     "name":"gx_handover_export","title":"导出工程交接包","description":"导出梯形图或指定 SFC 块的交接资料，包含源指纹及本会话近期证据。目标 ZIP 必须是新文件。",
     "inputSchema":{"type":"object","required":["path","output_path"],"additionalProperties":false,"properties":{
+      "evidence_ids":{"type":"array","items":{"type":"string"},"description":"选择同版本归档证据 ID"},
       "path":{"type":"string"},"program":{"type":"string"},"output_path":{"type":"string"}
     }},
     "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}

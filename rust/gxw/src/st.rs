@@ -133,6 +133,13 @@ fn patterns() -> &'static [Regex; 5] {
 }
 pub fn identifier_hits(lines: &[&str], name: &str, mut hit: impl FnMut(usize, usize)) {
     let wanted: String = name.case_fold().collect();
+    visit_identifiers(lines, |token, line, col| {
+        if token.case_fold().eq(wanted.chars()) {
+            hit(line, col)
+        }
+    });
+}
+pub(crate) fn visit_identifiers(lines: &[&str], mut hit: impl FnMut(&str, usize, usize)) {
     let mut state = 0;
     let mut depth = 0;
     for (number, &line) in lines.iter().enumerate() {
@@ -173,8 +180,7 @@ pub fn identifier_hits(lines: &[&str], name: &str, mut hit: impl FnMut(usize, us
                     }
                     "'" => state = 3,
                     "\"" => state = 4,
-                    _ if token.case_fold().eq(wanted.chars()) => hit(number + 1, column + 1),
-                    _ => {}
+                    _ => hit(token, number + 1, column + 1),
                 },
             }
             offset = m.end();

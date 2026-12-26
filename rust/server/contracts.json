@@ -1,12 +1,12 @@
 [
   {
-    "title": "编译并另存 FX 梯形图",
-    "description": "FX3U/FX3UC 单 MAIN 梯形图。用 IL 编写 STL/RET 步进、并行汇合和定位指令，或传 rungs。dry_run=true 预览，生成时指定新 path 并确认。",
+    "title": "编译并另存单 MAIN 梯形图",
+    "description": "FX2N、FX3G、Q03/04/06/13/26UDV 支持基础单 MAIN。FX3U/FX3UC 用 IL 编写 STL/RET 步进、并行汇合和定位指令，或传 rungs。dry_run=true 预览，生成时指定新 path 并确认。",
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
         "compile_native":{"type":"boolean","default":true,"description":"false 仅另存未编译的单 MAIN 梯形图源码副本。"},
-        "device_comments":{"type":"object","minProperties":1,"maxProperties":4096,"additionalProperties":{"type":"string","minLength":1,"maxLength":32},"description":"写入空 COMMENT.qcd。X/Y/M/S/D/T/C/R 支持单行 32 半角或 16 全角。Z/V 独立地址在 1.620 注释表无法检索。"},
+        "device_comments":{"type":"object","minProperties":1,"maxProperties":4096,"additionalProperties":{"type":"string","minLength":1,"maxLength":32},"description":"仅 FX3U/FX3UC 写入空 COMMENT.qcd。X/Y/M/S/D/T/C/R 支持单行 32 半角或 16 全角。Z/V 独立地址在 1.620 注释表无法检索。"},
         "confirm": {
           "default": false,
           "title": "Confirm",
@@ -14,7 +14,7 @@
         },
         "cpu": {
           "title": "PLC 型号",
-          "description": "FX3U 或 FX3UC。",
+          "description": "FX2N、FX2NC、FX3G、FX3GC、FX3GA、FX3GE、FX3U、FX3UC、Q03UDV、Q04UDV、Q06UDV、Q13UDV、Q26UDV。",
           "type": "string"
         },
         "dry_run": {
@@ -169,7 +169,7 @@
     "annotations": {"readOnlyHint":true,"openWorldHint":false},
     "inputSchema": {
       "properties": {
-        "cpu": {"type":"string","enum":["FX3U","FX3UC","FX3G","FX2N","FX5U","Q","L"],"default":"FX3U","description":"X/Y 默认按 FX3U 八进制，Q/L/FX5U 按十六进制。"},
+        "cpu": {"type":"string","enum":["FX3U","FX3UC","FX3U/FX3UC","FX3G","FX3GC","FX3GA","FX3GE","FX3G/FX3GC","FX2N","FX2NC","FX2N/FX2NC","FX5U","Q","Q03UDV","Q04UDV","Q06UDV","Q13UDV","Q26UDV","L"],"default":"FX3U","description":"X/Y 默认按 FX3U 八进制，Q/L/FX5U 按十六进制。"},
         "count": {
           "minimum": 1,
           "default": 1,
@@ -337,7 +337,7 @@
   {
     "name": "gx_gxw_patch_preview",
     "title": "审阅已有梯形图的差异",
-    "description": "读取 FX3U/FX3UC 单 MAIN 的指令 ID。传 operations 预览差异和校验，返回源 SHA-256 与 previewId。",
+    "description": "读取受支持 FX/Q 单 MAIN 的指令 ID。传 operations 预览差异和校验，返回源 SHA-256 与 previewId。",
     "annotations": {"readOnlyHint":true,"openWorldHint":false},
     "inputSchema": {
       "type": "object",
@@ -618,6 +618,7 @@
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
+        "evidence_ids": {"type":"array","items":{"type":"string"},"description":"选择同版本归档证据 ID"},
         "name": {
           "title": "Name",
           "type": "string"
@@ -1662,7 +1663,7 @@
   },
   {
     "title": "设置一批仿真输入",
-    "description": "确认后批量设置 GX Simulator2 的虚拟 X 输入 0/1，例如 X0、X10。",
+    "description": "仿真写入，FX 仅 X，Q 须传 pid，可写 X/M 位和 D 字并读回。",
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true},
     "inputSchema": {
       "properties": {
@@ -1671,6 +1672,7 @@
           "title": "Confirm",
           "type": "boolean"
         },
+        "pid": {"type":"integer","minimum":1},
         "values": {
           "additionalProperties": {
             "type": "integer"
@@ -1744,7 +1746,7 @@
   },
   {
     "title": "读取仿真软元件",
-    "description": "读取 GX Simulator2 的设备值。X/Y 用八进制，TN/CN 读取当前值，types 可指定 D 寄存器数值类型。",
+    "description": "读取 GX Simulator2。FX 的 X/Y 为八进制，Q 的 X/Y/B/W 为十六进制。TN/CN 读取当前值，types 可指定 D 或 Q 的 W 字类型。",
     "annotations": {"readOnlyHint":true,"openWorldHint":false},
     "inputSchema": {
       "properties": {
@@ -1794,7 +1796,7 @@
   },
   {
     "title": "启动独立 GX Simulator2",
-    "description": "确认后启动本地 FX 仿真会话。用 gx_simulator_status 查看会话和 CPU 状态。",
+    "description": "确认后启动本地 FX/Q 仿真会话。用 gx_simulator_status 查看会话和 CPU 状态。",
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
@@ -2153,7 +2155,7 @@
   },
   {
     "title": "将工作区梯形图写入 GXW",
-    "description": "将已保存的 FX3U/FX3UC 程序写到新的 GXW。需要交付时设置 compile_native=true 进行原生检查和重开。",
+    "description": "将已支持的单 MAIN 梯形图程序写到新的 GXW。需要交付时设置 compile_native=true 进行原生检查和重开。",
     "annotations": {"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false},
     "inputSchema": {
       "properties": {
@@ -2627,6 +2629,7 @@
     "annotations": {"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},
     "inputSchema": {
       "properties": {
+        "spare_devices": {"type":"array","items":{"type":"string"},"description":"点表中未使用的备用点"},
         "io_csv": {
           "title": "Io Csv",
           "type": "string"
@@ -2694,5 +2697,21 @@
       "title": "gx_baseline_driftOutput",
       "type": "object"
     }
-  }
+  },
+  {"title":"逐块容错读取工程","description":"离线分块读取梯形图、SFC 和 ST。返回各块覆盖情况及可恢复的源码行，保留失败位置。缺失段不可拼接或回写。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},"inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"block":{"type":"string","description":"可选，块全名或 ID"}},"additionalProperties":false},"name":"gx_project_scan","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_project_scanOutput","type":"object"}},
+  {"title":"全工程软元件交叉引用","description":"查全部活动程序块的读、写、隐式占用与 SFC 绑定。ST 仅标记词法命中。省略 device 分页列出全部引用。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},"inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"device":{"type":"string","description":"如 Y0、D101、M20"}},"additionalProperties":false},"name":"gx_project_xref","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_project_xrefOutput","type":"object"}},
+  {"title":"老工程解读与注释草稿","description":"按地址解释输入、输出、步序与驱动条件。保留原注释，io_labels 可提供已核对的设备名称。草稿只供复核，不修改工程。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},"inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"device":{"type":"string"},"io_labels":{"type":"object","additionalProperties":{"type":"string"},"description":"如 {\"X0\":\"启动按钮\"}"}},"additionalProperties":false},"name":"gx_project_explain","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_project_explainOutput","type":"object"}},
+  {"title":"沿输出回路自动排障","description":"离线追踪受支持 FX 的 Y/M 未动作原因，按提供的快照逐层列出阻断证据、缺采点与复核步骤。不会连接 PLC。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},"inputSchema":{"type":"object","required":["path","device"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"device":{"type":"string"},"snapshot":{"type":"object","maxProperties":256,"additionalProperties":{"type":"integer"},"description":"同一时点的采样，例如 {\"M8000\":1,\"Y0\":0,\"X0\":0}"},"snapshot_types":{"type":"object","additionalProperties":{"type":"string","enum":["int16","uint16","int32","uint32"]}},"max_depth":{"type":"integer","minimum":1,"maximum":12,"default":6}},"additionalProperties":false},"name":"gx_fault_trace","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_fault_traceOutput","type":"object"}},
+  {"title":"程序改动复测清单","description":"比较同一 FX/Q 工程类型的两版程序。path 为当前工程，baseline_path 为基线。按风险列出受影响地址和未执行用例，可附 I/O 点表。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},"inputSchema":{"type":"object","required":["path","baseline_path"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"baseline_path":{"type":"string"},"baseline_sha256":{"type":"string"},"program":{"type":"string"},"io_csv":{"type":"string","maxLength":524288}},"additionalProperties":false},"name":"gx_retest_plan","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_retest_planOutput","type":"object"}},
+  {"title":"故障时序记录与回放","description":"回放 csv（首列 atMs 或 time_ms）、recording（仿真结果）或 recording_id。archive=true 与 source_sha256 显式归档，expected 为期望值。","annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","required":["path","device"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"device":{"type":"string"},"csv":{"type":"string","maxLength":2097152},"recording":{"type":"object"},"expected":{"type":"integer"},"frame":{"type":"integer","minimum":0},"max_gap_ms":{"type":"number","minimum":0.001},"archive":{"type":"boolean"},"recording_id":{"type":"string"},"program":{"type":"string"}},"additionalProperties":false},"name":"gx_fault_replay","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_fault_replayOutput","type":"object"}},
+  {"title":"跨会话工程交接","description":"load 读取本地交接。save 按完整内容保存，须 source_sha256，覆盖已有记录另传 revision。evidence_ids 仅限本工程已落盘的证据。","annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"action":{"type":"string","enum":["load","save"],"default":"load"},"program":{"type":"string"},"revision":{"type":"string"},"notes":{"type":"string","maxLength":8192},"pending":{"type":"array","maxItems":50,"items":{"type":"string","maxLength":500}},"watch":{"type":"array","maxItems":64,"items":{"type":"string"}},"evidence_ids":{"type":"array","maxItems":32,"items":{"type":"string"}}},"additionalProperties":false},"name":"gx_project_context","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_project_contextOutput","type":"object"}},
+  {"title":"通信指令与设备参数核对","description":"离线检查 FX3U 通信指令和点位。stations 为允许站号，parameters 按 D 地址指定期望原始值，serial 按 D8400/D8420 指定串口参数。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":true},"inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"本地 .gxw 文件"},"source_sha256":{"type":"string","description":"可选，核对上次的 sourceSha256"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"stations":{"type":"array","maxItems":256,"items":{"type":"integer","minimum":0,"maximum":255}},"parameters":{"type":"object","maxProperties":128,"additionalProperties":{"type":"integer"}},"serial":{"type":"object","maxProperties":2,"additionalProperties":{"type":"object","properties":{"baud":{"type":"integer"},"parity":{"type":"string","enum":["none","odd","even"]},"dataBits":{"type":"integer"},"stopBits":{"type":"integer"},"interface":{"type":"string"}},"additionalProperties":false,"minProperties":1}}},"additionalProperties":false},"name":"gx_comm_review","outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_comm_reviewOutput","type":"object"}},
+  {"name":"gx_retest_run","title":"自动生成 FX/Q 组合逻辑仿真复测","description":"自动生成 FX/Q 组合逻辑仿真复测。默认预览，执行需 confirm、pid 和 preview_id，仅临时改变虚拟 X，完成后恢复。baseline 使用原版作为预期，current 检查现版行为。testedVectorsPassed 只看用例，passed 还需 build_id 前后核验。工艺验收另行评定。","annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"baseline_path":{"type":"string"},"program":{"type":"string"},"source_sha256":{"type":"string"},"baseline_sha256":{"type":"string"},"outputs":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"expect_from":{"type":"string","enum":["baseline","current"]},"confirm":{"type":"boolean"},"pid":{"type":"integer","minimum":1},"preview_id":{"type":"string"},"hold_ms":{"type":"integer","minimum":20,"maximum":500},"build_id":{"type":"string","description":"可选的 gx_runtime_check 构建 ID，提供后执行前后都核验版本"},"artifact_path":{"type":"string","description":"可选的仿真副本位置，需配合 build_id"}},"required":["path","baseline_path"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_retest_runOutput","type":"object"}},
+  {"name":"gx_fault_capture","title":"GX Simulator2 后台触发录波","description":"GX Simulator2 后台触发录波。arm 需 path、pid、devices、trigger，默认监控 60 秒。status 和 stop 使用同进程返回的 job_id。按扫描捕获边沿需提供原始工程和带边沿计数的 build_id。","annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"program":{"type":"string"},"source_sha256":{"type":"string"},"action":{"type":"string","enum":["arm","status","stop"]},"job_id":{"type":"string"},"build_id":{"type":"string"},"pid":{"type":"integer","minimum":1},"devices":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"types":{"type":"object","additionalProperties":{"type":"string"}},"trigger":{"type":"object","properties":{"device":{"type":"string"},"op":{"type":"string","enum":["rising","falling","change","eq","ne","gt","lt","ge","le"]},"value":{"type":"integer"}},"required":["device","op"],"additionalProperties":false},"pre_samples":{"type":"integer","minimum":0,"maximum":512},"post_samples":{"type":"integer","minimum":0,"maximum":512},"sample_ms":{"type":"integer","minimum":5,"maximum":200},"timeout_ms":{"type":"integer","minimum":100,"maximum":3600000}},"required":["action"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_fault_captureOutput","type":"object"}},
+  {"name":"gx_sfc_stall","title":"定位 FX SFC 活动步和未满足转移","description":"定位 FX SFC 活动步和未满足转移。提供 snapshot 离线检查，或提供 pid 只读观察内置模拟器，observe_ms 指定观察窗口。仅核验过的拓扑可求值。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"block":{"type":"string"},"source_sha256":{"type":"string"},"snapshot":{"type":"object","maxProperties":256,"additionalProperties":{"type":"integer"}},"pid":{"type":"integer","minimum":1},"observe_ms":{"type":"integer","minimum":0,"maximum":10000}},"required":["path"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_sfc_stallOutput","type":"object"}},
+  {"name":"gx_runtime_check","title":"核对 FX/Q 单 MAIN 虚拟运行版本","description":"核对 FX/Q 单 MAIN 虚拟运行版本。preview 指定 marker_start 如 D7300，build 需新 artifact_path、confirm 和 preview_id，check 需原 path、build_id、pid。可选 edge_device 和 edge_memory 在仿真副本中预留 11 个 D 和 1 个 M，按扫描计数双沿，不写原工程。","annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"action":{"type":"string","enum":["preview","build","check"]},"artifact_path":{"type":"string"},"installation_root":{"type":"string"},"marker_start":{"type":"string"},"edge_device":{"type":"string"},"edge_memory":{"type":"string"},"source_sha256":{"type":"string"},"confirm":{"type":"boolean"},"preview_id":{"type":"string"},"pid":{"type":"integer","minimum":1},"build_id":{"type":"string"}},"required":["path","action"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_runtime_checkOutput","type":"object"}},
+  {"name":"gx_comment_batch","title":"批量补注释","description":"批量补注释。传 io_csv 或 io_labels，可选 devices。保留原注释，先预览再用 confirm、preview_id、source_sha256 另存 FX3U 副本。","annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"output_path":{"type":"string"},"io_csv":{"type":"string"},"io_labels":{"type":"object","additionalProperties":{"type":"string"}},"devices":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":200},"include_inferred":{"type":"boolean"},"source_sha256":{"type":"string"},"preview_id":{"type":"string"},"confirm":{"type":"boolean"}},"required":["path","output_path"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_comment_batchOutput","type":"object"}},
+  {"name":"gx_timing_chart","title":"导出离线交互时序图","description":"导出离线交互时序图。传 device 和 csv、recording、recording_id 之一。可选对照 expected，confirm 后另存 HTML。","annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"device":{"type":"string"},"devices":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"source_sha256":{"type":"string"},"program":{"type":"string"},"csv":{"type":"string"},"recording":{"type":"object"},"recording_id":{"type":"string"},"expected":{"type":"integer"},"max_gap_ms":{"type":"number","minimum":0.001},"output_path":{"type":"string"},"confirm":{"type":"boolean"}},"required":["path","device"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_timing_chartOutput","type":"object"}},
+  {"name":"gx_dataflow","title":"跨块数据流追踪","description":"跨块数据流追踪。按设备查来源或去向，indices 可传 Z0..Z7 假设值。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"device":{"type":"string"},"direction":{"type":"string","enum":["upstream","downstream"]},"indices":{"type":"object"},"depth":{"type":"integer","minimum":1,"maximum":20},"limit":{"type":"integer","minimum":1,"maximum":500},"source_sha256":{"type":"string"}},"required":["path","device"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_dataflowOutput","type":"object"}},
+  {"name":"gx_comm_diagnose","title":"离线诊断 Modbus RTU","description":"离线诊断 Modbus RTU。frames 按时间传 at_ms、direction(tx/rx)、hex，含校验码。","annotations":{"readOnlyHint":true,"openWorldHint":false,"destructiveHint":false,"idempotentHint":false},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"frames":{"type":"array","items":{"type":"object"},"minItems":1,"maxItems":4096},"timeout_ms":{"type":"integer","minimum":1},"end_ms":{"type":"number","minimum":0},"max_poll_ms":{"type":"integer","minimum":1},"stations":{"type":"array","items":{"type":"integer","minimum":1,"maximum":247}},"source_sha256":{"type":"string"}},"required":["path","frames","timeout_ms"],"additionalProperties":false},"outputSchema":{"properties":{"result":{"title":"Result","type":"string"}},"required":["result"],"title":"gx_comm_diagnoseOutput","type":"object"}}
 ]

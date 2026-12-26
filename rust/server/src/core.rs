@@ -3,6 +3,21 @@ use serde_json::{Value, json};
 
 mod project;
 
+pub fn shared(name: &str) -> bool {
+    matches!(
+        name,
+        "gx_comment_batch"
+            | "gx_comm_diagnose"
+            | "gx_dataflow"
+            | "gx_timing_chart"
+            | "gx_retest_plan"
+            | "gx_runtime_check"
+            | "gx_sfc_stall"
+            | "gx_fault_capture"
+            | "gx_retest_run"
+    )
+}
+
 pub fn supports(name: &str) -> bool {
     matches!(
         name,
@@ -65,7 +80,17 @@ pub fn call(
         }
         "gx_sfc_write" => sfc_write(args),
         "gx_simulator_session" => simulator_session(args),
+        "gx_simulator_verify" => project::simulation(args, evidence),
         "gx_diagnose_output" => project::diagnose(args, evidence),
+        "gx_retest_run" => project::automatic::run(args, evidence),
+        "gx_fault_capture" => project::capture::run(args),
+        "gx_sfc_stall" => project::stall::run(args),
+        "gx_runtime_check" => project::runtime::run(args, evidence),
+        "gx_comment_batch" => project::annotate::run(args),
+        "gx_timing_chart" => project::timing::run(args),
+        "gx_dataflow" => gxw_reader::dataflow(args),
+        "gx_comm_diagnose" => gxw_reader::comm_diagnose(args),
+        "gx_retest_plan" => project::retest::plan(args, evidence),
         "gx_change_impact" => project::impact(args, evidence),
         "gx_safety_audit" => project::safety_audit(args, evidence),
         "gx_io_table_check" => project::io_table_check(args, evidence),

@@ -47,6 +47,12 @@ pub fn verify_editor_fixture(before: &Path, saved: &Path, sfc: bool) -> Result<V
     }
 }
 
+/// Serialize simulator startup/shutdown with editor and DLL compilation.
+/// The caller must not take this lock for sampling or ordinary device I/O.
+pub fn simulator_transition_guard(starting: bool) -> Result<fs::File> {
+    runtime::simulator_gate(starting)
+}
+
 pub fn portable_diagnostic(root: &str) -> Value {
     runtime::portable(root)
 }
@@ -79,6 +85,33 @@ pub const TOOLS: &[&str] = &[
     "gx_gxw_patch_preview",
     "gx_gxw_patch_save",
 ];
+fn ladder_template(cpu: &str) -> Result<&'static [u8]> {
+    match gx_author::native_ladder_group(cpu) {
+        Some("FX3U/FX3UC") => Ok(TEMPLATE),
+        Some("FX2N/FX2NC") => Ok(include_bytes!(
+            "../../../src/gxworks2_mcp/data/fx2n-ladder.gxw"
+        )),
+        Some("FX3G") => Ok(include_bytes!(
+            "../../../src/gxworks2_mcp/data/fx3g-ladder.gxw"
+        )),
+        Some("Q03UDV") => Ok(include_bytes!(
+            "../../../src/gxworks2_mcp/data/q03udv-ladder.gxw"
+        )),
+        Some("Q06UDV") => Ok(include_bytes!(
+            "../../../src/gxworks2_mcp/data/q06udv-ladder.gxw"
+        )),
+        Some("Q04UDV") => Ok(include_bytes!(
+            "../../../src/gxworks2_mcp/data/q04udv-ladder.gxw"
+        )),
+        Some("Q13UDV") => Ok(include_bytes!(
+            "../../../src/gxworks2_mcp/data/q13udv-ladder.gxw"
+        )),
+        Some("Q26UDV") => Ok(include_bytes!(
+            "../../../src/gxworks2_mcp/data/q26udv-ladder.gxw"
+        )),
+        _ => Err("缺少对应 CPU 的原生模板".into()),
+    }
+}
 const TEMPLATE: &[u8] = include_bytes!("../../../src/gxworks2_mcp/data/fx3u-ladder.gxw");
 
 fn arg<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
@@ -86,6 +119,22 @@ fn arg<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
         None => Ok(""),
         Some(v) => v.as_str().ok_or_else(|| format!("{k} 必须是字符串")),
     }
+}
+/// Only COMMENT.qcd and its project history may change. publish never clobbers an existing file.
+pub fn comment_copy(path: &str, dest: &str, hash: &str, labels: &Value, apply: bool) -> Result<()> {
+    let target = new_target(dest)?;
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if gxw_reader::project::sha(&bytes) != hash {
+        return Err("source_changed".into());
+    }
+    let copy = project::rewrite_comments(bytes, labels, true)?;
+    if apply {
+        if gxw_reader::project::sha(&fs::read(path).map_err(|e| e.to_string())?) != hash {
+            return Err("source_changed".into());
+        }
+        publish(&target, &copy)?;
+    }
+    Ok(())
 }
 pub(crate) fn new_target(path: &str) -> Result<PathBuf> {
     let p = Path::new(path);
@@ -130,15 +179,13 @@ fn ladder(
         *report = json!({"stage":"preflight","compileStatus":"not_run","checkStatus":"not_run","saveStatus":"not_run","reopenStatus":"not_run"});
     }
     let cpu = cpu.trim().to_ascii_uppercase();
-    if !matches!(cpu.as_str(), "FX3U" | "FX3UC" | "FX3U/FX3UC") {
-        return Err("原生写入目前支持 FX3U/FX3UC".into());
-    }
+    let group = gx_author::native_ladder_group(&cpu).ok_or("不支持的原生工程类型")?;
     let target = new_target(arg(a, "path")?)?;
     let scratch = TempDir::new().map_err(|e| e.to_string())?;
     let dir = scratch.path();
     let reference = arg(a, "template_path")?;
     let original = if reference.is_empty() {
-        TEMPLATE.to_vec()
+        ladder_template(&cpu)?.to_vec()
     } else {
         fs::read(reference).map_err(|e| e.to_string())?
     };
@@ -151,7 +198,7 @@ fn ladder(
     let input = dir.join("input.gxw");
     let name = project::candidate(&template, &input, program, &cpu, arg(a, "block")?)?;
     let input_bytes = fs::read(&input).map_err(|e| e.to_string())?;
-    let mut result = json!({"ok":true,"path":target,"block":name,"cpu":cpu,"instructions":program.len(),"sourceReadback":true,"requiresCompile":!compile,"computerUseCalls":0});
+    let mut result = json!({"ok":true,"path":target,"block":name,"cpu":cpu,"projectCpu":group,"instructions":program.len(),"sourceReadback":true,"requiresCompile":!compile,"computerUseCalls":0});
     let data = if compile {
         let installed = runtime::installation(arg(a, "installation_root")?)?;
         let encoding = project::verify_single(&input)?;
@@ -159,14 +206,16 @@ fn ladder(
         let saved = dir.join("output.gxw");
         let editor = backend::use_editor(&installed)?;
         if editor {
+            if group != "FX3U/FX3UC" {
+                return Err(
+                    "新增机型的原生编译需要匹配已核验的 GX Works2 1.620.0.1 直接编译组件".into(),
+                );
+            }
             project::verify_editor_access(&input)?;
             backend::compile(&installed, &input, &saved, false, false, report)?;
         } else {
             report["backend"] = json!("direct-dll");
-            let built = runtime::call(
-                &installed,
-                &json!({"projectDirectory":dir,"ladderMode":"compile"}),
-            )?;
+            let built = runtime::ladder_call(&installed, dir, "compile")?;
             if let Some(rec) = built.as_object() {
                 for (k, v) in rec {
                     if k != "ok" && k != "error" {
@@ -195,6 +244,7 @@ fn ladder(
             report["reopenStatus"] = "failed".into();
             let reopened = runtime::reopen(&installed, dir, &saved_bytes, &hdb)?;
             report["reopenTimingsMs"] = reopened["timingsMs"].clone();
+            runtime::reopen_evidence(report, &reopened);
             if let Some(warning) = reopened.get("cleanupError") {
                 report["reopenCleanupError"] = warning.clone();
             }
@@ -211,7 +261,7 @@ fn ladder(
         result["isolatedDesktop"] = json!(editor);
         result["changedStreams"] = json!(changed);
         result["compiledReadback"] = true.into();
-        result["nativeProcessCount"] = 2.into();
+        result["nativeProcessCount"] = json!(2 + runtime::retries(report));
         result["unrecognizedStreamsPreserved"] = true.into();
         result["sha256"] = gxw_reader::project::sha(&saved_bytes).into();
         saved_bytes
@@ -288,7 +338,7 @@ fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
     }
     let reference = arg(args, "template_path")?;
     let template = if reference.is_empty() {
-        TEMPLATE.to_vec()
+        ladder_template(&cpu)?.to_vec()
     } else {
         fs::read(reference).map_err(|e| format!("读取梯形图模板失败：{e}"))?
     };
@@ -305,6 +355,7 @@ fn build_ladder(args: &Value, report: &mut Value) -> Result<Value> {
     let mut preview = gx_author::ladder_preview(&instructions, start, limit)?;
     preview["ok"] = true.into();
     preview["mode"] = "ladder_preview".into();
+    preview["projectCpu"] = json!(gx_author::native_ladder_group(&cpu));
     preview["cpu"] = cpu.into();
     preview["validation"] = validation;
     preview["nativeSourceVerified"] = true.into();

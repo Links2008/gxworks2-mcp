@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GX Works2 · 时序分析</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0c131c;color:#eef5fa;font:14px "Microsoft YaHei",sans-serif;--blue:#65dfea;--gold:#ffb965;--edge:#293641;--dim:#a5b7c9}
+main{margin:auto;max-width:1800px;padding:28px 3.5vw}
+header,section,nav,footer,.row,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,nav,footer,.row{justify-content:space-between}header{border-bottom:1px solid var(--edge);padding-bottom:19px}
+b,code,output,small{font-family:"Cascadia Mono",Consolas,monospace;font-weight:500;font-variant-numeric:tabular-nums}
+b{font-size:15px}code{color:var(--blue);letter-spacing:2px}h1{font-size:24px;letter-spacing:.04em;margin:7px 0 0;font-weight:550}
+small,footer,p,.note{font-size:12px;color:var(--dim);line-height:1.8}p{margin:8px 0 0}em{font-style:normal;color:var(--gold)}
+section{gap:26px;padding:19px 0}output{display:block;font-size:20px;margin-top:5px}#a,.ca{color:var(--blue)}#b,.cb,#jump{color:var(--gold)}
+button{background:#152330;color:inherit;font:inherit;border:1px solid #394958;border-radius:4px;padding:7px 12px;cursor:pointer}
+button:hover,button[aria-pressed=true]{color:var(--blue);border-color:var(--blue)}button:disabled{opacity:.4;cursor:default}button:focus-visible{outline:2px solid white}
+.tools{gap:6px}nav{padding:8px 0 15px}#scope{background:#101b26;border:1px solid #354351;overflow:hidden;border-radius:6px}
+.row{display:grid;grid-template-columns:clamp(176px,21%,308px) minmax(0,1fr);gap:0;border-bottom:1px solid var(--edge)}
+.row:last-child{border:0}.key{display:grid;align-items:center;grid-template-columns:46% 27% 27%;padding:0 13px;height:100%;border-right:1px solid var(--edge)}
+.key span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.key small{display:block;overflow:hidden;text-overflow:ellipsis}.key b{text-align:right}.key input{accent-color:var(--blue);margin:0 6px 0 0}
+canvas{width:100%;display:block;cursor:crosshair;touch-action:pan-y}.off{opacity:.45}
+footer{padding:14px 0;align-items:flex-start}#rail{flex:1;min-width:100px;max-width:480px;accent-color:#83dce3}
+#health{color:#c1ced9}#event{margin-left:auto;text-align:right}
+@media(max-width:740px){main{padding:16px 9px}section{gap:14px}output{font-size:15px}#event{text-align:left;width:100%}.key{padding:0 6px}.key b{font-size:12px}button{padding:6px 9px}.row{grid-template-columns:139px minmax(0,1fr)}header{align-items:flex-start}h1{font-size:20px}}
+</style></head><body><main>
+<header><div><code>GX WORKS2　/　TRACE</code><h1>时序分析</h1></div><div><b id="meta"></b><p id="health"></p></div></header>
+<p id="edgeStats" style="color:#83dce3"></p><p id="edgeDetail" style="color:#ffcb82"></p>
+<section><div><small>A · 参考</small><output id="a"></output></div><div><small>B · 对照</small><output id="b"></output></div><div><small>ΔT · B − A</small><output id="delta"></output></div>
+<div id="event"><em id="first"></em><p id="detail"></p></div></section>
+<nav><div class="tools"><button id="selA" aria-pressed="true">游标 A</button><button id="selB" aria-pressed="false">游标 B</button><button id="prev" aria-label="上一帧">←</button><button id="next" aria-label="下一帧">→</button></div>
+<div class="tools"><button id="gap">下一缺口</button><button id="trigger">触发点</button><button id="jump">首次偏差</button></div>
+<div class="tools"><button id="minus" aria-label="缩小">−</button><button id="plus" aria-label="放大">＋</button><button id="reset">全幅</button></div></nav>
+<div id="scope"></div>
+<nav><small id="range"></small><input id="rail" type="range" min="0" aria-label="平移时间窗口"><small>单击波形定位 · Shift 单击设置 B · ← → 逐帧 · 取消勾选可隐藏轨迹</small></nav>
+<footer><div>仅供离线分析 · 橙色阴影表示疑似缺口，变化记录只显示点。断线表示缺测、类型改变、时间重合或间隔超限。<br>首次偏差是观测值，不能确定故障起点。未核实运行程序与工程一致性。</div><small id="hash"></small></footer>
+</main>
+<script type="application/json" id="data">__WAVE_DATA__</script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id), d=JSON.parse(el('data').textContent), t=d.time,n=t.length,q=d.quality,f=d.firstObservedMismatch,gaps=new Set(d.gaps);
+const cyan='#65dfea',gold='#ffb965',grey='#9bafc3',write=(id,v)=>el(id).textContent=v,fmt=i=>t[i]+' ms',label=i=>fmt(i)+' · #'+i;
+const tracks=[],cursors=[f?.frame??d.trigger??0,0];
+cursors[1]=Math.min(n-1,cursors[0]+Math.max(1,Math.round(n/3)));
+let selected=0,left=0,count=n;
+write('meta',d.series.length+' 通道　/　'+n+' 帧　/　' + +(t[n-1]-t[0]).toFixed(4)+' ms');
+write('health',[(q.changeOnly?'仅记录变化':'逐帧显示'),q.framesWithMissingValues+' 帧缺值',q.changeOnly?'无法按帧判断间隔':q.gapAssessment==='insufficient_data'?'样本不足，间隔未判定':q.gaps+' 处间隔超限',q.maxGapThresholdMs==null?'':({explicit:'指定门限',median:'中位数推算门限',observed_cadence:'实测周期推算门限',recorded_interval:'录波周期推算门限'}[q.thresholdSource]+' '+Number(q.maxGapThresholdMs.toFixed(4))+' ms'),q.framesWithEqualTimes+' 帧时间重合',q.typeChanges+' 次类型变化',q.cadenceSlowerThanRequested?'整体采样偏慢 · 超过请求周期 1.5 倍 '+q.requestedPeriodOverruns+' 次':'',q.sourceTruncated?'记录有截断':'',q.sampleGapWarning?'采样间隔异常':''].filter(Boolean).join('　'));
+write('first',f?d.device+'　首次偏差　'+label(f.frame):d.expected==null?'未设目标值':q.targetSamples?'未观察到偏差':'目标无采样值');
+write('detail','目标 '+d.device+'　期望 '+(d.expected??'—')+(f?'　实测 '+f.actual:'')+(d.trigger==null?'':'　触发 #'+d.trigger));
+if(d.edgeCounts){
+ const e=d.edgeCounts;
+ write('edgeStats',e.device+'　全程扫描计数　↑ '+e.rising+'　↓ '+e.falling+'　电平帧未直接显示　↑ '+e.notVisibleAsSampleTransitions?.rising+'　↓ '+e.notVisibleAsSampleTransitions?.falling+(d.triggerEvidence==='scan_counter_only'?'　仅计数触发':''));
+}
+if(d.timing?.source==='GX monitor cache') el('health').textContent+='　监视缓存可能重复，帧间隔不代表 PLC 扫描周期'+(d.timing.monitorRechecks?'　异常帧丢弃并重读 '+d.timing.monitorRechecks+' 次':'');
+write('hash','GXW  '+d.sourceSha256.slice(0,14)+'  ·  REC  '+d.recordingSha256.slice(0,14));
+function add(parent,tag,cls='',text=''){const v=document.createElement(tag);v.className=cls;v.textContent=text;parent.append(v);return v}
+for(const s of [null,...d.series]){
+ const row=add(el('scope'),'div','row'),k=add(row,'div','key'),name=add(k,'span');
+ let check;
+ if(s){const lab=add(name,'label');check=add(lab,'input');check.type='checkbox';check.checked=true;check.onchange=()=>{row.classList.toggle('off',!check.checked);draw()};add(lab,'b','',s.key);name.title=s.comment||s.key;add(name,'small','',s.comment||(s.bit?'BIT':'WORD'))}
+ else add(name,'small','','通道 / ms');
+ const a=add(k,'b','ca','A'),b=add(k,'b','cb','B'),canvas=add(row,'canvas');
+ canvas.style.height=(s?(s.bit?64:80):45)+'px';
+ const v=s?.values.filter(x=>x!=null)||[],min=s?.bit||!v.length?0:Math.min(...v),max=s?.bit||!v.length?1:Math.max(...v);
+ tracks.push({canvas,a,b,s,min,max,check,breaks:new Set(s?.typeChanges)});
+ canvas.onclick=e=>{const r=canvas.getBoundingClientRect(),xx=e.clientX-r.left;let best=left;
+ for(let i=left+1;i<left+count;i++)if(Math.abs(x(i,r.width)-xx)<Math.abs(x(best,r.width)-xx))best=i;
+ move(best,e.shiftKey?1:selected)};
+}
+function x(i,w){const dt=t[left+count-1]-t[left];return 12+(w-24)*(dt?(t[i]-t[left])/dt:count===1?.5:(i-left)/(count-1))}
+function draw(){
+ const [a,b]=cursors,last=left+count-1;
+ if(d.edgeCounts){
+ const e=d.scanEdges[a]||[0,0];
+ write('edgeDetail','A 帧读到新增　↑ '+e[0]+'　↓ '+e[1]+'　橙色标记为读到计数变化的帧，不能还原精确时刻或脉宽。');
+ }
+ write('a',label(a));write('b',label(b));write('delta',+(t[b]-t[a]).toFixed(4)+' ms');
+ write('range',fmt(left)+' — '+fmt(last)+'　·　'+count+' / '+n+' 帧');
+ Object.assign(el('rail'),{max:n-count,value:left,disabled:count===n});
+ el('minus').disabled=count===n;el('plus').disabled=count<=2;
+ for(const {canvas:c,s,min,max,check,a:va,b:vb,breaks} of tracks){
+ const w=c.clientWidth,h=c.clientHeight,r=devicePixelRatio||1;
+ c.width=w*r;c.height=h*r;const g=c.getContext('2d');g.scale(r,r);
+ const line=(x,y,u,v,color,l=1)=>{g.beginPath();g.strokeStyle=color;g.lineWidth=l;g.moveTo(x,y);g.lineTo(u,v);g.stroke()};
+ g.font='12px Consolas,monospace';g.fillStyle=grey;
+ const div=Math.max(1,Math.floor(w/115)),dt=t[last]-t[left];
+ g.fillStyle='rgba(255,147,74,.11)';
+ for(const i of gaps)if(i>left&&i<=last)g.fillRect(x(i-1,w),0,x(i,w)-x(i-1,w),h);
+ g.fillStyle=grey;
+ for(let j=0;j<=div;j++){const xx=12+(w-24)*j/div;line(xx,0,xx,h,'#21303d');if(!s&&(dt||!j)){g.textAlign=j===0?'left':j===div?'right':'center';g.fillText(String(+((t[left]+dt*j/div).toFixed(2))),xx,36)}}
+ if(s){
+ va.textContent=s.values[a]??'—';vb.textContent=s.values[b]??'—';va.title=va.textContent;vb.title=vb.textContent;
+ if(!check.checked)continue;
+ const y=v=>min===max?h/2:h-13-(h-26)*(v-min)/(max-min),color=s.key===d.device?gold:cyan;
+ line(0,h-13,w,h-13,'#253640');
+ for(let i=left;i<=last;i++){const v=s.values[i],u=s.values[i-1],xi=x(i,w);
+ if(v==null)continue;
+ if(!q.changeOnly&&i>left&&u!=null&&!breaks.has(i)&&!gaps.has(i)&&t[i]>t[i-1]){
+ line(x(i-1,w),y(u),xi,y(u),color,1.8);line(xi,y(u),xi,y(v),color,1.6)}
+ g.fillStyle=color;g.fillRect(xi-1.4,y(v)-1.4,2.8,2.8)}
+ }
+ if(d.edgeCounts && s?.key===d.edgeCounts.device){
+    for(let i=left;i<=last;i++){
+        const pair=d.scanEdges[i];if(!pair||!pair.some(v=>v>0))continue;
+        g.fillStyle='#ffb965';g.fillRect(x(i,w)-1.5,h-10,3,8);
+    }
+ }
+ for(const [i,color,text] of [[d.trigger,'#9098ae','T'],[f?.frame,'#ec8057','!'],[a,cyan,'A'],[b,gold,'B']]){
+ if(i==null||i<left||i>last)continue;const xx=x(i,w);g.setLineDash(text==='T'||text==='!'?[2,4]:[]);line(xx,0,xx,h,color);g.setLineDash([]);
+ if(!s){const pos=Math.min(w-19,Math.max(0,xx+(text==='A'?-18:0)));g.fillStyle=color;g.fillRect(pos,0,18,17);g.fillStyle='#0c131c';g.textAlign='center';g.fillText(text,pos+9,13)}}
+ }}
+function move(i,j=selected){cursors[j]=Math.max(0,Math.min(n-1,i));if(i<left||i>=left+count)center();draw()}
+function center(){left=Math.max(0,Math.min(n-count,cursors[selected]-Math.floor(count/2)))}
+for(const [i,id] of ['selA','selB'].entries())el(id).onclick=()=>{selected=i;el('selA').setAttribute('aria-pressed',i===0);el('selB').setAttribute('aria-pressed',i===1);move(cursors[i])};
+let gapIndex=d.gaps.reduce((best,i,j,arr)=>t[i]-t[i-1]>t[arr[best]]-t[arr[best]-1]?j:best,0);
+el('gap').disabled=!d.gaps.length;
+el('gap').onclick=()=>{const i=d.gaps[gapIndex++%d.gaps.length];cursors[0]=i-1;cursors[1]=i;left=Math.max(0,Math.min(n-count,i-Math.floor(count/2)));draw()};
+el('trigger').disabled=d.trigger==null;el('trigger').onclick=()=>move(d.trigger);
+el('jump').disabled=!f;el('jump').onclick=()=>move(f.frame);
+el('next').onclick=()=>move(cursors[selected]+1);el('prev').onclick=()=>move(cursors[selected]-1);
+el('rail').oninput=e=>{left=Number(e.target.value);draw()};
+el('plus').onclick=()=>{count=Math.max(2,Math.ceil(count/2));center();draw()};
+el('minus').onclick=()=>{count=Math.min(n,count*2);center();draw()};
+el('reset').onclick=()=>{left=0;count=n;draw()};
+onkeydown=e=>{if(e.target===el('rail'))return;if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();move(cursors[selected]+(e.key==='ArrowRight'?1:-1))}};
+onresize=draw;draw();
+</script></body></html>

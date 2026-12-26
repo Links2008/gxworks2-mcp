@@ -573,6 +573,7 @@ fn decode_pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
     let recs = records(raw);
     let mut all = vec![];
     let mut partial = vec![];
+    let mut recovered = vec![];
     let mut failures = vec![];
     let mut networks = 0;
     let mut skipped = 0;
@@ -599,11 +600,14 @@ fn decode_pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
         if failures.is_empty() && !inst.is_empty() {
             partial.push(il(&inst))
         }
+        if !inst.is_empty() {
+            recovered.push(json!({"networkIndex":ix,"recordOffset":offset,"il":il(&inst)}));
+        }
         all.extend(inst);
     }
     if let Some(f) = failures.first() {
         return json!({"decoded":false,"coverage":((1000.*networks as f64/(networks+failures.len()) as f64).round()/1000.).min(0.999),
-        "framing":"network-records","networks":networks,"skippedNetworks":skipped,"failedNetworks":failures,"partialIl":partial.join("\n"),
+        "framing":"network-records","networks":networks,"skippedNetworks":skipped,"failedNetworks":failures,"recoveredNetworks":recovered,"partialIl":partial.join("\n"),
         "stopReason":format!("network {} at {:#x}: {}",f["networkIndex"],f["recordOffset"].as_u64().unwrap(),f["stopReason"].as_str().unwrap())});
     }
     if all.is_empty() {
@@ -624,6 +628,24 @@ fn decode_pou(raw: &[u8], cpu: &str, enc: &str) -> Value {
         return json!({"decoded":false,"coverage":0.0,"framing":"network-records","partialIl":il(&all),"stopReason":"请用 gx_sfc_read 完整读取原生 SFC 图形及步骤绑定；此处仅预览子网络","incompleteNetworks":[]});
     }
     json!({"decoded":true,"coverage":1.0,"framing":"network-records","networks":networks,"skippedNetworks":skipped,"il":il(&all),"devices":devices(&all)})
+}
+
+#[test]
+fn partial_networks_keep_later_frames_separate() {
+    let mut data = vec![];
+    for op in [0, 255, 0] {
+        for n in [1u32, 7, 7, 1, 12, 0, u32::MAX] {
+            data.extend(n.to_le_bytes());
+        }
+        data.extend([3, op, 3, 4, 0x90, 100, 4]);
+    }
+    let v = pou(&data, "FX3U/FX3UC", "gb18030");
+    assert_eq!(v["decoded"], false, "{v}");
+    assert_eq!(v["partialIl"], "LD M100");
+    assert_eq!(v["failedNetworks"][0]["networkIndex"], 1);
+    assert_eq!(v["recoveredNetworks"][1]["networkIndex"], 2);
+    assert_eq!(v["recoveredNetworks"][1]["il"], "LD M100");
+    assert!(v["il"].is_null());
 }
 
 #[test]

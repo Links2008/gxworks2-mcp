@@ -292,13 +292,46 @@ fn edit(ws: P, id: Id, blocks: &[Block], strings: &mut win::Strings) -> Result<(
     Ok(())
 }
 
+// Never reuse or remove a PID directory left by another GX process.
+fn claim_workspace(owned: &Path, receipt: &mut Value) -> Result<()> {
+    fs::create_dir(owned).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            receipt["workspacePidCollision"] = true.into();
+        }
+        format!("原生临时目录：{e}")
+    })
+}
+
+#[test]
+fn existing_workspace_is_never_claimed() {
+    let cwd = std::env::current_dir().unwrap();
+    let mut receipt = json!({});
+    assert!(claim_workspace(&cwd, &mut receipt).is_err());
+    assert_eq!(receipt["workspacePidCollision"], true);
+    assert!(cwd.is_dir());
+}
+
+// Stop only this private request, at a boundary between GX calls. A
+// compilation rejection, incomplete output or cleanup error is never retried.
+pub(crate) fn external_check(expected: &Value, receipt: &mut Value) -> Result<()> {
+    let current = crate::activity::snapshot()?;
+    if current.conflict().is_some() || (!expected.is_null() && expected != &json!(current.editors))
+    {
+        receipt["workspaceExternalTransition"] = true.into();
+        return Err("外部 GX 组件发生切换，已让出本次独立编译".into());
+    }
+    Ok(())
+}
+
 pub fn run(
     root: &Path,
     dir: &Path,
     blocks: Option<&[Block]>,
     reopen: bool,
     receipt: &mut Value,
+    expected: &Value,
 ) -> Result<()> {
+    external_check(expected, receipt)?;
     let ws_dll = root.join(WORKSPACE.path);
     let op_dll = root.join(PROJECT_OPERATION.path);
     let build_dll = root.join(COMPILER_ADAPTER.path);
@@ -311,7 +344,7 @@ pub fn run(
     let base = Path::new(&local).join("MITSUBISHI/SWnDN-GPPW2/Project/DZTempData");
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
     let owned = base.join(std::process::id().to_string());
-    fs::create_dir(&owned).map_err(|e| format!("原生临时目录：{e}"))?;
+    claim_workspace(&owned, receipt)?;
     fs::write(
         owned.join("gxworks2-mcp-owner.txt"),
         dir.to_str().ok_or("临时目录名称无效")?,
@@ -323,6 +356,7 @@ pub fn run(
     )
     .map_err(|e| e.to_string())?;
     win::dll_dir(ws_dll.parent().ok_or("原生工作区路径无效")?)?;
+    external_check(expected, receipt)?;
     win::initialize()?;
     // This worker serves one request, then exits without COM teardown. In/out
     // BSTRs may be replaced by the vendor. Never free the original pointers
@@ -390,7 +424,9 @@ pub fn run(
     {
         return Err("原生工程名无效".into());
     }
+    external_check(expected, receipt)?;
     call!(op,416,"Import",P=>home,P=>space,P=>name,P=>input)?;
+    external_check(expected, receipt)?;
     timings["importOnly"] = (opening.elapsed().as_millis() as u64).into();
     let open_only = Instant::now();
     let imported = home_path.join("isolated").join(project_name);
@@ -404,12 +440,20 @@ pub fn run(
     }
     let mut attr = Attributes::default();
     call!(op,408,"Attributes",P=>home,P=>space,P=>name,*mut Attributes=>&mut attr)?;
-    if unsafe { win::text(attr.cpu)? } != "FX3U/FX3UC" {
+    let model = unsafe { win::text(attr.cpu)? };
+    // Keep the imported, native project type. SFC stays on its original profile.
+    if model != "FX3U/FX3UC"
+        && !(ladder
+            && matches!(
+                model.as_str(),
+                "FX2N/FX2NC" | "FX3G" | "Q03UDV" | "Q04UDV" | "Q06UDV" | "Q13UDV" | "Q26UDV"
+            ))
+    {
         return Err("原生 CPU 不匹配".into());
     }
     direct!(nav,344,"Controller",i32=>0x1fffff,i32=>1)?;
     let mut language = strings.add("SimpleChinese")?;
-    let mut cpu = strings.add("FX3U/FX3UC")?;
+    let mut cpu = strings.add(&model)?;
     direct!(nav,76,"Language",*mut P=>&mut language,i32=>1)?;
     direct!(nav,40,"CPU",*mut P=>&mut cpu,i32=>1)?;
     let mut reserved = Id::default();
@@ -426,6 +470,7 @@ pub fn run(
     call!(op,340,"Open",i32=>1,P=>home,P=>space,P=>name,i32=>-1,u32=>16,i32=>0,*mut Id=>&mut id)?;
     timings["importOpen"] = (opening.elapsed().as_millis() as u64).into();
     timings["openOnly"] = (open_only.elapsed().as_millis() as u64).into();
+    external_check(expected, receipt)?;
     if reopen {
         fs::copy(imported.join("_hdb"), dir.join("opened-hdb.bin")).map_err(|e| e.to_string())?;
         receipt["timingsMs"] = timings;
@@ -487,6 +532,7 @@ pub fn run(
     }
     timings["check"] = (checking.elapsed().as_millis() as u64).into();
     receipt["checkStatus"] = "accepted".into();
+    external_check(expected, receipt)?;
     receipt["stage"] = "save".into();
     receipt["saveStatus"] = "failed".into();
     let saving = Instant::now();
@@ -496,6 +542,7 @@ pub fn run(
     call!(op,448,"FinalizeProjectHash",P=>imported_arg)?;
     timings["hashOnly"] = (hashing.elapsed().as_millis() as u64).into();
     timings["save"] = (saving.elapsed().as_millis() as u64).into();
+    external_check(expected, receipt)?;
     let export = Instant::now();
     let output = strings.add(dir.join("output.gxw").to_str().ok_or("导出路径无效")?)?;
     call!(op,420,"Export",P=>home,P=>space,P=>name,P=>output,i32=>3,i32=>0,u32=>0)?;

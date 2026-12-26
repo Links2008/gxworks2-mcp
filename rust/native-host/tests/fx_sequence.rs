@@ -20,7 +20,8 @@ fn check(path: &Path, il: &str) -> Result<(), String> {
         } else {
             tokens::pou(&raw, &p.cpu, &p.encoding)
         };
-        if read["il"] != il {
+        // The compiler normalizes CRLF. Keep comparing the full instruction text.
+        if read["il"] != il.replace("\r\n", "\n") {
             return Err(format!("{name} {read}"));
         }
         if name == "MAIN.res" && il.contains("OUT M1536") {

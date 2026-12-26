@@ -249,7 +249,9 @@ fn available(allow_editor: bool) -> Res<()> {
         loop {
             match label(&e.szExeFile).to_ascii_lowercase().as_str() {
                 "gd2.exe" if !allow_editor => return Err("gx_in_use"),
-                "fxsimrun2.exe" | "simmanager.exe" => return Err("simulator_in_use"),
+                "fxsimrun2.exe" | "simmanager.exe" | "qnxsimrun2.exe" | "qnudsimrun2.exe"
+                | "qnsimrun2.exe" | "qutesimrun.exe" => return Err("simulator_in_use"),
+                "gxworks2-native-bridge.exe" => return Err("compiler_busy"),
                 _ => {}
             }
             if Process32NextW(snap, &mut e) == 0 {

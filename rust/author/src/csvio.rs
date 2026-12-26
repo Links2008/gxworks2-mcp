@@ -5,6 +5,27 @@ use crate::{
 use csv::{QuoteStyle, ReaderBuilder, Terminator, WriterBuilder};
 use std::{fs, io::Cursor, path::Path};
 
+/// A rectangular sample table. Preserve duplicate column names for validation.
+pub fn sample_rows(text: &str) -> Res<Vec<Vec<String>>> {
+    if text.len() > 2 * 1024 * 1024 {
+        return Err("CSV 超过 2 MiB".into());
+    }
+    let mut rows = vec![];
+    for record in ReaderBuilder::new()
+        .has_headers(false)
+        .trim(csv::Trim::All)
+        .from_reader(text.as_bytes())
+        .records()
+    {
+        let record = record.map_err(|e| e.to_string())?;
+        if record.len() > 257 || rows.len() >= 4097 {
+            return Err("最多 256 个地址、4096 帧".into());
+        }
+        rows.push(record.iter().map(String::from).collect());
+    }
+    Ok(rows)
+}
+
 const ZH: [&str; 7] = [
     "步号",
     "行间声明",

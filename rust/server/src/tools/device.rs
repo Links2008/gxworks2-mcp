@@ -44,8 +44,9 @@ fn code(family: &str) -> u8 {
 
 pub fn describe(args: &Value) -> Result<Value, String> {
     let fx = match args.get("cpu").map(|s| s.as_str().unwrap_or("")) {
-        None | Some("FX3U" | "FX3G" | "FX2N" | "FX3UC") => true,
-        Some("Q" | "L" | "FX5U") => false,
+        None => true,
+        Some(cpu) if gx_author::native_fx_group(cpu).is_some() => true,
+        Some("Q" | "Q03UDV" | "Q04UDV" | "Q06UDV" | "Q13UDV" | "Q26UDV" | "L" | "FX5U") => false,
         _ => return Err("unsupported CPU".into()),
     };
     describe_profile(args, fx)

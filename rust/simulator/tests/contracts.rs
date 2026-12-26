@@ -155,3 +155,63 @@ fn read_input_and_pulse_use_virtual_device_names() {
     assert_eq!(data["values"]["CN200"], 0x12345);
     assert_eq!(data["values"]["D8511"], 0);
 }
+
+#[test]
+fn q_devices_are_hex_and_fx_addresses_remain_octal() {
+    let read = "gx_simulator_read";
+    let devs = json!({"devices":["X1A","YFF","B1B","M8000","SM400","SD0","W1F","D12286"],"types":{"D12286":"int32","W1F":"uint32"}});
+    assert!(Request::parse_for(read, &devs, true).is_ok());
+    assert!(Request::parse(read, &devs).is_err());
+    for bad in [
+        "Y1000", "M8192", "SM2048", "D12288", "W2000", "X-1", "X+1", "X", "X1G", "D1A", "X1.1",
+    ] {
+        assert!(
+            Request::parse_for(read, &json!({"devices":[bad]}), true).is_err(),
+            "{bad}"
+        );
+    }
+    let capture = json!({"devices":["X1A","W1F","W20"],"types":{"W1F":"uint32"},"trigger":{"device":"X1A","op":"rising"}});
+    assert!(gx_simulator::check_capture_for(&capture, true).is_err());
+    let mut capture = capture;
+    capture["devices"] = json!(["X1A", "W1F", "W21"]);
+    assert!(gx_simulator::check_capture_for(&capture, true).is_ok());
+    assert!(gx_simulator::check_capture(&capture).is_err());
+    let mut cpu = TestCpu::default();
+    cpu.x.extend([
+        ("X1A".into(), 1),
+        ("D120".into(), 0xffff),
+        ("D121".into(), 0x8000),
+    ]);
+    let r = execute_with(
+        &mut cpu,
+        Request::parse_for(
+            read,
+            &json!({"devices":["X01A","D120"],"types":{"D120":"int32"}}),
+            true,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(r["values"], json!({"X01A":1,"D120":-2147418113}));
+}
+
+#[test]
+fn q_retest_rejects_non_x_writes_and_overlaps_before_execution() {
+    let parse = |inputs: Value| {
+        Request::parse_for(
+            "gx_simulator_verify",
+            &json!({"confirm":true,"steps":[{"inputs":inputs,"expect":{"SM400":1,"Y1B":1}}]}),
+            true,
+        )
+    };
+    assert!(parse(json!({"X1A":1})).is_ok());
+    for bad in [
+        json!({"X01A":1,"X1A":0}),
+        json!({"Y0":1}),
+        json!({"M2":1}),
+        json!({"D0":1}),
+        json!({"X1A":2}),
+    ] {
+        assert!(parse(bad).is_err());
+    }
+}

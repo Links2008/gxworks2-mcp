@@ -208,9 +208,9 @@ struct Model {
     unresolved: BTreeSet<String>,
     indexed: BTreeSet<String>,
 }
-fn model(p: &[Ins]) -> Res<Model> {
+fn model(p: &[Ins], cpu: &str) -> Res<Model> {
     let mut m = Model::default();
-    for (d, entries) in usage(p, false, "FX3U")? {
+    for (d, entries) in usage(p, false, cpu)? {
         for s in entries {
             let i = s["rung"].as_u64().unwrap() as usize;
             let k = s["kind"].as_str().unwrap();
@@ -339,18 +339,15 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     };
     let (a_cpu, p) = ws.program(before)?;
     let (b_cpu, q) = ws.program(after)?;
-    if ![&a_cpu, &b_cpu].iter().all(|s| {
-        matches!(
-            s.to_ascii_uppercase().as_str(),
-            "FX3U" | "FX3UC" | "FX3U/FX3UC"
-        )
-    }) {
-        return Err("改动影响报告当前仅验证FX3U/FX3UC".into());
+    if crate::native_ladder_group(&a_cpu).is_none()
+        || crate::native_ladder_group(&a_cpu) != crate::native_ladder_group(&b_cpu)
+    {
+        return Err("改动影响报告需要同一工程类型的受支持的 FX/Q 梯形图".into());
     }
     if p.len().max(q.len()) > 8192 {
         return Err("每版程序最多8192条指令".into());
     }
-    let (old, new) = (model(&p)?, model(&q)?);
+    let (old, new) = (model(&p, &a_cpu)?, model(&q, &b_cpu)?);
     let d = crate::diff(&p, &q);
     let all: BTreeSet<_> = old.sig.keys().chain(new.sig.keys()).cloned().collect();
     let mut seeds: BTreeSet<_> = all
@@ -578,7 +575,11 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
         v["analysisComplete"] = json!(false);
         v["analysisScope"] = json!("已选 SFC 块的动作与转移差异，跨步时序需仿真核对");
     }
-    crate::handover::remember(ws, before, &a_cpu, &oh, "impact", "before", &v);
-    crate::handover::remember(ws, after, &b_cpu, &nh, "impact", "after", &v);
+    let before_id = crate::handover::remember(ws, before, &a_cpu, &oh, "impact", "before", &v);
+    let after_id = crate::handover::remember(ws, after, &b_cpu, &nh, "impact", "after", &v);
+    v["archiveEvidenceIds"] = json!({"before":before_id,"after":after_id});
+    if before_id.is_none() || after_id.is_none() {
+        v["archiveWarning"] = json!("部分影响分析记录未归档");
+    }
     Ok(v)
 }

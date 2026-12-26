@@ -88,10 +88,10 @@ fn summary(p: &mut Project) -> Value {
         "diagnostics":diag,"coverage":{"outerStreams":outer.len(),"innerStreams":mapped.len(),"dataFiles":p.entries.len(),
         "dataFilesWithBytes":p.entries.iter().filter(|e|mapped.contains(&e.id)).count(),"programBodiesDecoded":0}})
 }
-fn is_program(e: &Entry) -> bool {
+pub(crate) fn is_program(e: &Entry) -> bool {
     !e.scrap && matches!(e.kind(), "pou" | "program")
 }
-fn decode(p: &Project, e: &Entry, data: &[u8]) -> Result<Value> {
+pub(crate) fn decode(p: &Project, e: &Entry, data: &[u8]) -> Result<Value> {
     if e.kind() == "pou" && sfc::is_source(data) {
         if p.cpu != "FX3U/FX3UC" {
             return Err("原生 SFC 读回目前核验 FX3U/FX3UC".into());

@@ -12,8 +12,8 @@ use std::{
 pub fn family(cpu: &str) -> Option<&'static str> {
     let key = cpu.to_uppercase().replace(' ', "");
     match key.as_str() {
-        "FX2N" | "FX2N-48MT-ESS/UL" => Some("FX2N"),
-        "FX3G" | "FX3G-40MT/ES" => Some("FX3G"),
+        "FX2N" | "FX2NC" | "FX2N/FX2NC" | "FX2N-48MT-ESS/UL" => Some("FX2N"),
+        "FX3G" | "FX3GC" | "FX3GA" | "FX3GE" | "FX3G/FX3GC" | "FX3G-40MT/ES" => Some("FX3G"),
         _ => ["FX3U", "FX5U", "Q", "L"]
             .into_iter()
             .find(|f| key.starts_with(f)),

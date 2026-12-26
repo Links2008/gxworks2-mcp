@@ -1,3 +1,10 @@
+pub(super) mod annotate;
+pub(super) mod automatic;
+pub(super) mod capture;
+pub(super) mod retest;
+pub(super) mod runtime;
+pub(super) mod stall;
+pub(super) mod timing;
 use crate::tools;
 use gx_author::{EvidenceStore, Workspace};
 use gxw_reader::{LadderSource, ladder_source};
@@ -36,6 +43,48 @@ fn selected(args: &Value, path_field: &str) -> Result<LadderSource> {
         text(args, path_field)?,
         args["program"].as_str().unwrap_or_default(),
     )
+}
+
+pub fn simulation(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
+    if args["path"].is_null() {
+        if !args["program"].is_null() {
+            return Err("program 需要 path".into());
+        }
+        return tools::call("gx_simulator_verify", args);
+    }
+    let path = text(args, "path")?;
+    let source = selected(args, "path")?;
+    if !source.literal_warnings.is_null() {
+        return Err("旧版常量风险，先核对源工程".into());
+    }
+    if args
+        .get("source_sha256")
+        .is_some_and(|v| *v != source.sha256)
+    {
+        return Err("source_changed".into());
+    }
+    let hash = source.sha256.clone();
+    let block = source.block.clone();
+    let mut ws = scratch(evidence);
+    stage(&mut ws, "source", path, source)?;
+    let (cpu, version) = ws.program_version("source")?;
+    let mut request = args.clone();
+    let obj = request.as_object_mut().ok_or("缺少参数")?;
+    obj.remove("path");
+    obj.remove("program");
+    let mut pinned = request.clone();
+    pinned["expected_cpu"] = json!(cpu);
+    let mut result = tools::call("gx_simulator_verify", &pinned)?;
+    result["programMatchVerified"] = json!(false);
+    result["sourceSha256"] = json!(hash);
+    result["program"] = json!(block);
+    result["scenario"] = request;
+    if !selected(args, "path").is_ok_and(|s| s.sha256 == hash && s.block == block) {
+        result["archiveWarning"] = json!("验证后文件变更或无法读回，未关联证据");
+        return Ok(result);
+    }
+    ws.record_simulation("source", &cpu, &version, &mut result)?;
+    Ok(result)
 }
 
 pub fn diagnose(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
@@ -112,6 +161,9 @@ pub fn safety_audit(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
             request[key] = val.clone();
         }
     }
+    if !warnings.is_null() {
+        request["_unverified_literals"] = json!(true);
+    }
     let mut result = author(&ws, "gx_safety_audit", &request)?;
     result["sourceSha256"] = json!(hash);
     result["program"] = json!(block);
@@ -132,7 +184,7 @@ pub fn io_table_check(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
     let mut result = author(
         &ws,
         "gx_io_table_check",
-        &json!({"name":"source","io_csv":args["io_csv"]}),
+        &json!({"name":"source","io_csv":args["io_csv"],"spare_devices":args["spare_devices"]}),
     )?;
     result["sourceSha256"] = json!(hash);
     result["program"] = json!(block);
@@ -174,7 +226,7 @@ pub fn export(args: &Value, evidence: &EvidenceStore) -> Result<Value> {
         binding["sfc"] = chart.clone();
     }
     stage(&mut ws, "source", path, source)?;
-    let mut result = ws.export_file_handover("source", output, &binding)?;
+    let mut result = ws.export_file_handover("source", output, &binding, args)?;
     result["sourceGxw"] = binding;
     Ok(result)
 }

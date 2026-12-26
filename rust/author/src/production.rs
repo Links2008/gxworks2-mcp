@@ -3,7 +3,7 @@ use crate::{
     analysis::Sites,
     handover,
     il::{self, Ins},
-    logic::{self, Contact, Rung},
+    logic::{self, Node, Rung},
     validate, Res, Workspace,
 };
 use serde_json::{json, Value};
@@ -11,19 +11,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// 计算字符串在 GX Works2 注释表中的显示宽度（ASCII 半角计 1，非 ASCII 全角计 2）。
 fn display_width(text: &str) -> usize {
-    text.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum()
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+        .sum()
 }
 
 /// 归类表头列用途，支持中英文常见电气图纸点表列名。
 fn header_role(raw: &str) -> Option<&'static str> {
-    let key = raw.trim().trim_start_matches('\u{feff}').to_ascii_lowercase();
+    let key = raw
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .to_ascii_lowercase();
     match key.as_str() {
         "软元件" | "地址" | "点位" | "plc地址" | "device" | "address" | "io" | "tag" => {
             Some("device")
         }
-        "注释" | "描述" | "名称" | "功能" | "说明" | "comment" | "description" | "name" | "label" => {
-            Some("comment")
-        }
+        "注释" | "描述" | "名称" | "功能" | "说明" | "comment" | "description" | "name"
+        | "label" => Some("comment"),
         "类型" | "方向" | "属性" | "direction" | "type" | "kind" => Some("direction"),
         "端子" | "端子号" | "接线端子" | "terminal" | "pin" => Some("terminal"),
         _ => None,
@@ -36,9 +40,37 @@ fn normalize_direction(raw: &str) -> Option<&'static str> {
     if v.is_empty() {
         return None;
     }
-    if v.contains("输入") || matches!(v.as_str(), "in" | "input" | "di" | "ai" | "x") {
+    if matches!(
+        v.as_str(),
+        "输入"
+            | "数字输入"
+            | "数字量输入"
+            | "模拟量输入"
+            | "开关量输入"
+            | "输入点"
+            | "输入信号"
+            | "in"
+            | "input"
+            | "di"
+            | "ai"
+            | "x"
+    ) {
         Some("input")
-    } else if v.contains("输出") || matches!(v.as_str(), "out" | "output" | "do" | "ao" | "y") {
+    } else if matches!(
+        v.as_str(),
+        "输出"
+            | "数字输出"
+            | "数字量输出"
+            | "模拟量输出"
+            | "开关量输出"
+            | "输出点"
+            | "输出信号"
+            | "out"
+            | "output"
+            | "do"
+            | "ao"
+            | "y"
+    ) {
         Some("output")
     } else {
         None
@@ -53,6 +85,19 @@ pub fn io_table_check(
     comments: &BTreeMap<String, String>,
     args: &Value,
 ) -> Res<Value> {
+    let spares: BTreeSet<_> = match args.get("spare_devices").filter(|v| !v.is_null()) {
+        Some(value) => value
+            .as_array()
+            .ok_or("spare_devices 必须是地址列表")?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .and_then(validate::canonical)
+                    .ok_or("备用地址格式错误")
+            })
+            .collect::<Result<_, _>>()?,
+        None => BTreeSet::new(),
+    };
     let raw_csv = args["io_csv"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -84,7 +129,8 @@ pub fn io_table_check(
     }
     let dev_idx = dev_col.ok_or("CSV 缺少软元件/地址列（支持表头：软元件/地址/device/address）")?;
 
-    let mut sheet_entries: BTreeMap<String, (String, Option<&'static str>, String)> = BTreeMap::new();
+    let mut sheet_entries: BTreeMap<String, (String, Option<&'static str>, String)> =
+        BTreeMap::new();
     let mut invalid_rows = Vec::new();
     let mut direction_conflicts = Vec::new();
     let mut width_warnings = Vec::new();
@@ -102,7 +148,8 @@ pub fn io_table_check(
         }
         row_count += 1;
         let Some(dev) = validate::canonical(raw_dev) else {
-            invalid_rows.push(json!({"row": row_no, "device": raw_dev, "reason": "无效软元件格式"}));
+            invalid_rows
+                .push(json!({"row": row_no, "device": raw_dev, "reason": "无效软元件格式"}));
             continue;
         };
         let comment = cmt_col
@@ -110,9 +157,11 @@ pub fn io_table_check(
             .unwrap_or("")
             .trim()
             .to_string();
-        let dir = dir_col
-            .and_then(|c| record.get(c))
-            .and_then(normalize_direction);
+        let raw_direction = dir_col.and_then(|c| record.get(c)).unwrap_or("").trim();
+        let dir = normalize_direction(raw_direction);
+        if dir_col.is_some() && dir.is_none() {
+            invalid_rows.push(json!({"row":row_no,"device":dev,"value":raw_direction,"reason":"方向缺失或无法识别"}));
+        }
         let terminal = term_col
             .and_then(|c| record.get(c))
             .unwrap_or("")
@@ -120,7 +169,8 @@ pub fn io_table_check(
             .to_string();
 
         if sheet_entries.contains_key(&dev) {
-            invalid_rows.push(json!({"row": row_no, "device": dev, "reason": "点表内重复登记同一软元件"}));
+            invalid_rows
+                .push(json!({"row": row_no, "device": dev, "reason": "点表内重复登记同一软元件"}));
             continue;
         }
         // 核对点表方向与物理 X/Y 地址是否矛盾
@@ -155,11 +205,16 @@ pub fn io_table_check(
 
     let program_devices: BTreeSet<String> = sites.keys().cloned().collect();
     let mut missing_in_program = Vec::new();
+    let mut exempt = Vec::new();
     let mut comment_mismatches = Vec::new();
     let mut suggested_comments = BTreeMap::new();
 
     for (dev, (sheet_cmt, _, terminal)) in &sheet_entries {
         if !program_devices.contains(dev) {
+            if spares.contains(dev) {
+                exempt.push(dev);
+                continue;
+            }
             missing_in_program.push(json!({
                 "device": dev,
                 "comment": sheet_cmt,
@@ -200,13 +255,20 @@ pub fn io_table_check(
         })
         .collect();
 
-    let consistent = invalid_rows.is_empty()
+    for d in &spares {
+        if !sheet_entries.contains_key(d) || program_devices.contains(d) {
+            invalid_rows.push(json!({"device":d,"reason":"备用点必须在表内登记且未被程序使用"}));
+        }
+    }
+    let basic = invalid_rows.is_empty()
         && direction_conflicts.is_empty()
         && undeclared_in_sheet.is_empty()
         && comment_mismatches.is_empty();
 
+    let consistent = basic && missing_in_program.is_empty() && width_warnings.is_empty();
     Ok(json!({
         "ok": true,
+        "declaredSpares":exempt,"basicConsistent":basic,
         "project": name,
         "cpu": cpu,
         "consistent": consistent,
@@ -248,30 +310,92 @@ fn timer_counter_presets(program: &[Ins]) -> BTreeMap<String, Vec<(usize, String
     map
 }
 
-/// 汇总某输出软元件所有驱动梯级的逻辑触点指纹集合。
-fn output_conditions(rungs: &[Rung]) -> BTreeMap<String, Vec<(usize, String, Vec<Contact>)>> {
-    let mut map: BTreeMap<String, Vec<(usize, String, Vec<Contact>)>> = BTreeMap::new();
-    for r in rungs {
-        if !matches!(r.ins.op.as_str(), "OUT" | "SET") {
-            continue;
+// Keep the tree. Flattening leaves loses the difference between a series contact
+// and a new parallel branch. An INV or edge is not treated as a steady contact.
+fn output_conditions(rungs: &[Rung]) -> BTreeMap<String, Vec<&Rung>> {
+    let mut outputs = BTreeMap::<String, Vec<&Rung>>::new();
+    for r in rungs
+        .iter()
+        .filter(|r| matches!(r.ins.op.as_str(), "OUT" | "SET"))
+    {
+        if let Some(dev) = r.ins.args.first().and_then(|d| validate::canonical(d)) {
+            if dev.starts_with(['Y', 'M', 'S']) {
+                outputs.entry(dev).or_default().push(r);
+            }
         }
-        let Some(dev) = r.ins.args.first().and_then(|s| validate::canonical(s)) else {
-            continue;
-        };
-        if !dev.starts_with(['Y', 'M', 'S']) {
-            continue;
-        }
-        let mut cs = Vec::new();
-        if let Some(node) = &r.node {
-            logic::leaves(node, &mut cs);
-        }
-        map.entry(dev).or_default().push((
-            r.steps.1 + 1,
-            r.ins.op.clone(),
-            cs,
-        ));
     }
-    map
+    outputs
+}
+type Conditions = BTreeSet<(String, bool)>;
+fn required(node: &Node) -> Conditions {
+    match node {
+        Node::Leaf(c) if c.edge.is_none() => validate::canonical(&c.device)
+            .map(|d| (d, c.negated))
+            .into_iter()
+            .collect(),
+        Node::Join(and, parts) => {
+            let mut sets = parts.iter().map(required);
+            let mut out = sets.next().unwrap_or_default();
+            for next in sets {
+                if *and {
+                    out.extend(next)
+                } else {
+                    out.retain(|d| next.contains(d));
+                }
+            }
+            out
+        }
+        _ => Conditions::new(),
+    }
+}
+fn mandatory(drivers: &[&Rung]) -> Conditions {
+    let mut sets = drivers
+        .iter()
+        .map(|r| r.node.as_ref().map(required).unwrap_or_default());
+    let mut result = sets.next().unwrap_or_default();
+    for next in sets {
+        result.retain(|d| next.contains(d));
+    }
+    result
+}
+// A series permissive inside an existing OR is not by itself a new bypass.
+fn m8000_only(node: &Node) -> bool {
+    match node {
+        Node::Leaf(c) => {
+            !c.negated
+                && c.edge.is_none()
+                && validate::canonical(&c.device).as_deref() == Some("M8000")
+        }
+        Node::Join(true, p) => !p.is_empty() && p.iter().all(m8000_only),
+        Node::Join(false, p) => p.iter().any(m8000_only),
+        _ => false,
+    }
+}
+fn m8000_branch(node: &Node, under_or: bool) -> bool {
+    if under_or && m8000_only(node) {
+        return true;
+    }
+    match node {
+        Node::Leaf(_) => false,
+        Node::Join(and, parts) => parts.iter().any(|n| m8000_branch(n, !and)),
+        _ => false,
+    }
+}
+fn uncertain(node: &Node) -> bool {
+    match node {
+        Node::Leaf(c) => c.edge.is_some() || validate::canonical(&c.device).is_none(),
+        Node::Join(_, p) => p.iter().any(uncertain),
+        Node::Inv(_) => true,
+    }
+}
+fn paths(drivers: &[&Rung]) -> Vec<Value> {
+    drivers
+        .iter()
+        .map(|r| {
+            json!({"line":r.steps.1+1,"op":r.ins.op,
+        "condition":r.node.as_ref().map(|n|n.display(false))})
+        })
+        .collect()
 }
 
 /// 提取比较/数据传送指令中的常量字面量用于漂移比对。
@@ -329,48 +453,60 @@ pub fn baseline_drift_programs(
                 "severity": "high",
                 "code": "new_physical_output_write",
                 "device": dev,
-                "lines": after_list.iter().map(|(l, _, _)| *l).collect::<Vec<_>>(),
+                "lines": after_list.iter().map(|r|r.steps.1+1).collect::<Vec<_>>(),
                 "message": format!("现场程序新增了基线中不存在的物理输出 {dev} 驱动，须立即核对工艺与安全联锁")
             }));
             continue;
         }
-        let had_m8000 = before_list.is_some_and(|list| {
-            list.iter()
-                .any(|(_, _, cs)| cs.iter().any(|c| c.device == "M8000" && !c.negated))
-        });
-        let now_m8000 = after_list
-            .iter()
-            .any(|(_, _, cs)| cs.iter().any(|c| c.device == "M8000" && !c.negated));
-        if !had_m8000 && now_m8000 {
+        let Some(prev) = before_list else { continue };
+        let has_branch = |rs: &[&Rung]| {
+            rs.iter().any(|r| {
+                r.node
+                    .as_ref()
+                    .is_some_and(|n| m8000_branch(n, rs.len() > 1))
+            })
+        };
+        if after_cpu.to_ascii_uppercase().starts_with("FX")
+            && !has_branch(prev)
+            && has_branch(after_list)
+        {
             high += 1;
-            findings.push(json!({
-                "severity": "high",
-                "code": "bypass_m8000_added",
-                "device": dev,
-                "message": format!("输出 {dev} 回路新增了常通触点 M8000，疑似存在现场短接旁路行为")
-            }));
+            findings.push(json!({"severity":"high","code":"bypass_m8000_added","device":dev,
+                "before":paths(prev),"after":paths(after_list),"message":format!("{dev} 新增包含 M8000 的并联路径，请复核被绕开的条件")}));
         }
-
-        if let Some(prev) = before_list {
-            let prev_nc: BTreeSet<String> = prev
-                .iter()
-                .flat_map(|(_, _, cs)| cs.iter().filter(|c| c.negated).map(|c| c.device.clone()))
-                .collect();
-            let curr_nc: BTreeSet<String> = after_list
-                .iter()
-                .flat_map(|(_, _, cs)| cs.iter().filter(|c| c.negated).map(|c| c.device.clone()))
-                .collect();
-            let removed_nc: Vec<String> = prev_nc.difference(&curr_nc).cloned().collect();
-            if !removed_nc.is_empty() {
-                high += 1;
-                findings.push(json!({
-                    "severity": "high",
-                    "code": "interlock_contact_removed",
-                    "device": dev,
-                    "removedContacts": removed_nc,
-                    "message": format!("输出 {dev} 回路删减了原有常闭/互锁触点 {:?}，存在安全条件被屏蔽风险", removed_nc)
-                }));
-            }
+        let old = mandatory(prev);
+        let current = mandatory(after_list);
+        let lost: Vec<_> = old
+            .difference(&current)
+            .map(|(d, n)| if *n { format!("!{d}") } else { d.clone() })
+            .collect();
+        if !lost.is_empty() {
+            high += 1;
+            findings.push(
+                json!({"severity":"high","code":"interlock_contact_removed","device":dev,
+                "removedContacts":lost,"before":paths(prev),"after":paths(after_list),
+                "message":format!("{dev} 原有必需条件不再覆盖所有驱动路径，请核查互锁和并联支路")}),
+            );
+        } else if prev
+            .iter()
+            .chain(after_list)
+            .any(|r| r.node.as_ref().is_none_or(uncertain))
+            && paths(prev) != paths(after_list)
+        {
+            medium += 1;
+            findings.push(
+                json!({"severity":"medium","code":"condition_review_required","device":dev,
+                "message":"条件含无法静态证明的节点，需人工复核"}),
+            );
+        }
+    }
+    for (dev, prev) in &before_outs {
+        if dev.starts_with('Y') && !after_outs.contains_key(dev) {
+            high += 1;
+            findings.push(
+                json!({"severity":"high","code":"output_driver_removed","device":dev,
+                "before":paths(prev),"message":format!("{dev} 不再具有直接输出驱动")}),
+            );
         }
     }
 
@@ -425,7 +561,7 @@ pub fn baseline_drift_programs(
         findings.push(json!({
             "severity": "low",
             "code": "non_critical_drift",
-            "message": "程序存在细微逻辑或注释差异，未触发高/中风险篡改规则"
+            "message": "所选程序存在差异，未命中已知高/中风险规则。未证明逻辑等价"
         }));
     }
 
@@ -481,7 +617,7 @@ pub fn baseline_drift(ws: &Workspace, args: &Value) -> Res<Value> {
     }
     let b_rungs = logic::build(&b_il, b_cpu.to_ascii_uppercase().starts_with("FX"))?;
     let a_rungs = logic::build(&a_il, a_cpu.to_ascii_uppercase().starts_with("FX"))?;
-    let report = baseline_drift_programs(
+    let mut report = baseline_drift_programs(
         before_name,
         &b_cpu,
         &b_il,
@@ -491,8 +627,8 @@ pub fn baseline_drift(ws: &Workspace, args: &Value) -> Res<Value> {
         &a_il,
         &a_rungs,
     );
-    if let Some(hash) = report["afterProgramSha256"].as_str() {
-        handover::remember(ws, after_name, &a_cpu, hash, "baseline_drift", before_name, &report);
+    if let Some(hash) = report["afterProgramSha256"].as_str().map(str::to_owned) {
+        handover::attach_receipt(ws, after_name, &a_cpu, &hash, "baseline_drift", &mut report);
     }
     Ok(report)
 }
@@ -508,7 +644,14 @@ mod tests {
         let sites = usage(&p, false, "FX3U").unwrap();
         let comments = BTreeMap::from([("X0".into(), "旧注释".into())]);
         let csv_text = "\u{feff}软元件,类型,注释,端子号\nX0,输出,启动按钮,TB1-1\nY0,输出,这是一个明显超过三十二个半角字符宽度的超长电机输出说明,TB2-1\nY5,输出,备用阀,TB2-5\n";
-        let report = io_table_check("line1", "FX3U", &sites, &comments, &json!({"io_csv": csv_text})).unwrap();
+        let report = io_table_check(
+            "line1",
+            "FX3U",
+            &sites,
+            &comments,
+            &json!({"io_csv": csv_text}),
+        )
+        .unwrap();
         assert_eq!(report["consistent"], false, "{report}");
         assert_eq!(report["counts"]["directionConflicts"], 1);
         assert_eq!(report["counts"]["undeclaredInSheet"], 1); // X1 漏登
@@ -520,11 +663,16 @@ mod tests {
 
     #[test]
     fn baseline_drift_flags_removed_interlock_m8000_bypass_and_timer_change() {
-        let base = il::parse("LD X0\nANI Y1\nOUT Y0\nLD X2\nOUT T0 K10\nLD X3\nMOV K100 D0\nEND").unwrap();
-        let curr = il::parse("LD X0\nOR M8000\nOUT Y0\nLD X2\nOUT T0 K100\nLD X3\nMOV K500 D0\nLD X4\nOUT Y2\nEND").unwrap();
+        let base =
+            il::parse("LD X0\nANI Y1\nOUT Y0\nLD X2\nOUT T0 K10\nLD X3\nMOV K100 D0\nEND").unwrap();
+        let curr = il::parse(
+            "LD X0\nOR M8000\nOUT Y0\nLD X2\nOUT T0 K100\nLD X3\nMOV K500 D0\nLD X4\nOUT Y2\nEND",
+        )
+        .unwrap();
         let br = logic::build(&base, true).unwrap();
         let cr = logic::build(&curr, true).unwrap();
-        let report = baseline_drift_programs("base", "FX3U", &base, &br, "site", "FX3U", &curr, &cr);
+        let report =
+            baseline_drift_programs("base", "FX3U", &base, &br, "site", "FX3U", &curr, &cr);
         assert_eq!(report["drifted"], true);
         assert_eq!(report["riskLevel"], "high", "{report}");
         assert!(report["riskCounts"]["high"].as_u64().unwrap() >= 3);

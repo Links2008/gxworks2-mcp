@@ -12,19 +12,172 @@ use std::{
 
 mod discovery;
 pub(crate) use discovery::{installation, portable, preflight};
+#[path = "../../native-bridge/src/activity.rs"]
+mod activity;
+mod gate;
+pub(crate) fn simulator_gate(starting: bool) -> Result<fs::File> {
+    gate::simulator(starting)
+}
+
+const BRIDGE_ABORT: &str = "native_bridge_foreign_exception: GX 组件异常退出且没有回执，未发布结果";
+
+fn retryable_abort(error: &str, age: Option<Duration>) -> bool {
+    error == BRIDGE_ABORT && age.is_some_and(|age| age < Duration::from_secs(10))
+}
+fn editor_transition(error: &str, before: Option<&activity::Scene>) -> bool {
+    if error != BRIDGE_ABORT {
+        return false;
+    }
+    // A closing GD2 can disappear from the process list before the next
+    // editor is visible. Observe this short transition only after an empty abort.
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if let Ok(current) = activity::snapshot() {
+            if retryable_abort(error, current.editor_age())
+                || before.is_some_and(|p| {
+                    p.editors != current.editors || p.simulators != current.simulators
+                })
+            {
+                return true;
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+pub(crate) fn ladder_call(root: &Path, dir: &Path, mode: &str) -> Result<Value> {
+    let output = match mode {
+        "compile" => "output.gxw",
+        "reopen" => "opened-hdb.bin",
+        _ => return Err("无效的梯形图编译阶段".into()),
+    };
+    project_call(root, dir, json!({"ladderMode":mode}), output)
+}
+
+pub(crate) fn sfc_call(root: &Path, dir: &Path, request: Value) -> Result<Value> {
+    project_call(root, dir, request, "output.gxw")
+}
+
+// Both ladder and SFC initialize the same GX components. Keep the request
+// intact across a possible retry and only rebind its private directory.
+fn project_call(root: &Path, dir: &Path, mut request: Value, output: &str) -> Result<Value> {
+    guarded_project(dir, output, |workspace| {
+        request["projectDirectory"] = json!(workspace);
+        call(root, &request)
+    })
+}
+
+fn guarded_project(
+    dir: &Path,
+    output: &str,
+    mut invoke: impl FnMut(&Path) -> Result<Value>,
+) -> Result<Value> {
+    let input = dir.join("input.gxw");
+    let original = fs::read(&input).map_err(|e| e.to_string())?;
+    let before = activity::snapshot().ok();
+    let (first, reason) = match invoke(dir) {
+        Ok(reply)
+            if reply["ok"] == false
+                && reply.get("cleanupError").is_none()
+                && (reply["workspacePidCollision"] == true
+                    || reply["project"]["workspacePidCollision"] == true) =>
+        {
+            (
+                reply["error"]
+                    .as_str()
+                    .unwrap_or("原生临时目录已存在")
+                    .to_owned(),
+                "workspace_pid_collision",
+            )
+        }
+        Ok(reply)
+            if reply["ok"] == false
+                && reply.get("cleanupError").is_none()
+                && (reply["workspaceExternalTransition"] == true
+                    || reply["project"]["workspaceExternalTransition"] == true) =>
+        {
+            (
+                reply["error"]
+                    .as_str()
+                    .unwrap_or("外部 GX 组件切换")
+                    .to_owned(),
+                "external_gx_transition",
+            )
+        }
+        Ok(result) => return Ok(result),
+        Err(first) if editor_transition(&first, before.as_ref()) => {
+            (first, "foreign_abort_during_gd2_transition")
+        }
+        Err(e) => return Err(e),
+    };
+    // Retry once in a new process and private copy. An existing PID directory
+    // belongs to somebody else. Never inspect, clean or claim that directory.
+    let fresh = tempfile::tempdir_in(dir).map_err(|e| e.to_string())?;
+    let copy = fresh.path().join("input.gxw");
+    let destination = dir.join(output);
+    if destination.try_exists().map_err(|e| e.to_string())?
+        || fs::read(&input).map_err(|e| e.to_string())? != original
+    {
+        return Err(format!("{first}；候选文件改变或已有部分输出，已拒绝复试"));
+    }
+    fs::write(&copy, &original).map_err(|e| e.to_string())?;
+    if reason != "workspace_pid_collision" {
+        thread::sleep(Duration::from_millis(1500));
+    }
+    let mut result = invoke(fresh.path()).map_err(|e| format!("{first}；独立副本复试失败 {e}"))?;
+    let key = if reason == "workspace_pid_collision" {
+        "workspaceRecovery"
+    } else {
+        "editorStartupRecovery"
+    };
+    result[key] = json!({"attempts":2,"reason":reason});
+    if result["ok"] == true {
+        if fs::read(&copy).map_err(|e| e.to_string())? != original {
+            return Err("复试期间候选内容改变".into());
+        }
+        fs::hard_link(fresh.path().join(output), destination).map_err(|e| e.to_string())?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn reopen_evidence(report: &mut Value, reopened: &Value) {
+    for (from, to) in [
+        ("editorStartupRecovery", "reopenStartupRecovery"),
+        ("workspaceRecovery", "reopenWorkspaceRecovery"),
+        ("editorStartupWaitMs", "reopenStartupWaitMs"),
+        ("externalGxWaitMs", "reopenExternalGxWaitMs"),
+    ] {
+        if let Some(value) = reopened.get(from) {
+            report[to] = value.clone();
+        }
+    }
+}
+
+pub(crate) fn retries(report: &Value) -> usize {
+    [
+        "editorStartupRecovery",
+        "reopenStartupRecovery",
+        "workspaceRecovery",
+        "reopenWorkspaceRecovery",
+    ]
+    .iter()
+    .filter(|k| report[**k].is_object())
+    .count()
+}
+
 pub(crate) fn reopen(root: &Path, scratch: &Path, gxw: &[u8], hdb: &[u8]) -> Result<Value> {
     let fresh = scratch.join("reopen");
     fs::create_dir(&fresh).map_err(|e| e.to_string())?;
     fs::write(fresh.join("input.gxw"), gxw).map_err(|e| e.to_string())?;
-    let opened = call(
-        root,
-        &json!({"projectDirectory":fresh,"ladderMode":"reopen"}),
-    )?;
+    let opened = ladder_call(root, &fresh, "reopen")?;
     if opened["ok"] != true || opened["opened"] != true {
-        return Err(opened["error"]
-            .as_str()
-            .unwrap_or("原生进程没有成功重开")
-            .to_owned());
+        let reason = opened["error"].as_str().unwrap_or("原生进程没有成功重开");
+        if let Some(cleanup) = opened["cleanupError"].as_str() {
+            return Err(format!("{reason}；临时目录核对失败，未再试：{cleanup}"));
+        }
+        return Err(reason.to_owned());
     }
     if fs::read(fresh.join("opened-hdb.bin")).map_err(|e| e.to_string())? != hdb {
         return Err("原生重开工程数据与保存结果不一致".into());
@@ -109,7 +262,11 @@ fn marker_value(value: &str) -> &str {
         .trim_start_matches('\u{feff}')
         .trim_end_matches(['\r', '\n'])
 }
+const NORMAL_CLEANUP: Duration = Duration::from_millis(750);
 fn cleanup_worker(directory: &Path, pid: u32) -> Result<()> {
+    cleanup_with_grace(directory, pid, NORMAL_CLEANUP)
+}
+fn cleanup_with_grace(directory: &Path, pid: u32, grace: Duration) -> Result<()> {
     let marker = directory.join("native-temp-path.txt");
     let recorded = match fs::read_to_string(&marker) {
         Ok(v) => v,
@@ -118,9 +275,25 @@ fn cleanup_worker(directory: &Path, pid: u32) -> Result<()> {
     };
     let local = env::var_os("LOCALAPPDATA").ok_or("无法确认原生临时目录（缺少 LOCALAPPDATA）")?;
     let base = PathBuf::from(local).join("MITSUBISHI/SWnDN-GPPW2/Project/DZTempData");
-    cleanup_record(directory, pid, &base, Path::new(marker_value(&recorded)))
+    checked_cleanup(
+        directory,
+        pid,
+        &base,
+        Path::new(marker_value(&recorded)),
+        grace,
+    )
 }
+#[cfg(test)]
 fn cleanup_record(directory: &Path, pid: u32, base: &Path, recorded: &Path) -> Result<()> {
+    checked_cleanup(directory, pid, base, recorded, NORMAL_CLEANUP)
+}
+fn checked_cleanup(
+    directory: &Path,
+    pid: u32,
+    base: &Path,
+    recorded: &Path,
+    grace: Duration,
+) -> Result<()> {
     let id = pid.to_string();
     if !recorded.is_absolute() || recorded.file_name() != Some(std::ffi::OsStr::new(&id)) {
         return Err(format!(
@@ -143,7 +316,7 @@ fn cleanup_record(directory: &Path, pid: u32, base: &Path, recorded: &Path) -> R
     }
     let meta = match fs::symlink_metadata(&expected) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if removal_finished(&expected, &e, grace) => return Ok(()),
         Err(e) => return Err(format!("检查原生 PID 目录 {}: {e}", expected.display())),
     };
     #[cfg(windows)]
@@ -158,9 +331,7 @@ fn cleanup_record(directory: &Path, pid: u32, base: &Path, recorded: &Path) -> R
     }
     let actual = match expected.canonicalize() {
         Ok(path) => path,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && disappeared(&expected) => {
-            return Ok(())
-        }
+        Err(e) if removal_finished(&expected, &e, grace) => return Ok(()),
         Err(e) => return Err(format!("解析原生目录 {}: {e}", expected.display())),
     };
     let parent = base
@@ -172,7 +343,7 @@ fn cleanup_record(directory: &Path, pid: u32, base: &Path, recorded: &Path) -> R
     let mark = actual.join("gxworks2-mcp-owner.txt");
     let owner = match fs::read_to_string(&mark) {
         Ok(owner) => owner,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && disappeared(&actual) => return Ok(()),
+        Err(e) if removal_finished(&actual, &e, grace) => return Ok(()),
         Err(e) => return Err(format!("核对原生归属记录 {}: {e}", mark.display())),
     };
     let owner = Path::new(marker_value(&owner));
@@ -188,20 +359,28 @@ fn cleanup_record(directory: &Path, pid: u32, base: &Path, recorded: &Path) -> R
     }
     match fs::remove_dir_all(&actual) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && disappeared(&actual) => Ok(()),
+        Err(e) if removal_finished(&actual, &e, grace) => Ok(()),
         Err(e) => Err(format!("回收已确认归属的目录 {}: {e}", actual.display())),
     }
 }
 
-// GX can delete the marker before the PID directory. Observe only the validated
-// path; an existing unmarked or replaced directory is kept.
-fn disappeared(path: &Path) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(750);
+// Windows can report access denied while the editor still has a pending
+// delete. Never retry deletion. Only a confirmed missing PID directory
+// resolves the race. Preserve the original error for a surviving path.
+fn removal_finished(path: &Path, error: &std::io::Error, grace: Duration) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+    ) && disappeared(path, grace)
+}
+fn disappeared(path: &Path, grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
     loop {
         match fs::symlink_metadata(path) {
-            Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
-            Ok(_) if Instant::now() >= deadline => return false,
-            Ok(_) => thread::sleep(Duration::from_millis(25)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => return false,
+            _ if Instant::now() >= deadline => return false,
+            _ => thread::sleep(Duration::from_millis(25)),
         }
     }
 }
@@ -219,16 +398,16 @@ fn native_timeout() -> Result<u64> {
 }
 
 pub(crate) fn compiler_lock() -> Result<fs::File> {
+    Ok(gate::native()?.file)
+}
+fn lock_path() -> Result<PathBuf> {
     #[cfg(windows)]
     let home = shell_folder(0x1c).ok_or("无法确认当前用户的编译锁目录")?;
     #[cfg(not(windows))]
     let home = env::temp_dir();
     let dir = home.join("GXWorks2-MCP");
     fs::create_dir_all(&dir).map_err(|e| format!("创建编译锁目录失败 {e}"))?;
-    acquire_lock(
-        &dir.join("native-compile.lock"),
-        Duration::from_secs(native_timeout()?),
-    )
+    Ok(dir.join("native-compile.lock"))
 }
 fn acquire_lock(lock_path: &Path, timeout: Duration) -> Result<fs::File> {
     let lock = fs::OpenOptions::new()
@@ -294,7 +473,8 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
         .as_str()
         .ok_or("原生组件未匹配已验证配置，请运行 gxworks2-diagnose")?;
     let binary = path()?;
-    let _lock = compiler_lock()?;
+    let permit = gate::native()?;
+    let _lock = permit.file;
     let mut cmd = Command::new(&binary);
     #[cfg(windows)]
     {
@@ -304,6 +484,7 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
     }
     let mut request = request.clone();
     request["nativeProfile"] = json!(profile);
+    request["expectedGxEditors"] = json!(permit.scene.editors);
     let input = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if input.len() > 8_388_608 {
         return Err("原生请求超出 8 MiB".into());
@@ -398,9 +579,6 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
     let written = send.join();
     let output = capture.join();
     let stderr = errors.join();
-    let cleanup = request["projectDirectory"]
-        .as_str()
-        .map_or(Ok(()), |d| cleanup_worker(Path::new(d), pid));
     let outcome = (|| -> Result<Value> {
         let status = status?;
         let written = written
@@ -414,9 +592,35 @@ pub fn call(root: &Path, request: &Value) -> Result<Value> {
         }
         let stderr = stderr.ok().and_then(|r| r.ok()).unwrap_or_default();
         let mut result = bridge_receipt(status, &output, &stderr, written)?;
+        if permit.editor_wait_ms > 0 {
+            result["editorStartupWaitMs"] = json!(permit.editor_wait_ms);
+        }
+        if permit.waited_ms > 0 {
+            result["externalGxWaitMs"] = json!(permit.waited_ms);
+        }
         result["nativeMs"] = (started.elapsed().as_secs_f64() * 1000.0).into();
         Ok(result)
     })();
+    // GX sometimes removes our marker and only drops the PID directory when
+    // its own editor exits. Our worker has exited and its pipes are drained.
+    // Never hold the lock needed for simulator stop during that observation.
+    let transition = match &outcome {
+        Ok(reply) => {
+            reply["ok"] == false
+                && (reply["workspaceExternalTransition"] == true
+                    || reply["project"]["workspaceExternalTransition"] == true)
+        }
+        Err(e) => e == BRIDGE_ABORT,
+    };
+    let grace = if transition {
+        drop(_lock);
+        Duration::from_secs(seconds)
+    } else {
+        NORMAL_CLEANUP
+    };
+    let cleanup = request["projectDirectory"]
+        .as_str()
+        .map_or(Ok(()), |d| cleanup_with_grace(Path::new(d), pid, grace));
     finish(outcome, cleanup)
 }
 
@@ -427,6 +631,13 @@ fn bridge_receipt(
     written: Result<()>,
 ) -> Result<Value> {
     let diagnostic = String::from_utf8_lossy(stderr);
+    if output.is_empty()
+        && written.is_ok()
+        && status.code().map(|v| v as u32) == Some(0xc0000409)
+        && diagnostic.contains("Rust cannot catch foreign exceptions")
+    {
+        return Err(BRIDGE_ABORT.into());
+    }
     let parsed = serde_json::from_slice::<Value>(output);
     // A structured rejection is authoritative even after a broken stdin.
     if matches!(&parsed,Ok(r) if r["ok"]==false && r["error"].as_str().is_some_and(|msg|!msg.is_empty()))

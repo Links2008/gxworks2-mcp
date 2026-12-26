@@ -23,8 +23,9 @@ impl Server {
         let tools = profile.tools()?;
         let mut names = std::collections::BTreeSet::new();
         for tool in &tools {
-            let supported =
-                tools::supports(&tool.name) || profile.core() && core::supports(&tool.name);
+            let supported = tools::supports(&tool.name)
+                || core::shared(&tool.name)
+                || profile.core() && core::supports(&tool.name);
             if !names.insert(tool.name.as_ref()) || !supported {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -78,7 +79,10 @@ impl ServerHandler for Server {
         let profile = self.profile;
         let evidence = self.evidence.clone();
         let response = tokio::task::spawn_blocking(move || {
-            if profile.core() || (tool.name == "gx_sfc_write" && args.get("dry_run").is_some()) {
+            if profile.core()
+                || core::shared(&tool.name)
+                || (tool.name == "gx_sfc_write" && args.get("dry_run").is_some())
+            {
                 core::call(&tool.name, &args, &evidence)
             } else {
                 tools::call(&tool.name, &args)
@@ -86,12 +90,28 @@ impl ServerHandler for Server {
         })
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        let value = match response {
+        let mut value = match response {
             Ok(value) => value,
             Err(message) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into());
             }
         };
+        if request.name == "gx_workspace_status" && value.is_object() {
+            value["serverVersion"] = json!(env!("CARGO_PKG_VERSION"));
+            value["toolProfile"] = json!(if profile.core() { "core" } else { "legacy" });
+            value["toolCount"] = json!(self.tools.len());
+            value["availableTools"] = json!(
+                self.tools
+                    .iter()
+                    .map(|t| t.name.as_ref())
+                    .collect::<Vec<_>>()
+            );
+            value["executable"] = json!(std::env::current_exe().ok());
+            value["persistentEvidence"] = json!(
+                std::env::var_os("GXWORKS2_EVIDENCE_DIR")
+                    .is_some_and(|d| std::path::Path::new(&d).is_absolute())
+            );
+        }
         let text = match value {
             Value::String(text) => text,
             other => other.to_string(),
