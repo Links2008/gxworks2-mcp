@@ -10,6 +10,20 @@ try {
     $env:USERPROFILE=$folder
     $env:LOCALAPPDATA=Join-Path $folder 'Local'
     $env:APPDATA=Join-Path $folder 'Roaming'
+    # A web response decoded as UTF-8 can keep a BOM that ParseFile strips.
+    # Exercise that exact text as well as the disk path on both PowerShell hosts.
+    $wire=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($installer))
+    if($wire[0] -eq [char]0xFEFF){throw 'install.ps1 must be UTF-8 without BOM'}
+    $inline=[scriptblock]::Create($wire)
+    foreach($entry in @($inline,$installer)) {
+        $blocked=$false
+        try { & $entry -SkipOfflineCheck -NoStarPrompt }
+        catch {
+            if($_.Exception.Message -cne '升级必须先通过离线自检，不能跳过。'){throw}
+            $blocked=$true
+        }
+        if(!$blocked){throw 'installer must reject skipping offline checks'}
+    }
     $dir=Join-Path $folder '安装 test'
     $config=Join-Path $folder '.codex\config.toml'
     [IO.Directory]::CreateDirectory((Split-Path $config -Parent))|Out-Null
