@@ -103,13 +103,47 @@ function Show-FirstInstallStarPrompt {
     }
 }
 
+function Get-GxChecksumRow([string]$Url, [string]$NamePattern) {
+    $body = (Invoke-WebRequest -Uri $Url -UseBasicParsing).Content
+    if ($body -is [byte[]]) { $body = [Text.Encoding]::UTF8.GetString($body) }
+    $pattern = '(?m)^([a-fA-F0-9]{64})[ \t]+\*?(' + $NamePattern + ')[ \t]*\r?$'
+    $rows = [regex]::Matches($body, $pattern)
+    if ($rows.Count -ne 1) { throw $gxText.NoFilename }
+    return $rows[0]
+}
+
+function Get-GxReleaseFromChecksums {
+    # Public downloads remain available when the anonymous GitHub API is
+    # rate-limited. Pin the download to the version in this exact checksum
+    # row, even if Latest changes between the two requests.
+    $route = if ($Tag) { "download/$Tag" } else { 'latest/download' }
+    $sums = "$RepoUrl/releases/$route/SHA256SUMS.txt"
+    $row = Get-GxChecksumRow $sums 'GXWorks2-MCP-Rust-([0-9]+\.[0-9]+\.[0-9]+)-Windows-x64\.zip'
+    $name = $row.Groups[2].Value
+    $pinned = 'v' + $row.Groups[3].Value
+    if ($Tag -and $Tag -cne $pinned) { throw $gxText.TagMismatch }
+    return [pscustomobject]@{
+        Tag = $pinned
+        Name = $name
+        Url = "$RepoUrl/releases/download/$pinned/$name"
+        Digest = 'sha256:' + $row.Groups[1].Value
+        Sums = $sums
+    }
+}
+
 function Get-ReleaseAsset {
     $headers = @{ 'User-Agent' = 'gxworks2-mcp-installer' }
-    if ($Tag) {
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Tag" -Headers $headers
-        $candidates = @($rel)
-    } else {
-        $candidates = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=10" -Headers $headers
+    try {
+        if ($Tag) {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Tag" -Headers $headers
+            $candidates = @($rel)
+        } else {
+            $candidates = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=10" -Headers $headers
+        }
+    } catch {
+        if ($Tag -and $Tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { throw }
+        Write-Verbose 'GitHub API unavailable. Checking the official release checksum file.'
+        return Get-GxReleaseFromChecksums
     }
     foreach ($r in $candidates) {
         if ($r.draft -or (!$Tag -and $r.prerelease)) { continue }
@@ -219,12 +253,8 @@ GXWORKS2_MCP_TRANSPORT = "stdio"
 function Get-GxAssetHash($Asset) {
     if ($Asset.Digest -match '^sha256:([a-fA-F0-9]{64})$') { return $Matches[1] }
     if (!$Asset.Sums) { throw $gxText.NoHash }
-    $body = (Invoke-WebRequest -Uri $Asset.Sums -UseBasicParsing).Content
-    if ($body -is [byte[]]) { $body = [Text.Encoding]::UTF8.GetString($body) }
-    $pattern = '(?im)^([a-f0-9]{64})[ \t]+\*?' + [regex]::Escape($Asset.Name) + '[ \t]*\r?$'
-    $rows = [regex]::Matches($body,$pattern)
-    if ($rows.Count -ne 1) { throw $gxText.NoFilename }
-    return $rows[0].Groups[1].Value
+    $row = Get-GxChecksumRow $Asset.Sums ([regex]::Escape($Asset.Name))
+    return $row.Groups[1].Value
 }
 
 if ($SkipOfflineCheck) { throw $gxText.Required }

@@ -104,6 +104,48 @@ other = { command = "keep" }
     if ($again -match '⭐ Star' -or [IO.File]::ReadAllText($config) -cne $updated) {
         throw 'repeat install prompted again or changed an unselected client'
     }
+    # Use an isolated scope for the two GitHub stubs. No network in CI.
+    & {
+        $versionText = [string](& $exe --version)
+        if ($versionText -notmatch '^gxworks2-mcp ([0-9]+\.[0-9]+\.[0-9]+)$') {throw 'expected stable build'}
+        $testVersion = $Matches[1]
+        $testName = "GXWorks2-MCP-Rust-$testVersion-Windows-x64.zip"
+        $testArchive = $Archive
+        $testRelease = "https://github.com/Links2008/gxworks2-mcp/releases"
+        $testLine = "$hash  $testName"
+        $testDir = Join-Path $folder 'fallback'
+        $requests = [Collections.Generic.List[string]]::new()
+        function Invoke-RestMethod { throw 'GitHub API unavailable' }
+        function Invoke-WebRequest {
+            param([string]$Uri,[string]$OutFile,[switch]$UseBasicParsing)
+            $requests.Add($Uri)
+            if (!$OutFile) {return [pscustomobject]@{Content=$testContent}}
+            if ($Uri -cne "$testRelease/download/v$testVersion/$testName") {throw 'unexpected ZIP URL'}
+            [IO.File]::Copy($testArchive,$OutFile)
+        }
+        foreach ($case in @(
+            @{content=($testLine+[char]10+$testLine); tag=''; reason='唯一匹配'; count=1}
+            @{content="$hash  unexpected.zip"; tag=''; reason='唯一匹配'; count=1}
+            @{content=$testLine; tag='v0.0.0'; reason='版本不一致'; count=1}
+            @{content=('0'*64+"  $testName"); tag=''; reason='SHA-256 校验失败'; count=2}
+        )) {
+            $requests.Clear()
+            $testContent = $case.content
+            $refused = $false
+            try { & $inline -Tag $case.tag -InstallDir $testDir -Client codex }
+            catch { if ($_.Exception.Message -notmatch $case.reason) { throw }; $refused=$true }
+            if (!$refused -or $requests.Count -ne $case.count -or (Test-Path -LiteralPath $testDir) -or
+                [IO.File]::ReadAllText($config) -cne $updated) {throw 'unsafe checksum fallback'}
+        }
+        $requests.Clear()
+        $testContent = [Text.Encoding]::UTF8.GetBytes($testLine)
+        & $inline -InstallDir $testDir -NoStarPrompt
+        if ($requests.Count -ne 2 -or $requests[0] -cne "$testRelease/latest/download/SHA256SUMS.txt" -or
+            @(Get-ChildItem -LiteralPath $testDir -Recurse -File -Filter 'gxworks2-mcp.exe').Count -ne 1) {
+            throw 'anonymous API fallback failed'
+        }
+        Write-Host 'PASS release checksum fallback, pinned download, duplicate, filename, version and digest checks'
+    }
     Write-Host "PASS checksum, bundle, 4 offline samples, old version, backup, TOML, JSON, launcher preservation, one-time Star invitation"
 } finally {
     $env:USERPROFILE=$prevProfile
