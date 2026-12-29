@@ -26,11 +26,11 @@ $ErrorActionPreference = 'Stop'
 # non-ASCII messages in a literal data block and recover only this data as UTF-8.
 $gxMessages = @'
 InstalledZh=✅ GX Works2 MCP 已成功安装！
-StarZh=如果这个开源项目对你有所帮助，欢迎给原作者点一颗 ⭐ Star，你的支持是我持续更新的动力！
-LinkZh=👉 前往 GitHub 支持作者: {0}
+StarZh=如果它帮你省下了查梯形图或排故的时间，欢迎到 GitHub 点一下右上角的 ⭐ Star。谢谢你的支持！
+LinkZh=项目主页 {0}
 InstalledEn=✅ GX Works2 MCP has been installed successfully!
-StarEn=If this open-source project helps you, please consider giving it a ⭐ Star on GitHub — your support keeps updates coming!
-LinkEn=👉 Support the author on GitHub: {0}
+StarEn=If this saved you time reviewing ladder logic or finding a fault, please consider clicking ⭐ Star on GitHub. Thank you!
+LinkEn=Project page {0}
 NoRelease=未在 GitHub Releases 中找到 Windows x64 Rust 便携包。
 Changed=配置已被并发修改，保留原配置。
 Backup=原配置备份：{0}
@@ -69,7 +69,7 @@ $Repo = 'Links2008/gxworks2-mcp'
 $RepoUrl = "https://github.com/$Repo"
 
 function Test-PreferChinese {
-    foreach ($k in @('GXWORKS2_MCP_LANG', 'LANG')) {
+    foreach ($k in @('GXWORKS2_MCP_LANG', 'LC_ALL', 'LANG')) {
         $v = [Environment]::GetEnvironmentVariable($k)
         if ($v) {
             if ($v.ToLowerInvariant().StartsWith('zh')) { return $true }
@@ -82,7 +82,8 @@ function Test-PreferChinese {
 function Show-FirstInstallStarPrompt {
     if ($NoStarPrompt -or $env:GXWORKS2_DISABLE_STAR_PROMPT -eq '1') { return }
     $markerDir = Join-Path $env:LOCALAPPDATA 'GXWorks2-MCP'
-    New-Item -ItemType Directory -Force -Path $markerDir | Out-Null
+    if ($env:GXWORKS2_MCP_HOME) { $markerDir = $env:GXWORKS2_MCP_HOME }
+    [IO.Directory]::CreateDirectory($markerDir) | Out-Null
     $marker = Join-Path $markerDir '.star-prompted'
     try {
         $fs = [IO.File]::Open($marker, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -132,11 +133,12 @@ function Write-GxConfig([string]$Path, [string]$Text, [string]$Previous) {
     try {
         [IO.File]::WriteAllText($temp, $Text, [Text.UTF8Encoding]::new($false))
         if ([IO.File]::Exists($full)) {
-            if ([IO.File]::ReadAllText($full) -cne $Previous) { throw $gxText.Changed }
+            if (![string]::Equals([IO.File]::ReadAllText($full),$Previous,[StringComparison]::Ordinal)) { throw $gxText.Changed }
             $backup = "$full.bak.$([guid]::NewGuid().ToString('N'))"
             [IO.File]::Replace($temp,$full,$backup)
             Write-Host ($gxText.Backup -f $backup)
         } else {
+            if ($Previous.Length) { throw $gxText.Changed }
             [IO.File]::Move($temp,$full)
         }
     } finally {
@@ -164,15 +166,37 @@ function Merge-JsonMcpConfig([string]$ConfigPath, [string]$ExePath) {
     Write-GxConfig $ConfigPath $new $raw
 }
 
-function Merge-CodexToml([string]$ConfigPath, [string]$ExePath) {
+function Merge-CodexToml([string]$ConfigPath, [string]$ExePath, [string]$Version) {
     [IO.Directory]::CreateDirectory((Split-Path -Parent $ConfigPath)) | Out-Null
     $raw = if ([IO.File]::Exists($ConfigPath)) { [IO.File]::ReadAllText($ConfigPath) } else { '' }
     $norm = $ExePath.Replace('\','/')
+    # New releases parse TOML and return only a verified one-token edit.
+    # This also handles inline, dotted and quoted keys without reformatting the file.
+    if ($Version -match '^([0-9]+\.[0-9]+\.[0-9]+)' -and [version]$Matches[1] -ge [version]'1.8.1') {
+        $plan = & $ExePath --codex-config-plan $ConfigPath $norm | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $plan.ok -ne $true) {
+            if ($plan.code -eq 'launcher') { throw $gxText.Launcher }
+            if ($plan.code -eq 'command') { throw $gxText.Command }
+            throw $gxText.Config
+        }
+        $new = $raw.Remove([int]$plan.start,[int]$plan.length).Insert([int]$plan.start,$plan.replacement)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($new))).Replace('-','') }
+        finally { $sha.Dispose() }
+        if ($digest -ne $plan.sha256) { throw $gxText.Readback }
+        Write-GxConfig $ConfigPath $new $raw
+        return
+    }
+    # Older ZIPs do not have the planner. Refuse alternate TOML shapes.
+    if ($raw -match '"""|''''''|(?im)^[ \t]*(?:["'']?mcp_servers["'']?[ \t]*[.=]|["'']?gxworks2["'']?[ \t]*[.=])') {
+        throw $gxText.Config
+    }
     $sections = [regex]::Matches($raw,'(?ms)^[ \t]*\[mcp_servers\.gxworks2\][ \t]*(?:#[^\n]*)?\r?\n.*?(?=^[ \t]*\[|\z)')
     if ($sections.Count -eq 1) {
         $sec = $sections[0]
-        $cmd = [regex]::Matches($sec.Value,'(?m)^[ \t]*command[ \t]*=[ \t]*(?<path>["''][^"''\r\n]*gxworks2-mcp(?:\.exe)?["''])[ \t]*(?:#[^\r\n]*)?\r?$')
+        $cmd = [regex]::Matches($sec.Value,'(?m)^[ \t]*command[ \t]*=[ \t]*(?<path>(?<quote>["''])(?<exe>[^"''\r\n]*)\k<quote>)[ \t]*(?:#[^\r\n]*)?\r?$')
         if ($cmd.Count -ne 1) { throw $gxText.Command }
+        if ($cmd[0].Groups['exe'].Value -notmatch '(?i)(^|[\\/])gxworks2-mcp(\.exe)?$') { throw $gxText.Launcher }
         $part = $cmd[0].Groups['path']
         $offset = $sec.Index + $part.Index
         $new = $raw.Substring(0,$offset) + '"' + $norm + '"' + $raw.Substring($offset+$part.Length)
@@ -256,7 +280,7 @@ try {
     $mainExe = Join-Path $targetDir 'gxworks2-mcp.exe'
     Write-Host ($gxText.Verified -f $build, $mainExe)
     switch ($Client) {
-        'codex'          { Merge-CodexToml (Join-Path $env:USERPROFILE '.codex\config.toml') $mainExe }
+        'codex'          { Merge-CodexToml (Join-Path $env:USERPROFILE '.codex\config.toml') $mainExe $build }
         'claude-code'    { Merge-JsonMcpConfig (Join-Path $env:USERPROFILE '.claude.json') $mainExe }
         'cursor'         { Merge-JsonMcpConfig (Join-Path $env:USERPROFILE '.cursor\mcp.json') $mainExe }
         'claude-desktop' { Merge-JsonMcpConfig (Join-Path $env:APPDATA 'Claude\claude_desktop_config.json') $mainExe }

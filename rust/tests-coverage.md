@@ -1,3 +1,10 @@
+## v1.8.1 离线回归
+
+- `rust/author/tests/scan_semantics.rs` 复核分支、连续输出、步进汇合、原始行号、结束符、输出目标和跨区操作数。
+- `rust/server/tests/review_regressions.py` 启动实际 MCP，通过 stdio 测试两种工具档位。每档均比较 24 组真值表，核对高字依赖、变址结果、物理写入、注释复测、备用点、录波置信度、Modbus 填充位、锁存复位和 SFC 模板。测试结束后重新核对全部生成工程的哈希。
+- `tests/install-local.ps1` 使用临时用户目录，验证压缩包完整性、离线自检、配置备份、行内 TOML、自定义启动器、其他服务和一次性提示。覆盖 Windows PowerShell 5.1 与 PowerShell 7。
+- 以上检查不包含真实设备、工艺验收和新版本的现场编译结果。
+
 # Rust 行为回归对照
 
 ## 外部进程并发验收

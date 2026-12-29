@@ -5,11 +5,18 @@ $installer=Join-Path (Split-Path $PSScriptRoot -Parent) 'install.ps1'
 $prevProfile=$env:USERPROFILE
 $prevLocal=$env:LOCALAPPDATA
 $prevApp=$env:APPDATA
+$prevHome=$env:GXWORKS2_MCP_HOME
+$prevNotice=$env:GXWORKS2_DISABLE_STAR_PROMPT
+$prevLang=$env:GXWORKS2_MCP_LANG
 $folder=Join-Path ([IO.Path]::GetFullPath($TestRoot)) ("install-check-"+[Guid]::NewGuid().ToString('N'))
 try {
     $env:USERPROFILE=$folder
     $env:LOCALAPPDATA=Join-Path $folder 'Local'
     $env:APPDATA=Join-Path $folder 'Roaming'
+    $env:GXWORKS2_MCP_HOME=Join-Path $folder 'workspace'
+    $env:GXWORKS2_DISABLE_STAR_PROMPT='0'
+    $env:GXWORKS2_MCP_LANG='zh-CN'
+    $marker=Join-Path $env:GXWORKS2_MCP_HOME '.star-prompted'
     # A web response decoded as UTF-8 can keep a BOM that ParseFile strips.
     # Exercise that exact text as well as the disk path on both PowerShell hosts.
     $wire=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($installer))
@@ -66,9 +73,43 @@ name = "persist"
     & $installer -Archive $Archive -Sha256 $hash -InstallDir $dir -Client claude-code -NoStarPrompt
     $result=[IO.File]::ReadAllText($json) | ConvertFrom-Json
     if ($result.mcpServers.gxworks2.env.KEEP -cne "yes" -or $result.mcpServers.other.command -cne "keep" -or !(Test-Path -LiteralPath $result.mcpServers.gxworks2.command)) {throw 'JSON merge failed'}
-    Write-Host "PASS checksum, incomplete bundle, 4 offline samples, old version, config backup, TOML and JSON merge"
+    if (Test-Path -LiteralPath $marker) {throw 'disabled prompt consumed the first-run marker'}
+    $custom="[mcp_servers.gxworks2]`ncommand = 'C:/tools/team-gxworks2-mcp.exe'`nargs = ['--keep']"
+    [IO.File]::WriteAllText($config,$custom)
+    $refused=$false
+    try { & $installer -Archive $Archive -Sha256 $hash -InstallDir $dir -Client codex }
+    catch { if ($_.Exception.Message -notmatch '自定义启动器') { throw }; $refused=$true }
+    if (!$refused -or [IO.File]::ReadAllText($config) -cne $custom -or (Test-Path -LiteralPath $marker)) {
+        throw 'custom launcher overwritten or prompted after failure'
+    }
+    $inlineEntry=@'
+# 非 ASCII 🚀
+[mcp_servers]
+gxworks2 = { command = "C:/old/gxworks2-mcp.exe", args = ["keep"], env = { KEEP = "yes" } } # keep
+other = { command = "keep" }
+'@
+    [IO.File]::WriteAllText($config,$inlineEntry)
+    $receipt = & $inline -Archive $Archive -Sha256 $hash -InstallDir $dir -Client codex 6>&1 | Out-String
+    $updated=[IO.File]::ReadAllText($config)
+    $entry=[regex]::Match($updated,'gxworks2 = \{ command = "([^"]+)"')
+    if (!$entry.Success -or ![IO.File]::Exists($entry.Groups[1].Value) -or
+        $updated -cne $inlineEntry.Replace('C:/old/gxworks2-mcp.exe',$entry.Groups[1].Value)) {
+        throw 'inline entry not updated in place'
+    }
+    if (!(Test-Path -LiteralPath $marker) -or $receipt -notmatch '⭐ Star' -or
+        $receipt -notmatch 'https://github.com/Links2008/gxworks2-mcp' -or $receipt -notmatch '右上角') {
+        throw 'first successful install must include the optional Star invitation and URL'
+    }
+    $again = & $installer -Archive $Archive -Sha256 $hash -InstallDir $dir 6>&1 | Out-String
+    if ($again -match '⭐ Star' -or [IO.File]::ReadAllText($config) -cne $updated) {
+        throw 'repeat install prompted again or changed an unselected client'
+    }
+    Write-Host "PASS checksum, bundle, 4 offline samples, old version, backup, TOML, JSON, launcher preservation, one-time Star invitation"
 } finally {
     $env:USERPROFILE=$prevProfile
     $env:LOCALAPPDATA=$prevLocal
     $env:APPDATA=$prevApp
+    $env:GXWORKS2_MCP_HOME=$prevHome
+    $env:GXWORKS2_DISABLE_STAR_PROMPT=$prevNotice
+    $env:GXWORKS2_MCP_LANG=$prevLang
 }

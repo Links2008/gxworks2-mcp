@@ -48,6 +48,35 @@ impl Graph {
             format!("{key}{reg}")
         }
     }
+
+    fn resolved_words(&mut self, id: usize, key: &str, site: &Value, args: &Value) -> Vec<String> {
+        let head = self.resolve(id, key, site, args);
+        let mut names = vec![head];
+        // An operand near D7999 is clipped in the static index. A negative
+        // Z value can bring the entire span back into the ordinary bank.
+        if let (Some(width), Some(omitted), Some(start)) = (
+            site["indexedWordCount"].as_u64(),
+            site["omittedWordsAtZero"].as_u64(),
+            dword(&names[0]),
+        ) {
+            if start as u64 + width > 8000 {
+                self.unresolved.push(
+                    json!({"location":self.sites[id],"code":"indexed_span_out_of_range",
+                    "operand":site["baseDevice"],"start":names[0],"words":width}),
+                );
+            } else {
+                for offset in width - omitted..width {
+                    let name = format!("D{}", start as u64 + offset);
+                    self.resolutions.push(
+                        json!({"location":self.sites[id],"operand":site["baseDevice"],
+                        "base":key,"wordOffset":offset,"resolved":name,"access":site["kind"]}),
+                    );
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
 }
 fn dword(s: &str) -> Option<i32> {
     s.strip_prefix('D')?.parse().ok()
@@ -64,7 +93,9 @@ fn literal(s: &str) -> Option<u32> {
 fn polarity(n: &gx_author::LogicNode, inverted: bool, out: &mut Vec<Value>) {
     use gx_author::LogicNode::*;
     match n {
-        Leaf(c) => out.push(json!({"test":c.device,"negated":c.negated^inverted,"edge":c.edge})),
+        Leaf(c) => out.push(
+            json!({"test":c.device,"negated":c.negated^inverted,"edge":c.edge,"bits":c.bits}),
+        ),
         Inv(child) => polarity(child, !inverted, out),
         Join(_, sub) => {
             for child in sub {
@@ -83,12 +114,7 @@ fn assemble(scan: &Scan, index: &index::Index, args: &Value) -> Result<Graph> {
                 .push(json!({"block":b.entry.name,"section":part.section,"code":"partial"}));
             continue;
         }
-        let mut rows = vec![vec![]; p.instructions.len()];
-        for (key, sites) in &p.sites {
-            for site in sites {
-                rows[site["rung"].as_u64().unwrap() as usize].push((key, site));
-            }
-        }
+        let rows = p.sites_by_instruction();
         let mut logic = BTreeMap::new();
         if let Ok(rungs) = &p.logic {
             for r in rungs {
@@ -188,20 +214,19 @@ fn assemble(scan: &Scan, index: &index::Index, args: &Value) -> Result<Graph> {
                 {
                     continue;
                 }
-                let dev = g.resolve(id, key, site, args);
                 let access = site["kind"].as_str().unwrap_or("");
-                if access.contains('R') {
-                    reads.insert((
-                        dev.clone(),
-                        if key.starts_with('Z') && site["indexed"] == true {
+                for dev in g.resolved_words(id, key, site, args) {
+                    if access.contains('R') {
+                        let kind = if key.starts_with('Z') && site["indexed"] == true {
                             "index"
                         } else {
                             "data"
-                        },
-                    ));
-                }
-                if access.contains('W') {
-                    writes.insert(dev);
+                        };
+                        reads.insert((dev.clone(), kind));
+                    }
+                    if access.contains('W') {
+                        writes.insert(dev);
+                    }
                 }
             }
             if module || serial || adp || inverter {
@@ -261,25 +286,14 @@ fn assemble(scan: &Scan, index: &index::Index, args: &Value) -> Result<Graph> {
                 g.sites[id]["contacts"] = json!(tests);
                 let mut contacts = vec![];
                 gx_author::logic_contacts(node, &mut contacts);
-                for token in contacts.iter().flat_map(|c| c.device.split_whitespace()) {
-                    if let Some(name) = canonical(token) {
-                        reads.insert((name, "condition"));
-                    } else if let Ok(Some(x)) = fx::extended(token) {
-                        if let Some(z) = x.index {
-                            reads.insert((format!("Z{z}"), "index"));
-                        }
-                        let dev = g.resolve(
-                            id,
-                            &x.at(0),
-                            &json!({"baseDevice":token,"indexed":x.index.is_some(),"kind":"R"}),
-                            args,
-                        );
-                        reads.insert((dev, "condition"));
-                        if x.digits > 0 {
-                            g.unresolved.push(
-                                json!({"location":g.sites[id],"code":"group_contact_head_only"}),
-                            );
-                        }
+                for &(key, site) in contacts.iter().flat_map(|c| &rows[c.instruction]) {
+                    let kind = if site["indexed"] == true && key.starts_with('Z') {
+                        "index"
+                    } else {
+                        "condition"
+                    };
+                    for name in g.resolved_words(id, key, site, args) {
+                        reads.insert((name, kind));
                     }
                 }
             }

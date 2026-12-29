@@ -258,6 +258,10 @@ fn rung_body(rungs: &[Value]) -> Result<(Vec<Instruction>, Vec<Value>)> {
         return Ok((vec![], vec![]));
     }
     let mut v = rung_instructions(rungs)?;
+    let validation = gx_author::validate_instructions(&v, "FX3U");
+    if validation["ok"] != true {
+        return Err(format!("动作回路校验失败 {validation}"));
+    }
     if v.pop().is_none_or(|i| i.op != "END") {
         return Err("回路编译未返回结束符".into());
     }
@@ -785,7 +789,8 @@ pub(crate) fn preview(args: &Value) -> Result<Value> {
             "conditionIl":condition,"jump":to!=from+1}));
     }
     Ok(
-        json!({"ok":true,"valid":true,"mode":"native_sfc_preview","cpu":"FX3U/FX3UC",
+        json!({"ok":true,"valid":true,"specValid":true,"mode":"native_sfc_preview","cpu":"FX3U/FX3UC",
+        "templateChecked":false,"templateReady":null,"missingBlocks":null,"nativeProcessCount":0,
         "initial":format!("S{}",layout.states[0]),"summary":{"steps":n,"transitions":layout.edges.len()},
         "diagram":diagram,"steps":steps,"preambleNotes":layout.notes.get("preamble").map(Vec::as_slice).unwrap_or_default(),
         "requiresCompile":true,"runnable":false}),
@@ -888,9 +893,61 @@ pub(crate) fn preview_id(a: &Value, source: &str) -> String {
 
 pub(crate) fn preview_write(a: &Value) -> Result<Value> {
     let Some((kind, edit)) = edit_request(a)? else {
-        return preview(a);
+        let mut result = preview(a)?;
+        let path = arg(a, "template_path")?;
+        if path.is_empty() && a.get("template_path").is_none() && a.get("source_sha256").is_none() {
+            result["nextStep"] = json!("仅核对了 spec。请提供 template_path 预检原生双块模板。");
+            return Ok(result);
+        }
+        let mut project = match Project::open(path) {
+            Ok(p) => p,
+            Err(error) => {
+                result["ok"] = false.into();
+                result["valid"] = false.into();
+                result["templateReady"] = false.into();
+                result["code"] = json!("template_unavailable");
+                result["error"] = json!(error);
+                result["nextStep"] = json!("请提供可读的 FX3U/FX3UC 双块 SFC 工程并重新预览。");
+                return Ok(result);
+            }
+        };
+        let stale = a
+            .get("source_sha256")
+            .is_some_and(|s| *s != project.fingerprint);
+        let (report, checked) = inspect_template(&mut project);
+        let ready = checked.is_ok() && !stale;
+        result["templateSha256"] = json!(project.fingerprint);
+        result["templateChecked"] = true.into();
+        result["templateReady"] = ready.into();
+        result["missingBlocks"] = report["missingBlocks"].clone();
+        result["template"] = report;
+        result["ok"] = ready.into();
+        result["valid"] = ready.into();
+        if !ready {
+            result["code"] = json!(if stale {
+                "stale_source"
+            } else {
+                "template_mismatch"
+            });
+            result["error"] = if stale {
+                json!("模板已变化，请重新读取和预览")
+            } else {
+                result["template"]["error"].clone()
+            };
+            result["nextStep"] = json!("请核对模板版本、CPU 和双块结构，然后重新预览。");
+        } else {
+            result["nextStep"] =
+                json!("另存时可将 templateSha256 传入 source_sha256。仍需原生编译和重新打开验证。");
+        }
+        return Ok(result);
     };
     let mut project = Project::open(arg(a, "template_path")?)?;
+    if a.get("source_sha256")
+        .is_some_and(|s| *s != project.fingerprint)
+    {
+        return Ok(json!({"ok":false,"valid":false,"code":"stale_source",
+            "error":"原工程已变化，请重新读取和预览","nativeProcessCount":0}));
+    }
     let sources = inspect_existing(&mut project)?;
     compiled_blocks(&mut project)?;
     let target = select_body(&sources, edit, kind, &project.encoding)?;

@@ -7,6 +7,8 @@ mod diagnostics;
 pub mod editor;
 #[path = "../../native-bridge/src/fingerprints.rs"]
 mod fingerprints;
+mod notice;
+pub use notice::take_first_run_notice;
 mod project;
 mod review;
 mod runtime;

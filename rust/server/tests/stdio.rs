@@ -1614,6 +1614,47 @@ fn both_profiles_advertise_guarded_writes_and_validate_limits() {
 }
 
 #[test]
+fn star_invitation_is_optional_localized_and_shared_between_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    for (language, profile) in [("zh-CN", Some("legacy")), ("en", None)] {
+        let home = dir.path().join(language);
+        let status = |profile, disabled| {
+            let mut client = Client::spawn(
+                profile,
+                &[
+                    ("GXWORKS2_MCP_HOME", home.to_str().unwrap()),
+                    ("GXWORKS2_DISABLE_STAR_PROMPT", disabled),
+                    ("GXWORKS2_MCP_LANG", language),
+                ],
+            );
+            client.initialize();
+            client.tool(1, "gx_workspace_status", json!({}))["firstRunNotice"].clone()
+        };
+        assert!(status(profile, "1").is_null());
+        assert!(!home.join(".star-prompted").exists());
+        let notice = status(profile, "0");
+        assert_eq!(notice["language"], language);
+        assert_eq!(notice["optional"], true);
+        assert!(notice["message"].as_str().unwrap().contains("⭐ Star"));
+        assert_eq!(
+            notice["repository"],
+            "https://github.com/Links2008/gxworks2-mcp"
+        );
+        assert!(
+            status(
+                if profile.is_none() {
+                    Some("legacy")
+                } else {
+                    None
+                },
+                "0"
+            )
+            .is_null()
+        );
+    }
+}
+
+#[test]
 fn first_run_notice_appears_once_and_safety_audit_runs_over_stdio() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");

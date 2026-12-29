@@ -9,7 +9,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const RULES_VERSION: &str = "1.0.1";
+pub(crate) const RULES_VERSION: &str = "1.1.0";
 
 /// 判断给定逻辑条件树是否在所有导通路径上都必须满足目标触点（防并联旁路绕过）。
 /// `required_negated = true` 表示必须串联常闭触点（如互锁 LDI Y1），`false` 表示常开触点（如常闭急停按钮接法 LD X0）。
@@ -34,6 +34,23 @@ fn must_hold(node: Option<&Node>, target: &str, required_negated: bool) -> bool 
                     .iter()
                     .all(|child| must_hold(Some(child), target, required_negated))
         }
+        Node::Inv(_) => false,
+    }
+}
+
+// Requiring an input to SET a latch does not release it. For RST, the
+// asserted stop alone must be sufficient, even when all other inputs vary.
+fn stop_suffices(node: &Node, stop: &str, active_low: bool) -> bool {
+    match node {
+        Node::Leaf(c) => {
+            c.edge.is_none()
+                && c.negated == active_low
+                && validate::canonical(&c.device).as_deref() == Some(stop)
+        }
+        Node::Join(true, children) => {
+            !children.is_empty() && children.iter().all(|c| stop_suffices(c, stop, active_low))
+        }
+        Node::Join(false, children) => children.iter().any(|c| stop_suffices(c, stop, active_low)),
         Node::Inv(_) => false,
     }
 }
@@ -142,6 +159,11 @@ pub fn audit(
 
     let mut blockers: Vec<Value> = Vec::new();
     let mut warnings: Vec<Value> = Vec::new();
+    if il::has_unreachable_code(program) {
+        blockers.push(json!({"code":"code_after_end","severity":"blocker",
+            "line":il::scan_program(program).len(),"message":"首个 END 后仍有指令，该部分不参与驱动和复位判断"}));
+    }
+    let program = il::scan_program(program);
 
     // Only direct OUT/SET writers have a condition tree that these rules can prove.
     let policy = json!({"mutex_pairs":mutex_pairs,"estop_devices":estop_devices,
@@ -204,11 +226,19 @@ pub fn audit(
     }
     // 1. 双字寄存器宽度混写/踩踏与物理输出位组重叠写入检查
     let mut word_overlap_issues = Vec::new();
+    let mut indexed_writes = BTreeSet::new();
     for (dev, entries) in sites {
         let writers: Vec<&Value> = entries
             .iter()
             .filter(|e| e["kind"].as_str().unwrap_or("").contains('W'))
             .collect();
+        let indexed = writers.iter().any(|e| e["indexed"] == true);
+        for writer in writers.iter().filter(|e| e["indexed"] == true) {
+            if let (Some(i), Some(base)) = (writer["rung"].as_u64(), writer["baseDevice"].as_str())
+            {
+                indexed_writes.insert((i + 1, base));
+            }
+        }
         if writers.len() <= 1 {
             continue;
         }
@@ -227,10 +257,12 @@ pub fn audit(
             }
             if widths.len() > 1 || starts.len() > 1 {
                 let issue = json!({
-                    "code": "word_width_overlap",
+                    "code": if indexed {"possible_indexed_overlap"} else {"word_width_overlap"},
                     "severity": "blocker",
                     "device": dev,
-                    "message": format!("寄存器 {dev} 存在写入范围交叠，请核对写入地址、条件和执行顺序"),
+                    "indexDependent":indexed,
+                    "message": if indexed {format!("按零偏移计算，{dev} 可能发生写入交叠，请核对运行时变址值及写入范围")}
+                        else {format!("寄存器 {dev} 存在写入范围交叠，请核对写入地址、条件和执行顺序")},
                     "writers": lines
                 });
                 word_overlap_issues.push(issue.clone());
@@ -253,16 +285,24 @@ pub fn audit(
                     })
                     .collect();
                 let issue = json!({
-                    "code": "physical_output_overlap",
+                    "code": if indexed {"possible_indexed_overlap"} else {"physical_output_overlap"},
                     "severity": "blocker",
                     "device": dev,
-                    "message": format!("物理输出 {dev} 同时被位组/数据指令与线圈写入，存在隐式覆盖风险"),
+                    "indexDependent":indexed,
+                    "message": if indexed {format!("按零偏移计算，物理输出 {dev} 可能发生交叠，请核对运行时变址值")}
+                        else {format!("物理输出 {dev} 存在多处写入，包含位组或数据指令")},
                     "writers": lines
                 });
                 word_overlap_issues.push(issue.clone());
                 blockers.push(issue);
             }
         }
+    }
+
+    if !indexed_writes.is_empty() {
+        warnings.push(json!({"code":"indexed_write_range_unverified","severity":"warning",
+            "writes":indexed_writes.iter().map(|(line,operand)|json!({"line":line,"operand":operand})).collect::<Vec<_>>(),
+            "message":"变址写入只展开零偏移候选范围，实际覆盖地址取决于运行时索引，不能据此排除交叠。"}));
     }
 
     // 2. 互斥输出对（正反转/升降/夹紧松开）互锁审计
@@ -290,12 +330,59 @@ pub fn audit(
 
     // 3. 急停/安全回路串联覆盖审计
     let mut estop_issues = Vec::new();
+    let mut latch_evidence = Vec::new();
     if !estop_devices.is_empty() {
         let targets = protected;
         // 常闭急停按钮（active_low=true）正常运行时为 1，回路须串联常开触点 LD X0（negated=false）；
         // 常开急停按钮（active_low=false）正常运行时为 0，回路须串联常闭触点 LDI X0（negated=true）。
         let required_negated = !estop_active_low;
         for target in &targets {
+            let sets: Vec<_> = rungs
+                .iter()
+                .filter(|r| r.ins.op == "SET" && rung_drives_device(r, target))
+                .collect();
+            if !sets.is_empty() {
+                let reset_lines: BTreeSet<_> = sites
+                    .get(target)
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s["kind"] == "W" && s["indexed"] != true)
+                    .filter_map(|s| s["rung"].as_u64().map(|n| n as usize))
+                    .filter(|&i| matches!(program[i].op.as_str(), "RST" | "ZRST"))
+                    .collect();
+                let resets: Vec<_> = rungs
+                    .iter()
+                    .filter(|r| reset_lines.contains(&r.steps.1))
+                    .collect();
+                let missing: Vec<_> = estop_devices
+                    .iter()
+                    .filter(|stop| {
+                        !resets.iter().any(|r| {
+                            r.node
+                                .as_ref()
+                                .is_some_and(|node| stop_suffices(node, stop, estop_active_low))
+                        })
+                    })
+                    .collect();
+                let paths = |rows: &[&Rung]| {
+                    rows.iter()
+                        .map(|r| {
+                            json!({
+                    "line":r.steps.1 + 1,"instruction":r.ins.body(),
+                    "condition":r.node.as_ref().map(|n|n.display(false))})
+                        })
+                        .collect::<Vec<_>>()
+                };
+                latch_evidence.push(json!({"device":target,"sets":paths(&sets),"resets":paths(&resets),
+                    "unprovenStops":missing,"historyVerified":false,"scope":"static_conditions_only"}));
+                if !missing.is_empty() {
+                    let issue = json!({"code":"latched_estop_reset_unproven","severity":"blocker",
+                        "device":target,"unprovenStops":missing,
+                        "message":format!("未证实急停能独立触发 {target} 的复位。请核对已置位状态下的停机路径和扫描顺序。")});
+                    estop_issues.push(issue.clone());
+                    blockers.push(issue);
+                }
+            }
             for r in rungs.iter().filter(|r| rung_drives_device(r, target)) {
                 let covered = estop_devices
                     .iter()
@@ -349,10 +436,10 @@ pub fn audit(
     let mut stl_states_with_outgoing = BTreeSet::new();
     let mut stl_states_all = BTreeSet::new();
     let mut current_stl: Vec<String> = Vec::new();
-    for (i, ins) in program.iter().enumerate() {
+    for (_, ins, follows_stl) in il::scan_steps(program) {
         match ins.op.as_str() {
             "STL" => {
-                if i == 0 || program[i - 1].op != "STL" {
+                if !follows_stl {
                     current_stl.clear();
                 }
                 if let Some(s) = ins.args.first().and_then(|v| validate::canonical(v)) {
@@ -457,6 +544,7 @@ pub fn audit(
         "policySha256":crate::handover::digest(policy.to_string().as_bytes()),
         "commentsSha256":crate::handover::digest(serde_json::to_string(comments).unwrap().as_bytes()),
         "coverage":{"requested":requested,"matchedLines":matched,"unresolved":unresolved,
+          "latchedOutputs":latch_evidence,"indexedWriteRangesVerified":indexed_writes.is_empty(),
           "mutexConfigured":!mutex_pairs.is_empty(),"estopConfigured":!estop_devices.is_empty()},
         "riskLevel": risk_level,
         "blockerCount": blockers.len(),
@@ -491,6 +579,34 @@ mod tests {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         audit("demo", "FX3U", &p, &rs, &sites, &map, &args).unwrap()
+    }
+
+    #[test]
+    fn unreachable_reset_cannot_clear_a_latch_in_an_imported_project() {
+        let report = run_audit("LD X0\nSET Y0\nEND\nLD X1\nRST Y0\nEND", &[], json!({}));
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["checks"]["unresetLatches"], 1);
+        assert!(report["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["code"] == "code_after_end"));
+    }
+
+    #[test]
+    fn each_stop_must_independently_release_a_latched_output() {
+        for (input, want) in [("LD X7\nAND X6", false), ("LD X7\nOR X6", true)] {
+            let report = run_audit(
+                &format!("LD X0\nANI X7\nANI X6\nSET Y0\n{input}\nRST Y0\nEND"),
+                &[],
+                json!({"critical_outputs":["Y0"],"estop_devices":["X7","X6"],"estop_active_low":false}),
+            );
+            assert_eq!(report["passed"], want, "{report}");
+            assert_eq!(
+                report["coverage"]["latchedOutputs"][0]["historyVerified"],
+                false
+            );
+        }
     }
 
     #[test]

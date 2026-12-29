@@ -48,6 +48,37 @@ impl Ins {
     pub fn coil(&self) -> bool {
         self.op.starts_with("OUT") || matches!(self.op.as_str(), "SET" | "RST" | "PLS" | "PLF")
     }
+
+    pub fn is_nop(&self) -> bool {
+        matches!(self.op.as_str(), "NOP" | "NOPLF") && self.args.is_empty()
+    }
+}
+
+/// The source is retained verbatim for review, but no instruction after END
+/// participates in a scan. FEND is a distinct subprogram boundary.
+pub fn scan_program(p: &[Ins]) -> &[Ins] {
+    p.iter().position(|i| i.op == "END").map_or(p, |i| &p[..=i])
+}
+
+pub fn has_unreachable_code(p: &[Ins]) -> bool {
+    p[scan_program(p).len()..].iter().any(|i| !i.is_nop())
+}
+
+/// (Source offset, instruction, immediately follows a logical STL.)
+/// Never renumber a source site when ignoring padding.
+pub(crate) fn scan_steps(p: &[Ins]) -> impl Iterator<Item = (usize, &Ins, bool)> {
+    let mut previous_stl = false;
+    scan_program(p)
+        .iter()
+        .enumerate()
+        .filter(|(_, ins)| !ins.is_nop())
+        .map(move |(i, ins)| {
+            (
+                i,
+                ins,
+                std::mem::replace(&mut previous_stl, ins.op == "STL"),
+            )
+        })
 }
 pub fn contact(op: &str) -> Option<(&str, &str)> {
     for base in ["ANDD", "LDD", "ORD", "AND", "LD", "OR"] {
@@ -211,6 +242,35 @@ pub fn action(op: &str) -> Option<(usize, usize, usize)> {
         _ => return None,
     })
 }
+// FX programming manual JY997D16601, section 7.2. A preset has a
+// narrower device set than an arithmetic operand (decimal K, D or R).
+pub(crate) fn out_preset(value: &str, wide: bool) -> Res<String> {
+    let preset = value.trim().to_ascii_uppercase();
+    let valid = if let Some(k) = preset.strip_prefix('K') {
+        k.parse::<i32>()
+            .is_ok_and(|n| wide || (1..=32767).contains(&n))
+    } else if let Some(indexed) = crate::fx::extended(&preset)? {
+        indexed.prefix == 'D'
+    } else if let Some((f, n, None)) = crate::validate::address(&preset) {
+        let end = match f.as_str() {
+            "D" if n < 8000 => 8000,
+            "D" => 8512,
+            "R" => 32768,
+            _ => 0,
+        };
+        n.checked_add(if wide { 2 } else { 1 })
+            .is_some_and(|last| last <= end)
+    } else {
+        false
+    };
+    if !valid {
+        return Err(format!(
+            "无效的定时器或计数器设定值 {preset}，请检查 K 常数或 D/R 寄存器范围"
+        ));
+    }
+    Ok(preset)
+}
+
 fn operand(v: &Value, bits: usize) -> Res<String> {
     let s = v
         .as_str()
@@ -392,7 +452,10 @@ pub fn compile(rungs: &[Value]) -> Res<Vec<Ins>> {
                     return Err("invalid timer/counter preset".into());
                 }
                 let wide = family == "CN" && (200..=255).contains(&n);
-                a.push(operand(pre, if wide { 32 } else { 16 })?)
+                a.push(out_preset(
+                    pre.as_str().ok_or("invalid timer/counter preset")?,
+                    wide,
+                )?)
             }
             a
         };

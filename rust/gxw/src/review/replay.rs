@@ -315,8 +315,26 @@ pub(super) fn analyze(scan: &mut Scan, args: &Value, chart: bool) -> Result<Valu
                     && point_for(key, q)?.1
                 {
                     pulses += 1;
+                    let mut reasons = vec![];
+                    if compressed {
+                        reasons.push("change_only");
+                    } else if unknown {
+                        reasons.push("insufficient_data");
+                    }
+                    if slow {
+                        reasons.push("slow_sampling");
+                    }
+                    if source_truncated {
+                        reasons.push("source_truncated");
+                    }
+                    if gap(i) || gap(i + 1) || sample_gap_warning {
+                        reasons.push("sample_gap");
+                    }
+                    if tied(i - 1) || tied(i) || tied(i + 1) {
+                        reasons.push("timestamp_tie");
+                    }
                     brief.push(json!({"device":key,"observedValue":now,"windowMs":[rows[i-1].at,rows[i+1].at],
-                        "uncertain":gap(i)||gap(i+1)||tied(i-1)||tied(i)||tied(i+1)||compressed}));
+                        "uncertain":!reasons.is_empty(),"uncertaintyReasons":reasons,"durationVerified":false}));
                 }
             }
         }

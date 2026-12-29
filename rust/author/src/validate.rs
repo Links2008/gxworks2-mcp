@@ -75,6 +75,22 @@ pub fn address(s: &str) -> Option<(String, u64, Option<String>)> {
         a.get(3).map(|m| m.as_str().to_uppercase()),
     ))
 }
+pub(crate) fn table_address(s: &str, cpu: &str) -> Option<String> {
+    let key = canonical(s)?;
+    if key.starts_with(['X', 'Y']) {
+        let profile = family(cpu)?;
+        let radix = if matches!(profile, "FX2N" | "FX3G" | "FX3U") {
+            8
+        } else {
+            16
+        };
+        let number = u64::from_str_radix(&key[1..], radix).ok()?;
+        if number >= limit(profile, &key[..1])? {
+            return None;
+        }
+    }
+    Some(key)
+}
 pub fn canonical(s: &str) -> Option<String> {
     let (f, n, bit) = address(s)?;
     let idx = if matches!(
@@ -100,6 +116,46 @@ fn issue(
 ) {
     issues.push(json!({"severity":sev,"code":code,"message":msg.into(),"line":line,"step":null,"device":dev}))
 }
+/// Source IL and structured rungs use the same FX3U output contract.
+pub(crate) fn check_fx_out(ins: &Ins) -> crate::Res<()> {
+    let target = ins.args.first().ok_or("OUT 缺少目标")?.to_ascii_uppercase();
+    let invalid = || format!("OUT 的目标或操作数数量无效：{}", ins.body());
+    let (family, n, bit) = if let Some(x) = crate::fx::extended(&target)? {
+        match (x.prefix, x.digits) {
+            ('T', 0) => ("TN".into(), x.number as u64, None),
+            ('C', 0) if x.number < 200 => ("CN".into(), x.number as u64, None),
+            _ => return Err(invalid()),
+        }
+    } else {
+        address(&target).ok_or_else(invalid)?
+    };
+    if bit.is_some() {
+        if family == "D" {
+            return Err(format!(
+                "当前原生写入尚未验证 D 寄存器位线圈的编码：{target}"
+            ));
+        }
+        return Err(invalid());
+    }
+    match family.as_str() {
+        "Y" if u64::from_str_radix(&target[1..], 8).is_ok_and(|v| v < 256) => {}
+        "M" if n < 7680 || (8000..=8511).contains(&n) => {}
+        "S" if n < 4096 => {}
+        "TN" | "CN" if n < if family == "TN" { 512 } else { 256 } => {
+            if ins.args.len() != 2 {
+                return Err(format!("OUT {target} 需要一个定时器或计数器设定值"));
+            }
+            crate::il::out_preset(&ins.args[1], family == "CN" && n >= 200)?;
+            return Ok(());
+        }
+        _ => return Err(invalid()),
+    }
+    if ins.args.len() != 1 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub fn validate(p: &[Ins], cpu: &str) -> Value {
     let mut v = Vec::new();
     let ends: Vec<_> = p
@@ -129,7 +185,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
     } else if ends.len() > 1 {
         issue(
             &mut v,
-            "warning",
+            "error",
             "MULTIPLE_END",
             format!(
                 "program contains {} END instructions; the first one ends the scan",
@@ -138,10 +194,10 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
             None,
             None,
         )
-    } else if ends[0] != p.len() {
+    } else if crate::has_unreachable_code(p) {
         issue(
             &mut v,
-            "warning",
+            "error",
             "CODE_AFTER_END",
             format!(
                 "{} instruction(s) follow END and never execute; move them before END",
@@ -165,11 +221,20 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
     let fx = cpu.to_ascii_uppercase().starts_with("FX");
     let mut steps = HashSet::new();
     let mut timers: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
-    for (i, ins) in p.iter().enumerate() {
+    for (i, ins, follows_stl) in crate::il::scan_steps(p) {
         let line = Some(i + 1);
+        if matches!(ins.op.as_str(), "NOP" | "NOPLF" | "END") && !ins.args.is_empty() {
+            issue(
+                &mut v,
+                "error",
+                "UNEXPECTED_OPERAND",
+                format!("{} 不接受操作数", ins.op),
+                line,
+                None,
+            );
+        }
         if fx
-            && i > 0
-            && p[i - 1].op == "STL"
+            && follows_stl
             && crate::il::contact(&ins.op).is_some_and(|(op, _)| !op.starts_with("LD"))
         {
             issue(
@@ -254,7 +319,7 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                         Some(step),
                     );
                 }
-                if i == 0 || p[i - 1].op != "STL" {
+                if !follows_stl {
                     active.clear();
                 }
                 if active.len() >= 8 {
@@ -305,6 +370,18 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                 active.clear();
             }
             _ => {}
+        }
+        if profile == Some("FX3U") && ins.op == "OUT" {
+            if let Err(reason) = check_fx_out(ins) {
+                issue(
+                    &mut v,
+                    "error",
+                    "INVALID_OUT",
+                    reason,
+                    line,
+                    ins.args.first().map(String::as_str),
+                );
+            }
         }
         if ins.coil() && !ins.args.is_empty() {
             let d = canonical(&ins.args[0]).unwrap_or_else(|| ins.args[0].to_uppercase());
@@ -381,6 +458,28 @@ pub fn validate(p: &[Ins], cpu: &str) -> Value {
                 f => f,
             };
             if matches!(profile, "FX2N" | "FX3G" | "FX3U") {
+                if f == "D" {
+                    let width = crate::fx::operand_width(ins, slot, f)
+                        * crate::fx::transfer_count(ins, slot).unwrap_or(1);
+                    let end = if n < 8000 {
+                        8000
+                    } else if profile == "FX2N" {
+                        8256
+                    } else {
+                        8512
+                    };
+                    if width > 1 && n.checked_add(width as u64).is_none_or(|v| v > end) {
+                        issue(
+                            &mut v,
+                            "error",
+                            "D_REGISTER_BANK_CROSSING",
+                            format!("{a} 起连续 {width} 个字超出同一 D 寄存器区"),
+                            line,
+                            Some(a),
+                        );
+                        continue;
+                    }
+                }
                 if matches!(f, "X" | "Y") {
                     let Ok(ix) = u64::from_str_radix(&a[1..], 8) else {
                         issue(

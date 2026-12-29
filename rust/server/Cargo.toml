@@ -1,6 +1,6 @@
 [package]
 name = "gxworks2-mcp"
-version = "1.8.0"
+version = "1.8.1"
 edition = "2024"
 publish = false
 
@@ -19,6 +19,7 @@ gx-native-host = { path = "../native-host" }
 gx-desktop = { path = "../desktop" }
 gx-simulator = { path = "../simulator" }
 tempfile = "3"
+toml_edit = { version = "0.25.22", default-features = false, features = ["parse"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

@@ -105,6 +105,10 @@ fn check_reply(p: &[u8], tx: &[u8]) -> Option<&'static str> {
         if p.len() != size + 3 || p[2] as usize != size {
             return Some("response_byte_count");
         }
+        // FC01/02 pack the first point in the least significant bit.
+        if p[1] <= 2 && !n.is_multiple_of(8) && p[size + 2] >> (n % 8) != 0 {
+            return Some("response_padding");
+        }
     } else if p != &tx[..6] {
         return Some("echo_mismatch");
     }
@@ -425,6 +429,22 @@ pub(super) fn run(scan: &mut Scan, args: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bit_reads_require_zero_padding_only_in_the_final_byte() {
+        for fc in [1, 2] {
+            for count in [1u8, 7, 8, 9, 15, 16] {
+                let tx = [2, fc, 0, 0, 0, count];
+                let size = count.div_ceil(8);
+                let mut rx = vec![2, fc, size];
+                rx.resize(3 + size as usize, 0xff);
+                if !count.is_multiple_of(8) {
+                    assert_eq!(check_reply(&rx, &tx), Some("response_padding"));
+                    *rx.last_mut().unwrap() = (1 << (count % 8)) - 1;
+                }
+                assert_eq!(check_reply(&rx, &tx), None);
+            }
+        }
+    }
     #[test]
     fn known_rtu() {
         assert_eq!(checksum(&[1, 3, 0, 0, 0, 10]).to_le_bytes(), [0xc5, 0xcd]);

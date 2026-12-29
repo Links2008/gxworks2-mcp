@@ -1,3 +1,22 @@
+# GX Works2 MCP · Windows x64
+
+保持四个 EXE 在同一目录。首次使用请在解压目录运行以下命令，确认版本与 `L`、`S2`、`S6`、`S6B` 四项离线检查结果。将 `gxworks2-mcp.exe` 的绝对路径配置为 MCP 客户端的启动命令，重连后用 `gx_workspace_status` 核对实际版本和工具档位。
+
+```powershell
+.\gxworks2-mcp.exe --version
+.\gxworks2-mcp.exe compat-test --offline
+```
+
+[安装指南](https://github.com/Links2008/gxworks2-mcp/blob/main/docs/install.md) · [工具和支持范围](https://github.com/Links2008/gxworks2-mcp#readme) · [English](https://github.com/Links2008/gxworks2-mcp/blob/main/README.en.md)
+
+如果它帮你省下了查梯形图或排故的时间，欢迎到 [GitHub 项目主页](https://github.com/Links2008/gxworks2-mcp) 点一下右上角的 **⭐ Star**。谢谢你的支持！
+
+## v1.8.1 审查提示
+
+- `NOP` 不再切断回路。首个 `END` 后的指令不会计入复位和驱动分析。修正非法 `OUT` 操作数、缺少的预设值以及跨 D 区的数据访问后再生成工程。
+- 双字比较、乘除结果和位组写入按地址范围展开。变址写入需结合 Z 寄存器的实际值复核。`coverage.latchedOutputs` 列出受控锁存输出的置位和复位条件，不能据此认定实体停机已验证。
+- SFC 预览检查 `specValid`、`templateChecked` 和 `templateReady`。回放中的单帧事件可查看 `uncertaintyReasons`。仅改设备注释的差异见 `deviceCommentChanges`。
+
 ## 让一次扫描的脉冲可复查
 
 普通录波按单调时钟定期取值，超时跳过过期时隙。Q 使用 GX 自带的后台监视缓存，同一批按正反顺序读两份，并检查常开和常闭标志。两份不一致时丢弃该帧，向同一虚拟 CPU 直接重读整批，次数见 `timing.monitorRechecks`。`baselineReady=true` 表示已有首帧，可开始施加测试输入。`timing.baselineSetupMs` 单列启动时间。请同时看 `maxSampleGapMs`、`timing.skippedSlots` 和计数模式的 `edgeCounts.sameScanPolls`。调小 `sample_ms` 不保证每帧来自一次新扫描。
@@ -9,7 +28,7 @@
 
 ## 型号支持
 
-[中英文能力矩阵与调用说明](../README.md) 区分请求名、工程类型和运行证据。FX2N/FX2NC 与 FX3G 系列保留原生工程分组。Q03UDV、Q04UDV、Q06UDV、Q13UDV、Q26UDV 分别嵌入本机新建的空白工程，单独编码 Q 操作码及十六进制 X/Y。新增机型仅在已验证的直接编译后端生成编译副本。QnX 的 builtin 后端使用随附的 32 位 EZSocketPc 仿真组件，限定已核验的本机引擎、监听端口、安装及 CPU。核对参数和 MAIN 传送后，用 gx_simulator_status 读回状态。gx_simulator_inputs 需当前 pid 和确认，仅允许 X/M 位及 D 字。复测与录波详见主 README。
+[中英文能力矩阵与调用说明](https://github.com/Links2008/gxworks2-mcp#readme) 区分请求名、工程类型和运行证据。FX2N/FX2NC 与 FX3G 系列保留原生工程分组。Q03UDV、Q04UDV、Q06UDV、Q13UDV、Q26UDV 分别嵌入本机新建的空白工程，单独编码 Q 操作码及十六进制 X/Y。新增机型仅在已验证的直接编译后端生成编译副本。QnX 的 builtin 后端使用随附的 32 位 EZSocketPc 仿真组件，限定已核验的本机引擎、监听端口、安装及 CPU。核对参数和 MAIN 传送后，用 gx_simulator_status 读回状态。gx_simulator_inputs 需当前 pid 和确认，仅允许 X/M 位及 D 字。复测与录波详见主 README。
 
 ## AI 判读规则
 
@@ -33,12 +52,12 @@
 
 ## 仿真与调试
 
-当前支持 GX Simulator2 内置 FX 虚拟 CPU。先核对目标窗口、工程版本和操作授权，再从 `gx_simulator_status` 取正在运行的 `pid`。以下四个工具在 core 和 legacy 都可用。只在单独仿真副本上测试，保留原工程。用绝对路径设置 `GXWORKS2_EVIDENCE_DIR` 以保存录波和版本证据。
+GX Simulator2 支持下述 FX 和 Q 虚拟 CPU。先核对目标窗口、工程版本和操作授权，再从 `gx_simulator_status` 取正在运行的 `pid`。以下四个工具在 core 和 legacy 都可用。只在单独仿真副本上测试，保留原工程。用绝对路径设置 `GXWORKS2_EVIDENCE_DIR` 以保存录波和版本证据。
 
 1. **自动复测**　`gx_retest_run` 传 `path`、`baseline_path`，可指定同名块 `program` 和 `outputs`。默认按基线生成受影响 Y 的稳态真值表。`expect_from=current` 用于检查现版是否符合其自身逻辑，无法证明改动符合工艺。先检查 `steps`、`skipped` 和 `coveredOutputs`，执行时保留预览参数，增加 `preview_id`、`pid` 和 `confirm=true`。只支持可推导的组合逻辑与部分非保持定时器，最多 6 个独立 X、64 组、60 秒等待预算。失败即停，检查 `passed`、`untestedSteps` 和 `simulation.inputsRestored`。异常中断后复核输入。虚拟 CPU 的内部状态可能已改变。
 2. **触发录波**　`gx_fault_capture` 传 `action=arm`、`path`、`pid`、`devices` 和 `trigger`，例如 `{"device":"Y0","op":"falling"}`。比较触发另传 `value`。触发地址须在列表中。可设 `pre_samples`、`post_samples`、`sample_ms` 和 `timeout_ms`，默认等待 60 秒，上限 1 小时。用同一进程的 `action=status` 或 `stop` 配合 `job_id`。每进程一次只保留一项，开始新任务前取回结果。检查 `recording.windowComplete`、`maxSampleGapMs` 和 `persisted`。把 `recording` 或已归档的 `recordingId` 传给 `gx_fault_replay` 的 `recording` 或 `recording_id`。采样无法排除短脉冲。
 3. **SFC 卡步**　`gx_sfc_stall` 传 `path`，可指定 `block`。提供 `snapshot` 离线分析，或提供 `pid` 和 `observe_ms` 观察虚拟 CPU。例行扫描块不作为顺控步。查看活动步、目标步以及 `transitions[].condition.unmet`。同一活动步在观察窗口的各次采样都被阻断时标记 `suspectedStall`，是否超时要核对工艺。拓扑未核验时不推断。
-4. **运行版本**　`gx_runtime_check` 的 `action=preview` 需要原始 `path`、新的绝对 `artifact_path` 和 `marker_start`。仅适用于支持的 FX3U/FX3UC 单 MAIN 梯形图。确认连续 9 个普通 D 字无内部或外部占用后，用相同参数传 `action=build`、`preview_id`、`source_sha256` 和 `confirm=true`。仿真副本在 END 前增加 8 个版本字和 1 个运行计数器，禁止下载到现场设备。把该副本加载至模拟器并 RUN。用原文件 `path`、`action=check`、`build_id` 和 `pid` 核对。复测预览及执行均传 `build_id`，即可在运行前后检查。未传时保留 `programMatchVerified=false`。标记匹配基于构建记录、文件指纹和实读数据，不能排除保留标记的在线修改。`binaryReadbackVerified=false` 表示没有逐字读回 CPU 程序。
+4. **运行版本**　`gx_runtime_check` 的 `action=preview` 需要原始 `path`、新的绝对 `artifact_path` 和 `marker_start`。适用于可完整解码且符合指令限制的 FX 或 Q 单 MAIN 梯形图。确认连续 9 个普通 D 字无内部或外部占用后，用相同参数传 `action=build`、`preview_id`、`source_sha256` 和 `confirm=true`。仿真副本在 END 前增加 8 个版本字和 1 个运行计数器，禁止下载到现场设备。把该副本加载至模拟器并 RUN。用原文件 `path`、`action=check`、`build_id` 和 `pid` 核对。复测预览及执行均传 `build_id`，即可在运行前后检查。未传时保留 `programMatchVerified=false`。标记匹配基于构建记录、文件指纹和实读数据，不能排除保留标记的在线修改。`binaryReadbackVerified=false` 表示没有逐字读回 CPU 程序。
 
 ## 维护与交接
 
@@ -47,7 +66,7 @@
 
 两个档位均可直接传本地 GXW 的 path。新增工具不修改工程，不向 PLC、串口或模拟器发命令。
 
-- gx_retest_plan 传 baseline_path 和当前 path。多个程序时指定同名 program。可附 io_csv。检查 cases、affectedOutputs、analysisComplete 及 currentEvidenceIds。每项均为 not_run。仅分析选定且完整可读的 FX3U/FX3UC 块。用 baseline_sha256 与 source_sha256 固定前后版本。
+- gx_retest_plan 传 baseline_path 和当前 path。多个程序时指定同名 program。可附 io_csv。检查 cases、affectedOutputs、analysisComplete 及 currentEvidenceIds。每项均为 not_run。只分析受支持的 FX 或 Q 工程中可完整解码的选定块。用 baseline_sha256 与 source_sha256 固定前后版本。
 - gx_fault_replay 传 device、expected 和采样 CSV 文本 csv，或将 gx_simulator_verify 的返回对象放到 recording。CSV 首列 atMs 或 time_ms，其余列为地址，单元格留空表示缺值。最多 4096 帧和 256 点。frame 从 0 起。max_gap_ms 是用户指定的最大采样间隔。相同时间戳不能确定先后。仿真 timeline 仅列变化，帧间隔不能用作采样间隔。
 - 需要持久化时序时，另传 archive=true 和当前 source_sha256。使用绝对路径 GXWORKS2_EVIDENCE_DIR，含元数据的单条记录上限 2 MiB。重连后把 recordingId 作为 recording_id 传回。也可读取同一文件和块的已持久化 simulator_verify 归档 ID。导入记录无法证明真实设备当时的程序版本。
 - gx_project_context 默认 load。首次 save 提供 source_sha256、notes、pending、watch 和可选 evidence_ids。更新时一并传入上次的 revision 和全部要保留的内容。记录按规范路径分隔，保存在 MCP 工作区的 project-context-v1 子目录，默认工作区为用户目录下的 .gxworks2-mcp，可用 GXWORKS2_MCP_HOME 指定。文件版本不同时隔离历史备注，复核后再保存。历史内容不授予操作权限。
@@ -75,7 +94,7 @@
 - 默认仅保留会话中最近 32 条记录。设置 `GXWORKS2_EVIDENCE_DIR` 为本地专用绝对目录后，可跨会话按 archiveEvidenceId 恢复同一路径、源文件、块、CPU 和版本的记录。保管好该目录，记录可能包含工程逻辑与注释，按需清理。单条上限 2 MiB，单包展开总量上限 16 MiB。内容摘要不提供独立签名。
 - 核心档 gx_simulator_verify 可传 path 和 program 关联文件与测试场景。关联不证明模拟器已经装入该文件。programMatchVerified 仍为 false。
 
-# GX Works2 MCP for Windows · Rust
+## 历史版本说明
 
 ## 0.2.0-beta.3 · 本机兼容性验证（预发布）
 

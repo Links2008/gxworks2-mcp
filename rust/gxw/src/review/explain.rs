@@ -74,6 +74,7 @@ pub(super) fn run(scan: &mut Scan, args: &Value) -> Result<Value> {
                 continue;
             }
         };
+        let sites = p.sites_by_instruction();
         for rung in logic {
             let i = rung.steps.1;
             if i >= p.instructions.len() || !rung.ins.coil() {
@@ -88,8 +89,17 @@ pub(super) fn run(scan: &mut Scan, args: &Value) -> Result<Value> {
             }
             let deps: BTreeSet<_> = operands
                 .iter()
-                .flat_map(|c| c.device.split_whitespace())
-                .filter_map(canonical_device)
+                .flat_map(|c| &sites[c.instruction])
+                .map(|(key, site)| {
+                    if site["indexed"] == true && !key.starts_with('Z') {
+                        if let Some((_, z)) =
+                            site["baseDevice"].as_str().and_then(|s| s.rsplit_once('Z'))
+                        {
+                            return format!("{key}Z{z}");
+                        }
+                    }
+                    (*key).clone()
+                })
                 .collect();
             for dep in &deps {
                 downstream

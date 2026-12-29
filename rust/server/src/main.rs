@@ -6,6 +6,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, service::RequestCon
 use serde_json::{Value, json};
 
 mod catalog;
+mod codex_config;
 mod core;
 mod schema;
 mod sse;
@@ -97,6 +98,11 @@ impl ServerHandler for Server {
             }
         };
         if request.name == "gx_workspace_status" && value.is_object() {
+            if value["ok"] != false
+                && let Some(notice) = gx_native_host::take_first_run_notice()
+            {
+                value["firstRunNotice"] = notice;
+            }
             value["serverVersion"] = json!(env!("CARGO_PKG_VERSION"));
             value["toolProfile"] = json!(if profile.core() { "core" } else { "legacy" });
             value["toolCount"] = json!(self.tools.len());
@@ -128,6 +134,13 @@ impl ServerHandler for Server {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
+            "--codex-config-plan" => {
+                println!(
+                    "{}",
+                    codex_config::run(&std::env::args().skip(2).collect::<Vec<_>>())
+                );
+                return Ok(());
+            }
             "--version" | "-V" => {
                 println!("gxworks2-mcp {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());

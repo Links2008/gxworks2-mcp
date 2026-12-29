@@ -8,13 +8,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 pub type Sites = BTreeMap<String, Vec<Value>>;
 fn role(p: &[Ins], device: &str) -> (&'static str, usize) {
+    let p = il::scan_program(p);
     let fx = p.iter().any(|x| x.op == "STL");
     let mut state: Vec<&str> = vec![];
     let mut writers = vec![];
-    for (i, x) in p.iter().enumerate() {
+    for (_, x, follows_stl) in il::scan_steps(p) {
         match x.op.as_str() {
             "STL" => {
-                if i == 0 || p[i - 1].op != "STL" {
+                if !follows_stl {
                     state.clear();
                 }
                 if state.len() < 8 {
@@ -210,6 +211,10 @@ struct Model {
 }
 fn model(p: &[Ins], cpu: &str) -> Res<Model> {
     let mut m = Model::default();
+    if crate::has_unreachable_code(p) {
+        m.unsupported.insert("CODE_AFTER_END".into());
+    }
+    let p = crate::scan_program(p);
     for (d, entries) in usage(p, false, cpu)? {
         for s in entries {
             let i = s["rung"].as_u64().unwrap() as usize;
@@ -222,19 +227,7 @@ fn model(p: &[Ins], cpu: &str) -> Res<Model> {
             }
         }
     }
-    let mut contact_reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (i, x) in p.iter().enumerate() {
-        if let Some((_, suffix)) = il::contact(&x.op) {
-            let key = if suffix.contains(['<', '>', '=']) {
-                format!("{} {suffix} {}", x.args[0], x.args[1])
-            } else {
-                x.args[0].clone()
-            };
-            contact_reads
-                .entry(key)
-                .or_default()
-                .extend(m.read.get(&i).into_iter().flatten().cloned());
-        }
+    for x in p {
         let base = crate::fx::base(&x.op);
         if il::contact(&x.op).is_none()
             && !x.coil()
@@ -288,7 +281,7 @@ fn model(p: &[Ins], cpu: &str) -> Res<Model> {
                 .map(|n| n.display(false))
                 .unwrap_or("None".into());
             for c in &leaves {
-                if let Some(reads) = contact_reads.get(&c.device) {
+                if let Some(reads) = m.read.get(&c.instruction) {
                     dep.extend(reads.iter().cloned())
                 } else if let Some(k) = validate::canonical(&c.device) {
                     dep.insert(k);
@@ -348,6 +341,22 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
         return Err("每版程序最多8192条指令".into());
     }
     let (old, new) = (model(&p, &a_cpu)?, model(&q, &b_cpu)?);
+    let (old_notes, new_notes) = (ws.comments(before)?, ws.comments(after)?);
+    let mut comment_count = 0;
+    let mut comment_changes = vec![];
+    for device in old_notes
+        .keys()
+        .chain(new_notes.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let (from, to) = (old_notes.get(device), new_notes.get(device));
+        if from != to {
+            comment_count += 1;
+            if comment_changes.len() < limit {
+                comment_changes.push(json!({"device":device, "before":from, "after":to}));
+            }
+        }
+    }
     let d = crate::diff(&p, &q);
     let all: BTreeSet<_> = old.sig.keys().chain(new.sig.keys()).cloned().collect();
     let mut seeds: BTreeSet<_> = all
@@ -545,6 +554,18 @@ pub fn impact(ws: &Workspace, a: &Value) -> Res<Value> {
     v.as_object_mut()
         .unwrap()
         .extend(src.as_object().unwrap().clone());
+    v["deviceCommentChangeCount"] = json!(comment_count);
+    v["deviceCommentChangesTruncated"] = json!(comment_count > comment_changes.len());
+    v["deviceCommentChanges"] = json!(comment_changes);
+    v["beforeCommentsSha256"] = json!(crate::handover::digest(
+        &serde_json::to_vec(&old_notes).unwrap()
+    ));
+    v["afterCommentsSha256"] = json!(crate::handover::digest(
+        &serde_json::to_vec(&new_notes).unwrap()
+    ));
+    if comment_count > 0 && v["codeChanged"] == false {
+        v["commentsOnly"] = true.into();
+    }
     let indexed = old.indexed.union(&new.indexed).collect::<Vec<_>>();
     if !indexed.is_empty() {
         v["indexedReferences"] = json!(indexed);

@@ -21,6 +21,7 @@ pub use handover::EvidenceStore;
 pub use il::compile as rung_instructions;
 pub use il::parse as parse_il;
 pub use il::parse_line as parse_instruction;
+pub use il::{has_unreachable_code, scan_program};
 pub use logic::{build as build_logic, leaves as logic_contacts, Node as LogicNode, Rung};
 pub use validate::canonical as canonical_device;
 pub fn reference_direction_known(op: &str) -> bool {
@@ -108,6 +109,9 @@ pub fn native_fx_group(cpu: &str) -> Option<&'static str> {
 pub fn check_native_subset(program: &[Instruction], cpu: &str) -> Res<()> {
     let group = native_ladder_group(cpu).ok_or("未支持的原生梯形图型号")?;
     if group == "FX3U/FX3UC" {
+        for ins in program.iter().filter(|i| i.op == "OUT") {
+            validate::check_fx_out(ins)?;
+        }
         return Ok(());
     }
     let q = group.starts_with('Q');
@@ -253,12 +257,14 @@ pub fn ladder_preview(program: &[Instruction], start: usize, limit: usize) -> Re
         "maxSeriesContacts":contacts.iter().copied().max().unwrap_or(0),
         "longRungs":contacts.iter().filter(|&&count| count > 4).count()},
         "range":[start, end],"nextStart":(end < total).then_some(end),"rungs":page,"diagram":diagram});
+    let program = scan_program(program);
     if program.iter().any(|i| i.op == "STL") {
         let mut joins = Vec::new();
-        for (line, ins) in program.iter().enumerate() {
-            if ins.op == "STL" && (line == 0 || program[line - 1].op != "STL") {
+        for (line, ins, follows_stl) in il::scan_steps(program) {
+            if ins.op == "STL" && !follows_stl {
                 let states: Vec<_> = program[line..]
                     .iter()
+                    .filter(|x| !x.is_nop())
                     .take_while(|x| x.op == "STL")
                     .filter_map(|x| x.args.first())
                     .collect();
@@ -716,11 +722,8 @@ impl Workspace {
         }
     }
 }
-fn action_info(op: &str) -> (&str, Option<(usize, usize, usize)>) {
-    let base = fx::base(op);
-    (base, il::action(base))
-}
 pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<Value>>> {
+    let p = scan_program(p);
     let family = validate::family(cpu);
     let octal_io = matches!(family, Some("FX2N" | "FX3G" | "FX3U"));
     let mut budget = 32768usize;
@@ -771,14 +774,9 @@ pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<
                 continue;
             }
         }
-        let block_count = fx::block_count(item);
         for (j, op) in item.args.iter().enumerate() {
             let kind = direction(base, j, item.args.len());
-            let transfer = matches!(
-                (base, j),
-                ("BMOV", 0 | 1) | ("FMOV" | "DFMOV", 1) | ("FROM" | "TO" | "DFROM" | "DTO", 2)
-            );
-            let count = block_count.filter(|_| transfer);
+            let count = fx::transfer_count(item, j);
             let repeat = count.unwrap_or(1);
             if let Ok(Some(x)) = fx::extended(op) {
                 if let Some(index) = x.index {
@@ -793,11 +791,7 @@ pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<
                     )?;
                 }
                 let size = if x.digits == 0 {
-                    if fx::wide(base, j) {
-                        2
-                    } else {
-                        1
-                    }
+                    fx::operand_width(item, j, &x.prefix.to_string())
                 } else {
                     x.digits * 4
                 };
@@ -807,8 +801,16 @@ pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<
                 if width > available && x.index.is_none() {
                     return Err("位组范围越界".into());
                 }
-                let width = width.min(available);
-                for offset in 0..width {
+                let retained = width.min(available);
+                let omitted = width - retained;
+                // Preserve the complete operand span for runtime index assumptions.
+                // Do not create phantom references to the special D bank.
+                if omitted > 0 && x.prefix == 'D' {
+                    budget = budget
+                        .checked_sub(omitted)
+                        .ok_or("区间交叉引用超过 32768 条，请分段分析")?;
+                }
+                for offset in 0..retained {
                     let name = x.at(offset);
                     expanded(
                         &mut budget,
@@ -819,6 +821,14 @@ pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<
                         x.digits > 0,
                         x.index.is_some(),
                     )?;
+                    if offset == 0 && omitted > 0 && x.prefix == 'D' {
+                        let head = sites
+                            .get_mut(&x.at(0))
+                            .and_then(|v| v.last_mut())
+                            .ok_or("变址首地址缺失")?;
+                        head["indexedWordCount"] = json!(width);
+                        head["omittedWordsAtZero"] = json!(omitted);
+                    }
                 }
                 continue;
             }
@@ -845,8 +855,11 @@ pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<
                         continue;
                     }
                 }
+                let width = validate::address(op)
+                    .map(|(f, _, _)| fx::operand_width(item, j, &f))
+                    .unwrap_or(1);
                 if let Some(n) = count {
-                    let amount = n * if fx::wide(base, j) { 2 } else { 1 };
+                    let amount = n * width;
                     for off in 0..amount {
                         expanded(
                             &mut budget,
@@ -866,26 +879,6 @@ pub fn usage(p: &[il::Ins], basic: bool, cpu: &str) -> Res<BTreeMap<String, Vec<
                         .or_default()
                         .push(json!({"index":i,"mnemonic":item.op,"instruction":item.body()}))
                 } else {
-                    let (base, meta) = action_info(&item.op);
-                    let kind = direction(base, j, item.args.len());
-                    let mut width = 1;
-                    if let Some((f, _, _)) = validate::address(op) {
-                        if matches!(f.as_str(), "D" | "R" | "ZR" | "W") {
-                            if let Some((_, bits, size)) = meta {
-                                width = if j + 1 == item.args.len() {
-                                    size
-                                } else {
-                                    bits / 16
-                                }
-                            } else if fx::wide(base, j) {
-                                width = 2
-                            }
-                        } else if matches!(base, "CMP" | "DCMP" | "ZCP" | "DZCP")
-                            && j + 1 == item.args.len()
-                        {
-                            width = 3
-                        }
-                    }
                     for offset in 0..width {
                         let mut site = json!({"rung":i,"kind":kind,"instruction":item.body(),"comment":item.note});
                         let actual = if offset == 0 {
@@ -945,10 +938,10 @@ fn offset_name(op: &str, offset: usize, octal_io: bool) -> Option<String> {
 fn sfc_view(p: &[il::Ins], rs: &[logic::Rung]) -> Value {
     let mut steps: Vec<Value> = Vec::new();
     let mut active = Vec::new();
-    for (i, ins) in p.iter().enumerate() {
+    for (i, ins, follows_stl) in il::scan_steps(p) {
         match ins.op.as_str() {
             "STL" => {
-                if i == 0 || p[i - 1].op != "STL" {
+                if !follows_stl {
                     active.clear();
                 }
                 if active.len() >= 8 {

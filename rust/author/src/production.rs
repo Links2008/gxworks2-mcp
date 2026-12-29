@@ -92,8 +92,8 @@ pub fn io_table_check(
             .iter()
             .map(|v| {
                 v.as_str()
-                    .and_then(validate::canonical)
-                    .ok_or("备用地址格式错误")
+                    .and_then(|s| validate::table_address(s.trim(), cpu))
+                    .ok_or_else(|| format!("{cpu} 备用地址格式或范围错误：{v}"))
             })
             .collect::<Result<_, _>>()?,
         None => BTreeSet::new(),
@@ -147,9 +147,9 @@ pub fn io_table_check(
             continue;
         }
         row_count += 1;
-        let Some(dev) = validate::canonical(raw_dev) else {
+        let Some(dev) = validate::table_address(raw_dev, cpu) else {
             invalid_rows
-                .push(json!({"row": row_no, "device": raw_dev, "reason": "无效软元件格式"}));
+                .push(json!({"row": row_no, "device": raw_dev, "reason": format!("{cpu} 软元件地址格式或范围错误")}));
             continue;
         };
         let comment = cmt_col
@@ -312,14 +312,27 @@ fn timer_counter_presets(program: &[Ins]) -> BTreeMap<String, Vec<(usize, String
 
 // Keep the tree. Flattening leaves loses the difference between a series contact
 // and a new parallel branch. An INV or edge is not treated as a steady contact.
-fn output_conditions(rungs: &[Rung]) -> BTreeMap<String, Vec<&Rung>> {
+fn output_conditions<'a>(
+    rungs: &'a [Rung],
+    physical: &BTreeMap<String, Vec<usize>>,
+) -> BTreeMap<String, Vec<&'a Rung>> {
     let mut outputs = BTreeMap::<String, Vec<&Rung>>::new();
+    let by_line: BTreeMap<_, _> = rungs.iter().map(|r| (r.steps.1, r)).collect();
+    for (dev, lines) in physical {
+        for line in lines {
+            if let Some(&r) = by_line.get(line) {
+                if !matches!(crate::fx::base(&r.ins.op), "RST" | "ZRST") {
+                    outputs.entry(dev.clone()).or_default().push(r);
+                }
+            }
+        }
+    }
     for r in rungs
         .iter()
         .filter(|r| matches!(r.ins.op.as_str(), "OUT" | "SET"))
     {
         if let Some(dev) = r.ins.args.first().and_then(|d| validate::canonical(d)) {
-            if dev.starts_with(['Y', 'M', 'S']) {
+            if dev.starts_with(['M', 'S']) {
                 outputs.entry(dev).or_default().push(r);
             }
         }
@@ -408,15 +421,38 @@ fn constant_sites(program: &[Ins]) -> BTreeSet<String> {
             "MOV" | "DMOV" | "ADD" | "DADD" | "SUB" | "DSUB" | "CMP" | "DCMP" | "ZCP" | "DZCP"
         );
         if (is_cmp || is_data)
-            && ins
-                .args
-                .iter()
-                .any(|a| a.starts_with(['K', 'H']) && a.len() >= 2)
+            && ins.args.iter().any(|a| {
+                a.strip_prefix('K')
+                    .is_some_and(|s| s.parse::<i64>().is_ok())
+                    || a.strip_prefix('H')
+                        .is_some_and(|s| u64::from_str_radix(s, 16).is_ok())
+            })
         {
             out.insert(ins.body());
         }
     }
     out
+}
+
+/// Expand output groups (K1Y4) and implicit result bits (CMP) exactly as xref
+/// does. Keep reset/data writes separate from direct energizing conditions.
+fn physical_writes(program: &[Ins], cpu: &str) -> Res<BTreeMap<String, Vec<usize>>> {
+    let mut result = BTreeMap::new();
+    for (dev, sites) in crate::usage(program, false, cpu)? {
+        if !dev.starts_with('Y') {
+            continue;
+        }
+        for site in sites {
+            if site["kind"].as_str().is_some_and(|kind| kind.contains('W')) {
+                let line = site["rung"].as_u64().ok_or("输出写入缺少行号")? as usize;
+                result
+                    .entry(dev.clone())
+                    .or_insert_with(Vec::new)
+                    .push(line);
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// 对比受控基线与现场程序，输出面向生产安全的防篡改风险报告。
@@ -429,7 +465,7 @@ pub fn baseline_drift_programs(
     after_cpu: &str,
     after_il: &[Ins],
     after_rungs: &[Rung],
-) -> Value {
+) -> Res<Value> {
     let before_text = il::render(before_il);
     let after_text = il::render(after_il);
     let before_sha = handover::digest(before_text.as_bytes());
@@ -441,23 +477,50 @@ pub fn baseline_drift_programs(
     let mut medium = 0usize;
     let mut low = 0usize;
 
-    let before_outs = output_conditions(before_rungs);
-    let after_outs = output_conditions(after_rungs);
-
-    // 1. 检出新增物理输出驱动、新增 M8000 常通旁路、以及被删减的常闭互锁/条件触点
-    for (dev, after_list) in &after_outs {
-        let before_list = before_outs.get(dev);
-        if before_list.is_none() && dev.starts_with('Y') {
-            high += 1;
-            findings.push(json!({
-                "severity": "high",
-                "code": "new_physical_output_write",
-                "device": dev,
-                "lines": after_list.iter().map(|r|r.steps.1+1).collect::<Vec<_>>(),
-                "message": format!("现场程序新增了基线中不存在的物理输出 {dev} 驱动，须立即核对工艺与安全联锁")
-            }));
+    if il::has_unreachable_code(before_il) || il::has_unreachable_code(after_il) {
+        high += 1;
+        findings.push(json!({"severity":"high","code":"code_after_end",
+            "message":"存在 END 后代码，已从驱动、定时和常量分析中排除"}));
+    }
+    let before_il = il::scan_program(before_il);
+    let after_il = il::scan_program(after_il);
+    let old_writes = physical_writes(before_il, before_cpu)?;
+    let new_writes = physical_writes(after_il, after_cpu)?;
+    let before_outs = output_conditions(before_rungs, &old_writes);
+    let after_outs = output_conditions(after_rungs, &new_writes);
+    for dev in old_writes
+        .keys()
+        .chain(new_writes.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let prev = old_writes.get(dev).map(Vec::as_slice).unwrap_or_default();
+        let next = new_writes.get(dev).map(Vec::as_slice).unwrap_or_default();
+        let old: Vec<_> = prev.iter().map(|&i| before_il[i].body()).collect();
+        let new: Vec<_> = next.iter().map(|&i| after_il[i].body()).collect();
+        if old == new {
             continue;
         }
+        let (code, message) = if prev.is_empty() {
+            ("new_physical_output_write", "新增物理输出写入")
+        } else if next.is_empty() {
+            ("output_driver_removed", "移除了物理输出写入")
+        } else {
+            (
+                "physical_output_write_changed",
+                "物理输出的写指令或写入次数改变",
+            )
+        };
+        high += 1;
+        findings.push(json!({"severity":"high","code":code,"device":dev,
+            "lines":next.iter().map(|i|i+1).collect::<Vec<_>>(),
+            "beforeLines":prev.iter().map(|i|i+1).collect::<Vec<_>>(),
+            "beforeInstructions":old, "afterInstructions":new,
+            "message":format!("{dev} {message}，请核对工艺、地址和互锁条件")}));
+    }
+
+    // 检出新增 M8000 常通旁路以及被删减的互锁/条件触点。
+    for (dev, after_list) in &after_outs {
+        let before_list = before_outs.get(dev);
         let Some(prev) = before_list else { continue };
         let has_branch = |rs: &[&Rung]| {
             rs.iter().any(|r| {
@@ -497,15 +560,6 @@ pub fn baseline_drift_programs(
             findings.push(
                 json!({"severity":"medium","code":"condition_review_required","device":dev,
                 "message":"条件含无法静态证明的节点，需人工复核"}),
-            );
-        }
-    }
-    for (dev, prev) in &before_outs {
-        if dev.starts_with('Y') && !after_outs.contains_key(dev) {
-            high += 1;
-            findings.push(
-                json!({"severity":"high","code":"output_driver_removed","device":dev,
-                "before":paths(prev),"message":format!("{dev} 不再具有直接输出驱动")}),
             );
         }
     }
@@ -575,7 +629,7 @@ pub fn baseline_drift_programs(
         "none"
     };
 
-    json!({
+    Ok(json!({
         "ok": true,
         "beforeProject": before_name,
         "afterProject": after_name,
@@ -589,7 +643,7 @@ pub fn baseline_drift_programs(
         "findings": findings,
         "readOnly": true,
         "physicalPlc": false
-    })
+    }))
 }
 
 /// 工作区版基线漂移比对入口（支持只读快照与工作区程序，按名称字典序加锁防死锁）。
@@ -626,7 +680,7 @@ pub fn baseline_drift(ws: &Workspace, args: &Value) -> Res<Value> {
         &a_cpu,
         &a_il,
         &a_rungs,
-    );
+    )?;
     if let Some(hash) = report["afterProgramSha256"].as_str().map(str::to_owned) {
         handover::attach_receipt(ws, after_name, &a_cpu, &hash, "baseline_drift", &mut report);
     }
@@ -662,6 +716,24 @@ mod tests {
     }
 
     #[test]
+    fn indirect_physical_writes_keep_their_enable_conditions() {
+        for (op, count) in [("PLS Y1", 1), ("CMP D0 D2 Y1", 3), ("MOV D0 K1Y4", 4)] {
+            let old = il::parse(&format!("LD X0\nAND X7\n{op}\nEND")).unwrap();
+            let new = il::parse(&format!("LD X0\n{op}\nEND")).unwrap();
+            let br = logic::build(&old, true).unwrap();
+            let ar = logic::build(&new, true).unwrap();
+            let report =
+                baseline_drift_programs("old", "FX3U", &old, &br, "new", "FX3U", &new, &ar)
+                    .unwrap();
+            let issues = report["findings"].as_array().unwrap();
+            assert_eq!(issues.len(), count, "{op} {report}");
+            assert!(issues
+                .iter()
+                .all(|f| f["code"] == "interlock_contact_removed"));
+        }
+    }
+
+    #[test]
     fn baseline_drift_flags_removed_interlock_m8000_bypass_and_timer_change() {
         let base =
             il::parse("LD X0\nANI Y1\nOUT Y0\nLD X2\nOUT T0 K10\nLD X3\nMOV K100 D0\nEND").unwrap();
@@ -672,7 +744,8 @@ mod tests {
         let br = logic::build(&base, true).unwrap();
         let cr = logic::build(&curr, true).unwrap();
         let report =
-            baseline_drift_programs("base", "FX3U", &base, &br, "site", "FX3U", &curr, &cr);
+            baseline_drift_programs("base", "FX3U", &base, &br, "site", "FX3U", &curr, &cr)
+                .unwrap();
         assert_eq!(report["drifted"], true);
         assert_eq!(report["riskLevel"], "high", "{report}");
         assert!(report["riskCounts"]["high"].as_u64().unwrap() >= 3);

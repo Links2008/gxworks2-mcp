@@ -81,7 +81,12 @@
     border-radius: 8px; overflow-x: auto; font-size: 12.5px; line-height: 1.55;
     font-family: Consolas, "Cascadia Code", Menlo, monospace;
   }
-  .copy-bar { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+  .copy-bar { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  @media (max-width: 720px) {
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .grid > div { min-width: 0; }
+    .card h2 { flex-wrap: wrap; }
+  }
   .hint { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
   .star-banner {
     display: none; margin-top: 16px; padding: 16px 18px; border-radius: 10px;
@@ -147,6 +152,7 @@
         <input id="dirInput" type="text" value="C:/Apps/GXWorks2-MCP" />
       </div>
     </div>
+    <p id="configHint" class="hint"></p>
     <div class="check-row" id="extraOptions"></div>
 
     <label id="psLabel">PowerShell 一键下载并配置命令</label>
@@ -166,10 +172,10 @@
   <div class="star-banner" id="starBanner" role="status">
     <div>
       <strong id="starTitle">✅ 已复制！准备就绪</strong>
-      <p id="starText">如果这个开源项目对你的工控开发有帮助，欢迎给原作者点一颗 ⭐ Star，你的支持是我持续更新的动力！</p>
+      <p id="starText">如果这个工具帮你节省了时间，欢迎到 GitHub 点一下右上角的 ⭐ Star。谢谢你的支持！</p>
     </div>
     <div style="display:flex;gap:8px;align-items:center;">
-      <a class="btn primary" id="starLink" href="https://github.com/Links2008/gxworks2-mcp" target="_blank" rel="noopener">👉 前往 GitHub 支持作者</a>
+      <a class="btn primary" id="starLink" href="https://github.com/Links2008/gxworks2-mcp" target="_blank" rel="noopener">前往 GitHub 点 Star ↗</a>
       <button class="close-link" id="dismissStar" type="button">关闭</button>
     </div>
   </div>
@@ -205,33 +211,43 @@
 
   let project = DEFAULT_PROJECT;
   let lang = (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
-  let starDismissed = false;
-  let starShownOnce = false;
+  const shown = new Set();
 
   const $ = (id) => document.getElementById(id);
 
   function renderOptions() {
     const box = $("extraOptions");
+    const selected = [...box.querySelectorAll("input:checked")].map(el => el.id);
     if (project === "gxworks2") {
       box.innerHTML =
-        `<label><input type="checkbox" id="optLegacy" /> ${lang === "zh" ? "启用 legacy 兼容档位（59 工具）" : "Enable legacy profile (59 tools)"}</label>` +
+        `<label><input type="checkbox" id="optLegacy" /> ${lang === "zh" ? "启用 legacy 兼容档位（77 个工具）" : "Enable legacy profile (77 tools)"}</label>` +
         `<label><input type="checkbox" id="optMx" /> ${lang === "zh" ? "仿真使用 32 位 MX Component 后端" : "Use 32-bit MX Component simulator backend"}</label>`;
     } else {
       box.innerHTML =
         `<label><input type="checkbox" id="optNative" /> ${lang === "zh" ? "连接本机博途 V16 原生模式 (--tia-version=V16)" : "Connect local TIA Portal V16 (--tia-version=V16)"}</label>` +
         `<label><input type="checkbox" id="optWrites" /> ${lang === "zh" ? "允许原生写入工程副本 (--allow-writes，请先备份)" : "Allow native writes (--allow-writes, backup first)"}</label>`;
     }
-    box.querySelectorAll("input").forEach((el) => el.addEventListener("change", renderCode));
+    box.querySelectorAll("input").forEach((el) => {
+      el.checked = selected.includes(el.id);
+      el.addEventListener("change", renderCode);
+    });
   }
 
   function renderText() {
     const p = PROJECTS[project];
     const repoUrl = `https://github.com/${p.repo}`;
     document.body.setAttribute("data-project", project);
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    $("tabGx").textContent = lang === "zh" ? "三菱 GX Works2 MCP" : "GX Works2 MCP";
+    $("tabTia").textContent = lang === "zh" ? "西门子 TIA V16 MCP" : "TIA V16 MCP";
     $("tabGx").classList.toggle("active", project === "gxworks2");
     $("tabTia").classList.toggle("active", project === "tia");
     $("repoBtn").href = repoUrl;
-    $("releaseLink").href = `${repoUrl}/releases`;
+    $("releaseLink").href = `${repoUrl}/releases/latest`;
+    $("configHint").hidden = project !== "gxworks2";
+    $("configHint").textContent = lang === "zh"
+      ? "下方选项用于手动配置。直接解压 ZIP 时填 EXE 所在目录，脚本安装后请使用实际输出的版本目录。"
+      : "Options below apply to the manual snippet. For a ZIP, enter the EXE folder. After scripted installation, use the version folder printed by the installer.";
     $("starLink").href = repoUrl;
 
     if (lang === "zh") {
@@ -251,8 +267,8 @@
       $("releaseLink").textContent = "下载 Release ZIP";
       $("copyCfgBtn").textContent = "复制配置片段";
       $("starTitle").textContent = `✅ ${p.nameZh} 安装内容已复制！`;
-      $("starText").textContent = "如果这个开源项目对你有所帮助，欢迎给原作者点一颗 ⭐ Star，你的支持是我持续更新的动力！";
-      $("starLink").textContent = "👉 前往 GitHub 支持作者";
+      $("starText").textContent = "如果这个工具帮你节省了时间，欢迎到 GitHub 点一下右上角的 ⭐ Star。谢谢你的支持！";
+      $("starLink").textContent = "前往 GitHub 点 Star ↗";
       $("dismissStar").textContent = "关闭";
       $("footerNote").textContent = "独立第三方开源工具（MIT License），不收集工程或授权数据。姐妹项目：";
     } else {
@@ -272,8 +288,8 @@
       $("releaseLink").textContent = "Download Release ZIP";
       $("copyCfgBtn").textContent = "Copy Config";
       $("starTitle").textContent = `✅ Copied for ${p.nameEn}!`;
-      $("starText").textContent = "If this open-source project helps you, please consider giving it a ⭐ Star on GitHub — your support keeps updates coming!";
-      $("starLink").textContent = "👉 Support on GitHub";
+      $("starText").textContent = "If this tool saves you time, please consider clicking ⭐ Star on GitHub. Thank you!";
+      $("starLink").textContent = "Star on GitHub ↗";
       $("dismissStar").textContent = "Dismiss";
       $("footerNote").textContent = "Independent open-source tools (MIT License). No telemetry or project uploads. Sister repos: ";
     }
@@ -283,6 +299,7 @@
     const p = PROJECTS[project];
     const dir = ($("dirInput").value.trim() || p.defaultDir).replace(/\\/g, "/").replace(/\/+$/, "");
     const exe = `${dir}/${p.exeRel}`;
+    const psDir = "'" + dir.replace(/'/g, "''") + "'";
     const client = $("clientSel").value;
     const rawBase = `https://raw.githubusercontent.com/${p.repo}/main`;
 
@@ -294,14 +311,14 @@
       const legacy = Boolean($("optLegacy") && $("optLegacy").checked);
       const mx = Boolean($("optMx") && $("optMx").checked);
       $("psCmd").textContent =
-        `$s = Join-Path $env:TEMP "install-gxworks2-mcp.ps1"; irm "${rawBase}/install.ps1" -OutFile $s; & $s -InstallDir "${dir}" -Client ${client}`;
+        `$s = Join-Path $env:TEMP "install-gxworks2-mcp.ps1"; irm "${rawBase}/install.ps1" -OutFile $s; & $s -InstallDir ${psDir} -Client ${client}`;
       const envObj = { GXWORKS2_MCP_TRANSPORT: "stdio" };
       if (legacy) envObj.GXWORKS2_MCP_TOOL_PROFILE = "legacy";
       if (mx) envObj.GXWORKS2_SIMULATOR_BACKEND = "mx";
       if (client === "codex") {
         const envLines = Object.entries(envObj).map(([k, v]) => `${k} = "${v}"`).join("\n");
         $("cfgSnippet").textContent =
-          `[mcp_servers.gxworks2]\ncommand = "${exe}"\nargs = []\n\n[mcp_servers.gxworks2.env]\n${envLines}`;
+          `[mcp_servers.gxworks2]\ncommand = ${JSON.stringify(exe)}\nargs = []\n\n[mcp_servers.gxworks2.env]\n${envLines}`;
       } else {
         $("cfgSnippet").textContent = JSON.stringify({
           mcpServers: { gxworks2: { command: exe, args: [], env: envObj } }
@@ -329,14 +346,22 @@
     }
   }
 
-  function showStarOnce() {
-    if (starDismissed || starShownOnce) return;
-    starShownOnce = true;
-    $("starBanner").classList.add("show");
+  function showStarOnce(btn) {
+    const key = PROJECTS[project].repo + "/star-invitation";
+    if (shown.has(key)) return;
+    shown.add(key);
+    try {
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, "shown");
+    } catch { /* Browsers may disable storage for local files. */ }
+    const banner = $("starBanner");
+    btn.parentElement.after(banner);
+    banner.classList.add("show");
   }
 
   document.querySelectorAll("[data-switch]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (project !== btn.getAttribute("data-switch")) $("starBanner").classList.remove("show");
       project = btn.getAttribute("data-switch");
       $("dirInput").value = PROJECTS[project].defaultDir;
       renderText();
@@ -357,26 +382,31 @@
 
   document.querySelectorAll("[data-copy]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const copiedProject = project;
       const target = $(btn.getAttribute("data-copy"));
+      let copied = false;
       try {
         await navigator.clipboard.writeText(target.textContent);
+        copied = true;
       } catch (_) {
         const ta = document.createElement("textarea");
         ta.value = target.textContent;
         document.body.appendChild(ta);
         ta.select();
-        document.execCommand("copy");
-        ta.remove();
+        try { copied = document.execCommand("copy"); }
+        catch { copied = false; }
+        finally { ta.remove(); }
       }
-      const old = btn.textContent;
-      btn.textContent = lang === "zh" ? "✓ 已复制" : "✓ Copied";
-      setTimeout(() => { btn.textContent = old; }, 1400);
-      showStarOnce();
+      if (project !== copiedProject) return;
+      btn.textContent = copied
+        ? (lang === "zh" ? "✓ 已复制" : "✓ Copied")
+        : (lang === "zh" ? "复制失败，请手动复制" : "Select and copy manually");
+      setTimeout(renderText, 1400);
+      if (copied) showStarOnce(btn);
     });
   });
 
   $("dismissStar").addEventListener("click", () => {
-    starDismissed = true;
     $("starBanner").classList.remove("show");
   });
 

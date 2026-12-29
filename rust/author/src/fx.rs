@@ -247,6 +247,43 @@ pub(crate) fn local_buffer(i: &il::Ins, j: usize) -> Option<(&'static str, usize
     (bit.is_none() && n.checked_add(count as u64)? <= limit).then_some((kind, count, head_only))
 }
 
+/// Width of a single operand in addressed units. MUL/DIV results are twice
+/// the width of their inputs, and comparison results occupy three bits.
+pub(crate) fn operand_width(i: &il::Ins, slot: usize, family: &str) -> usize {
+    let op = base(&i.op);
+    let dest = slot + 1 == i.args.len();
+    if dest && matches!(op, "CMP" | "DCMP" | "ZCP" | "DZCP") {
+        return 3;
+    }
+    if !matches!(family, "D" | "R" | "ZR" | "W") {
+        return 1;
+    }
+    if let Some((_, bits, size)) = il::action(op) {
+        return if dest { size } else { bits / 16 };
+    }
+    if op == "OUT"
+        && slot == 1
+        && crate::device_address(&i.args[0])
+            .is_some_and(|(f, n, _)| f == "CN" && (200..=255).contains(&n))
+    {
+        return 2;
+    }
+    if wide(op, slot) {
+        2
+    } else {
+        1
+    }
+}
+
+pub(crate) fn transfer_count(i: &il::Ins, slot: usize) -> Option<usize> {
+    match (base(&i.op), slot) {
+        ("BMOV", 0 | 1) | ("FMOV" | "DFMOV", 1) | ("FROM" | "TO" | "DFROM" | "DTO", 2) => {
+            block_count(i)
+        }
+        _ => None,
+    }
+}
+
 pub fn block_count(i: &il::Ins) -> Option<usize> {
     let (slot, max) = match base(&i.op) {
         "BMOV" | "FMOV" | "DFMOV" => (2, 8192),

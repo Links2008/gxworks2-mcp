@@ -9,6 +9,12 @@ on:
 jobs:
   windows-offline:
     runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GXWORKS2_DISABLE_STAR_PROMPT: "1"
+      PYTHONUTF8: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -18,33 +24,46 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
 
-      - name: Run offline Rust tests (x64)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test all Rust crates (x64 and x86) and build the Windows ZIP
         shell: pwsh
-        env:
-          GXWORKS2_DISABLE_STAR_PROMPT: "1"
         run: |
-          foreach ($crate in @("gxw", "author", "native-host", "desktop", "simulator", "server", "package")) {
-            Write-Host "=== Testing $crate ==="
-            cargo test --locked --manifest-path "rust/$crate/Cargo.toml" -- --test-threads=1
+          # The release task runs all nine locked test targets, checks PE
+          # architectures, then repeats stdio/SSE on the extracted binaries.
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'gx-target'
+          $zip = Join-Path $env:RUNNER_TEMP 'GXWorks2-MCP-ci.zip'
+          cargo run --locked --release --manifest-path rust/package/Cargo.toml -- release $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP\gx-ci"
+          & "$env:RUNNER_TEMP\gx-ci\gxworks2-mcp.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\gx-ci\gxworks2-mcp.exe" compat-test --offline --report-dir "$env:RUNNER_TEMP\compat-reports"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Exercise the packaged MCP in core and legacy profiles
+        shell: pwsh
+        run: |
+          python -m pip install olefile==0.47
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "$env:RUNNER_TEMP\gx-ci\gxworks2-mcp.exe"
+          foreach ($mode in @('core', 'legacy')) {
+            python rust/server/tests/maintenance.py $exe 4 $mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python rust/server/tests/project_review.py $exe 4 $mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python rust/server/tests/review_regressions.py $exe $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Run offline Rust tests (x86 bridge & simulator)
-        shell: pwsh
-        env:
-          GXWORKS2_DISABLE_STAR_PROMPT: "1"
+      - name: Verify installation and upgrades in Windows PowerShell 5.1
+        shell: powershell
         run: |
-          cargo test --locked --manifest-path rust/native-bridge/Cargo.toml --target i686-pc-windows-msvc -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path rust/simulator/Cargo.toml --target i686-pc-windows-msvc -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./tests/install-local.ps1 -Archive "$env:RUNNER_TEMP\GXWorks2-MCP-ci.zip" -TestRoot $env:RUNNER_TEMP
 
-      - name: Smoke test embedded compat-test --offline and --version
+      - name: Verify installation and upgrades in PowerShell 7
         shell: pwsh
-        env:
-          GXWORKS2_DISABLE_STAR_PROMPT: "1"
         run: |
-          cargo run --locked --manifest-path rust/server/Cargo.toml -- --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo run --locked --manifest-path rust/server/Cargo.toml -- compat-test --offline --report-dir "$env:RUNNER_TEMP\compat-reports"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./tests/install-local.ps1 -Archive "$env:RUNNER_TEMP\GXWorks2-MCP-ci.zip" -TestRoot $env:RUNNER_TEMP

@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 
 #[derive(Clone)]
 pub struct Contact {
+    /// Zero-based position in the original instruction stream, before any padding is skipped.
+    pub instruction: usize,
     pub device: String,
     pub negated: bool,
     pub edge: Option<&'static str>,
@@ -106,6 +108,7 @@ pub struct Rung {
     pub steps: (usize, usize),
 }
 pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
+    let p = crate::scan_program(p);
     let mut results = Vec::new();
     let mut block = None;
     let mut active = None;
@@ -114,12 +117,12 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
     let mut invert = false;
     let mut emitted = false;
     let mut start = 0;
-    for (i, ins) in p.iter().enumerate() {
+    for (i, ins, follows_stl) in crate::il::scan_steps(p) {
         let step = i + 1;
         let after = emitted;
         emitted = false;
         if let Some((group, suffix)) = contact(&ins.op) {
-            if fx && i > 0 && p[i - 1].op == "STL" && !group.starts_with("LD") {
+            if fx && follows_stl && !group.starts_with("LD") {
                 return Err(format!("STL 后不能直接使用 {}，步号 {step}", ins.op));
             }
             let comparison = suffix.contains(['<', '>', '=']);
@@ -137,6 +140,7 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
                 _ => None,
             };
             let mut node = Node::Leaf(Contact {
+                instruction: i,
                 device: name,
                 negated: suffix == "I",
                 edge,
@@ -171,12 +175,13 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
                     return Err(format!("STL at step {step} with unjoined blocks"));
                 }
                 let state = Node::Leaf(Contact {
+                    instruction: i,
                     device: ins.args.first().ok_or("STL 缺少状态号")?.clone(),
                     negated: false,
                     edge: None,
                     bits: 16,
                 });
-                active = Some(if fx && i > 0 && p[i - 1].op == "STL" {
+                active = Some(if fx && follows_stl {
                     merge(active.take(), state, true)
                 } else {
                     state
@@ -226,6 +231,13 @@ pub fn build(p: &[Ins], fx: bool) -> Res<Vec<Rung>> {
         }
         if !saved.is_empty() {
             return Err(format!("{} at step {step} with unjoined blocks", ins.op));
+        }
+        if ins.op == "END" && !after && block.is_some() {
+            results.push(Rung {
+                node: block.take(),
+                ins: Ins::new("UNUSED", vec![]),
+                steps: (start, i),
+            });
         }
         emitted = !STRUCT.contains(&ins.op.as_str());
         let node = if emitted {

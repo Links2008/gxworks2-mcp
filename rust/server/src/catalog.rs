@@ -202,7 +202,7 @@ fn core_contract(mut tool: Tool) -> Tool {
         }
         "gx_sfc_write" => {
             tool.description = Some(
-                "FX SFC 定向编辑支持已核验的 2–6 块工程，spec 生成限双块。默认预览，另存需确认。"
+                "FX SFC 定向编辑支持已核验的 2–6 块工程，spec 生成限双块。预览传 template_path 可检查模板，分别看 specValid、templateChecked 和 templateReady。另存需确认。"
                     .into(),
             );
             schema.remove("required");

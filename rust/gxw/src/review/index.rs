@@ -11,6 +11,19 @@ pub(super) struct Program {
     pub sites: Sites,
     pub logic: std::result::Result<Vec<Rung>, String>,
 }
+impl Program {
+    // Every consumer uses the decoded operand widths and index sites. A display
+    // expression such as "D0 > K1" cannot distinguish LD> from LDD>.
+    pub fn sites_by_instruction(&self) -> Vec<Vec<(&String, &Value)>> {
+        let mut rows = vec![vec![]; self.instructions.len()];
+        for (key, sites) in &self.sites {
+            for site in sites {
+                rows[site["rung"].as_u64().unwrap() as usize].push((key, site));
+            }
+        }
+        rows
+    }
+}
 #[derive(Default)]
 pub(super) struct Index {
     pub programs: Vec<Program>,
@@ -80,6 +93,13 @@ impl Index {
                 }
                 if instructions.is_empty() {
                     continue;
+                }
+                if author::has_unreachable_code(&instructions) {
+                    let count = author::scan_program(&instructions).len();
+                    out.warnings.push(json!({"blockId":b.entry.id,"section":part.section,
+                        "line":lines[count-1],"code":"code_after_end","ignoredInstructions":instructions.len()-count}));
+                    instructions.truncate(count);
+                    lines.truncate(count);
                 }
                 let sites = match author::usage(&instructions, false, cpu) {
                     Ok(s) => s,

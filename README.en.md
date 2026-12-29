@@ -9,18 +9,20 @@
 
 Use an MCP client to read Mitsubishi GX Works2 projects, explain output conditions, compare revisions, and save approved edits to a separate project.
 
-A search can find `Y1` in both revisions even after a new parallel branch has bypassed the contact. The useful questions are **which output changed, which condition became optional, and what needs to be retested**. Version 1.8.0 reports the before and after conditions and line numbers for this case.
+A search may find `Y1` in both revisions even when a new parallel branch bypasses that contact. Baseline review shows the affected output, the conditions in each revision and the source lines.
 
-## What’s new in v1.8.0
+**[Windows x64 download](https://github.com/Links2008/gxworks2-mcp/releases/latest) · [Installation and upgrades](docs/install.md) · [Changelog](CHANGELOG.md) · [v1.8.1 source](https://github.com/Links2008/gxworks2-mcp/tree/v1.8.1)**
 
-- **Find out why an output stayed off.** Trace `Y0` to the rungs that write it, upstream contacts and missing values. Compare revisions to find bypassed conditions and the outputs to retest.
-- **Retest FX and Q projects in GX Simulator2.** Preview inputs, confirm the virtual CPU and run the checks. The retest restores virtual X inputs and reports whether the running build was verified.
-- **Investigate short pulses.** Capture data before and after a trigger and see where samples are missing. Optional scan-by-scan edge counters on a compatible simulation copy can reveal changes between samples.
-- **Reduce conflicts with other GX programs.** Compilation waits without holding the lock during GX startup or simulation. A queued start or stop is cancelled if the target instance changes.
+If this saved you time reviewing ladder logic or finding a fault, please consider clicking **⭐ Star** on [GitHub](https://github.com/Links2008/gxworks2-mcp). Thank you!
 
-[Changelog](CHANGELOG.md) · [Installation guide](docs/install.md) · [Source tag](https://github.com/Links2008/gxworks2-mcp/tree/v1.8.0)
+## What changed in v1.8.1
 
-> This guide covers `1.8.0`. Check the connected version and tool list first. An existing client may still be running an earlier server.
+- **Ladder logic.** `NOP` preserves conditions. Instructions after the first `END` no longer count as drivers or resets. FX3U/FX3UC IL and structured rungs share `OUT` target and preset checks.
+- **Affected devices.** Double-word comparisons include the high word. Indexed products and quotients include all result words. Baseline review identifies output bits written by pulses, comparison results and grouped transfers. Device comment edits alone create a review item.
+- **Evidence.** Audit reports separate latch and reset conditions. Sparse recordings mark uncertain events. SFC previews separate spec validity from template readiness. Patch previews reject stale source digests.
+- **Upgrades.** The installer parses Codex TOML tables, inline tables and dotted keys. It changes only a direct launcher command and preserves custom launchers.
+
+> This guide covers `1.8.1`. Check the connected version and tool list first. Existing clients may still run an earlier server.
 
 ## Instructions for AI agents
 
@@ -94,7 +96,7 @@ The first three calls page with `start`, `limit` (1–200) and `nextStart`. For 
 
 Both profiles accept the same inputs. These examples use LineA from the previous section, Before with the same block name and a separate FX3U communications project called Comm. None of these tools modifies a GXW file or contacts equipment.
 
-**What should I retest?** For multiple blocks, select a matching `program`. Inspect `cases` for priority, locations, steps and expected results. Every case starts as `not_run`. Check `analysisComplete`, `affectedOutputs` and `ioCheck`. Scope is one fully decoded FX3U/FX3UC block. Keep `baseline_sha256`, `source_sha256` and the point list fixed when paging. Use `currentEvidenceIds` for the current file.
+**What should I retest?** For multiple blocks, select a matching `program`. Inspect `cases` for priority, locations, steps and expected results. Every case starts as `not_run`. Check `analysisComplete`, `affectedOutputs` and `ioCheck`. Select one fully decoded block in a supported FX or Q project. Keep `baseline_sha256`, `source_sha256` and the point list fixed when paging. Use `currentEvidenceIds` for the current file.
 
 ```json
 {"name":"gx_retest_plan","arguments":{"path":"C:/PLC/LineA.gxw","baseline_path":"C:/PLC/Before.gxw","io_csv":"device,direction\nX0,input\nX1,input\nY0,output"}}
@@ -128,12 +130,12 @@ On FX3U/FX3UC, `gx_project_xref` reports access from the PLC side. ADPRW functio
 
 **Other GX processes**　Native builds check the editor, GX Simulator2 and other bridges. While GX starts, exits or simulates, the build waits without holding the compiler lock so a simulator stop can proceed. When the simulator exits and the editor remains, the guard allows up to 15 seconds for editor shutdown. If the editor exits sooner, a 3-second stability check replaces the remaining delay. The wait uses `GXWORKS2_NATIVE_TIMEOUT_SECS` (default 60 seconds). On `gx_runtime_busy`, recheck the project and virtual CPU. Never dismiss a dialog or close another instance automatically. Once the conflict clears, preview again and stay within the original authorization. Eligible interrupted builds can retry once in a fresh copy if no partial output exists. Check `nativeProjectCompile.externalGxWaitMs` and `editorStartupRecovery` for waiting and recovery details. The MCP cannot prevent external programs from starting during a vendor call.
 
-Use a dedicated GX Simulator2 FX copy. Check authorization, editor window, file and RUN state before using the virtual CPU's `pid` from `gx_simulator_status`. All four tools work in core and legacy. Set `GXWORKS2_EVIDENCE_DIR` to an absolute local directory for recordings and build receipts.
+Use a dedicated GX Simulator2 copy for a supported FX or Q CPU. Check authorization, editor window, file and RUN state before using the virtual CPU's `pid` from `gx_simulator_status`. All four tools work in core and legacy. Set `GXWORKS2_EVIDENCE_DIR` to an absolute local directory for recordings and build receipts.
 
 1. **Run regression vectors.** Call `gx_retest_run` with `path`, `baseline_path`, optional `program` and `outputs`. The baseline supplies steady-state expectations for affected Y outputs. Use `expect_from=current` to test consistency with current logic only. Review `steps`, `skipped` and `coveredOutputs`. Repeat with `preview_id`, `pid` and `confirm=true`. The generator covers modeled combinational circuits and selected non-retentive timers, with at most 6 independent X inputs, 64 vectors and 60 seconds of wait budget. Check `passed`, `untestedSteps` and `simulation.inputsRestored`. Execution stops at the first failure. Recheck inputs after an interruption. Internal CPU state may change.
 2. **Record a trigger.** Use `gx_fault_capture` with `action=arm`, `path`, `pid`, `devices` and a trigger such as `{"device":"Y0","op":"falling"}`. Include the trigger point in the device list. For comparisons supply `value`. Configure `pre_samples`, `post_samples`, `sample_ms` and `timeout_ms` as needed. The default trigger wait is 60 seconds and the maximum is one hour. Use `action=status` or `stop` with `job_id` in the same MCP process. Retrieve the previous result before arming again. Inspect `recording.windowComplete`, `maxSampleGapMs` and `persisted`. Pass `recording` or the saved `recordingId` to `gx_fault_replay` as `recording` or `recording_id`. Short pulses may be missed.
 3. **Inspect a waiting step.** Call `gx_sfc_stall` with `path`, optional `block` and either a supplied `snapshot` or a virtual `pid` with `observe_ms`. Inspect active steps, targets and `transitions[].condition.unmet`. A continuously blocked step across the observed samples gets `suspectedStall`. Check permitted dwell time independently. Scan blocks are excluded. Unverified topology is rejected.
-4. **Check a running build.** Call `gx_runtime_check` with `action=preview`, original `path`, new absolute `artifact_path` and `marker_start`. Only supported single-MAIN FX3U/FX3UC ladder projects qualify. Reserve nine ordinary D words, including external use. Repeat with `action=build`, `preview_id`, `source_sha256` and `confirm=true`. The simulator copy adds eight marker words and a counter before END. Never download this copy to equipment. Load it in GX Simulator2 and switch to RUN. Pass original `path`, `action=check`, `build_id` and `pid`. Supply `build_id` in both regression preview and execution to check before and after the run. Otherwise `programMatchVerified` stays false. The receipt, file hashes and live marker cannot rule out online edits preserving the marker. `binaryReadbackVerified=false` means no byte-by-byte CPU program readback.
+4. **Check a running build.** Call `gx_runtime_check` with `action=preview`, original `path`, new absolute `artifact_path` and `marker_start`. Use a fully decoded single-MAIN FX or Q ladder project within the supported instruction set. Reserve nine ordinary D words, including external use. Repeat with `action=build`, `preview_id`, `source_sha256` and `confirm=true`. The simulator copy adds eight marker words and a counter before END. Never download this copy to equipment. Load it in GX Simulator2 and switch to RUN. Pass original `path`, `action=check`, `build_id` and `pid`. Supply `build_id` in both regression preview and execution to check before and after the run. Otherwise `programMatchVerified` stays false. The receipt, file hashes and live marker cannot rule out online edits preserving the marker. `binaryReadbackVerified=false` means no byte-by-byte CPU program readback.
 
 ## How agents should interpret results
 
@@ -177,18 +179,25 @@ Protocol references include the [Modbus application protocol](https://www.modbus
 
 ## Authoring and verification limits
 
-**Create ladder logic.** Establish the CPU, I/O, sequence, interlocks and reset conditions first. Preview with `gx_build_ladder`. After approval, reuse the inputs with `dry_run=false`, `confirm=true` and a new `path`. Explicit `compile_native=false` can produce a limited FX3U single-MAIN source copy. A result with `requiresCompile=true` still needs compilation.
+**Create ladder logic.** Establish the CPU, I/O, sequence, interlocks and reset conditions first. Preview with `gx_build_ladder`. After approval, reuse the inputs with `dry_run=false`, `confirm=true` and a new `path`. Explicit `compile_native=false` can produce a single-MAIN source copy for a supported FX or Q CPU. A result with `requiresCompile=true` still needs compilation.
 
-**Patch existing ladder logic.** Call `gx_gxw_patch` for instruction IDs, then preview `operations`. After approval, submit identical operations with `sourceSha256` mapped to `source_sha256` and `previewId` to `preview_id`. Use a fresh `output_path`, `dry_run=false` and `confirm=true`. On `stale_preview`, reread the source and preview again.
+**Patch existing ladder logic.** Call `gx_gxw_patch` for instruction IDs, then preview `operations`. After approval, submit identical operations with `sourceSha256` mapped to `source_sha256` and `previewId` to `preview_id`. Use a fresh `output_path`, `dry_run=false` and `confirm=true`. On `stale_source` or `stale_preview`, reread the source and preview again.
 
-| Target | Verified scope and limits |
-| --- | --- |
-| FX3U / FX3UC | Single-MAIN native ladder compilation was tested on GX Works2 1.620.0.1 Simplified Chinese. Check other installations locally |
-| FX3U / FX3UC SFC | Targeted action and transition edits on compatible 2–6 block projects. Template generation and jump retargeting are limited to two blocks. Stop topology edits or reconstruction if `topologyVerified=false` |
-| FX2N / FX2NC | Both names select the `FX2N/FX2NC` project type. Create or patch basic single-MAIN ladder logic, compile, reopen, simulate on FX and retest with a build marker |
-| FX3G / FX3GC / FX3GA / FX3GE | All four names select the `FX3G` project type and support the same workflow. The file cannot identify the physical variant. Check modules, high-speed counting, positioning and communication separately |
-| Q03UDV / Q04UDV / Q06UDV / Q13UDV / Q26UDV | Separate single-MAIN ladder templates, native compilation, patching and reopening. ST reading, search and comparison remain limited to Q03UDV and Q06UDV. ST writing is unavailable. |
-| GX Simulator2 | Read the virtual CPU, verify RUN/STOP, exercise confirmed inputs, retest and capture. The Q backend requires the verified Simplified Chinese 1.620.0.1 installation and its bundled communication components. |
+| CPU or project | Offline in core and legacy | Native compilation | GX Simulator2 |
+| --- | --- | --- | --- |
+| FX3U, FX3UC | Single-MAIN ladder creation, patching, readback and regression preview | Baseline 1.620.0.1 Simplified Chinese. Check other installations locally | FX virtual CPU, single-MAIN build markers |
+| FX2N, FX2NC | Basic single MAIN using the shared `FX2N/FX2NC` project | Verified Simplified Chinese direct compiler | FX virtual CPU |
+| FX3G, FX3GC, FX3GA, FX3GE | Basic single MAIN using the shared `FX3G` project | Same as above | FX virtual CPU |
+| Q03UDV, Q04UDV, Q06UDV, Q13UDV, Q26UDV | Separate single-MAIN templates. ST read, search and comparison only on Q03UDV and Q06UDV | Verified Simplified Chinese direct compiler | Q virtual CPU on a verified 1.620.0.1 Simplified Chinese installation with bundled components |
+| FX3U/FX3UC graphical SFC | Two-block template generation. Targeted action and transition edits on compatible 2–6 block projects. Jump retargeting requires two blocks | Check template and local runtime separately | Active step observation. Single-MAIN markers do not apply |
+
+`core` primarily takes file paths. Workspace tools in `legacy` take names. Both profiles support basic ladder examples for the 13 CPU names above. A shared project cannot identify the exact hardware variant. Expansion modules, high-speed counters, positioning, communications and acceptance on physical equipment require separate checks.
+
+**Reading the results**
+
+- `ok` describes the operation. Check `specValid` for an SFC spec. With `template_path`, also inspect `templateChecked`, `templateReady`, `missingBlocks` and `nextStep`. `valid` covers the requested preview checks only. A project with `runnable=false` still needs compilation. Stop topology changes when `topologyVerified=false`.
+- Audit `passed` covers configured rules. Read `coverage.latchedOutputs` for each stop and reset condition. `historyVerified=false` means running state history was not checked. Indexed overlaps assume zero offset until you verify the Z values.
+- For a regression run, check `testedVectorsPassed`, `programMatchVerified` and `passed`. A marker identifies a build. `binaryReadbackVerified=false` means the CPU program was not read back byte by byte. Recording events include `uncertaintyReasons` and `durationVerified=false` when exact pulse width is unknown.
 
 ### Q simulator workflow for agents
 

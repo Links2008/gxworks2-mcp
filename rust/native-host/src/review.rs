@@ -85,6 +85,13 @@ fn reviewed(
 pub(crate) fn preview(args: &Value) -> Result<Value> {
     let path = source_path(arg(args, "path")?)?;
     let mut source = Project::open(&path)?;
+    if args
+        .get("source_sha256")
+        .is_some_and(|expected| *expected != source.fingerprint)
+    {
+        return Ok(json!({"ok":false,"code":"stale_source",
+            "error":"原工程已变化，请重新读取和预览","nativeProcessCount":0}));
+    }
     let il = project::reviewable_ladder(&mut source)?;
     let index = InstructionIndex::new(il.as_bytes(), &source.fingerprint)?;
     if !args["operations"].is_null() {

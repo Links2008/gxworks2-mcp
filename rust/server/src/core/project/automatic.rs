@@ -42,6 +42,9 @@ fn logic(s: &LadderSource) -> Result<Vec<Rung>> {
         return Err("自动复测需要可完整解码的 FX/Q 梯形图".into());
     }
     let code = &s.snapshot.instructions;
+    if gx_author::has_unreachable_code(code) {
+        return Err("CODE_AFTER_END: END 后仍有指令，无法可靠生成自动复测步骤".into());
+    }
     if code.len() > 8192
         || code.iter().any(|i| {
             !matches!(
